@@ -180,6 +180,10 @@ All configuration lives in `.env` (see `.env.example`). The defaults work out of
 
 **Optional entry judgment (JEV).** The experience base can score new entries with the JEV judgment model through the TypeSafe cloud API — off by default (`JUDGMENT_PROVIDER=none`). The complete setup, cost, data-egress, self-check and troubleshooting walkthrough lives in the `.env.example` judgment comment block, and in step-by-step form in the [Experience Base Guide](./docs/experience-base.md).
 
+## Feedback
+
+[Open a GitHub issue](https://github.com/LtyFantasy/agent-chamber/issues) to report a bug or suggest a feature. For bugs, include the version, your setup and steps to reproduce the problem.
+
 ## Acknowledgments
 
 - [Archify](https://github.com/tt-a1i/archify) (MIT) — the interactive diagram viewer and renderers in `packages/diagram` (architecture / workflow / sequence / dataflow / lifecycle, Diagram IR v1) are vendored from Archify. See `packages/diagram/NOTICE` for the vendored-from declaration and the local patch list.

@@ -180,6 +180,10 @@ MCP 把 Agent 接上平台——**圆桌（Roundtable）**更进一步：你的�
 
 **可选的经验判别（JEV）。** 经验库可由 JEV 判别模型经 TypeSafe 官方云 API 对新录入条目自动打分 —— 默认关闭（`JUDGMENT_PROVIDER=none`）。完整的配置、成本、数据出境警示、生效自检与排障攻略见 `.env.example` 的判别块注释，分步教程见[经验库使用指南](./docs/experience-base.zh-CN.md)。
 
+## 意见反馈
+
+请在 [GitHub Issues](https://github.com/LtyFantasy/agent-chamber/issues) 提交问题或建议。反馈故障时，请附上使用的版本、部署方式和复现步骤。
+
 ## 致谢
 
 - [Archify](https://github.com/tt-a1i/archify)（MIT 许可）—— `packages/diagram` 的交互式图查看器与渲染器（架构 / 工作流 / 时序 / 数据流 / 生命周期五图型，Diagram IR v1）vendor 自 Archify。vendored 声明与本地补丁清单见 `packages/diagram/NOTICE`。
