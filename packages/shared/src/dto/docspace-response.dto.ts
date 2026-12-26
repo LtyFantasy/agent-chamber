@@ -716,11 +716,34 @@ export interface DocSearchHit {
  *
  * ⚠️ 与 hint 同生命周期：**无 hint 时 `hintCode` 不出现（不是 null）**——消费方三处
  * jest `toEqual` 严格相等断言钉住这一形态（prefilter ⑦ / invariants ⑪ / search spec）。
+ *
+ * v1.102.0-dev：MCP `search_docs` 的 `hintFormat=v2` 是**本地投影**（不上送 REST）；
+ * 旧服务端无同码 `hints[]` 时仅 `zero_hit` 可由 hint + q 无损合成一条 suggestion，
+ * 其余两态 fail-open 保留 legacy。
  */
 export const DOC_SEARCH_HINT_CODES = ['zero_hit', 'weak_hit', 'positional_order'] as const;
 
 /** hintCode 取值联合（'zero_hit' | 'weak_hit' | 'positional_order'） */
 export type DocSearchHintCode = (typeof DOC_SEARCH_HINT_CODES)[number];
+
+/**
+ * 搜索 legacy hint 投影格式（`hintFormat` 查询参数，v1.102.0-dev）
+ *
+ * 迁移期版本协商开关——**不是永久布尔开关**：
+ * - `v1`（缺省，REST/MCP 均默认）：逐字节保持历史行为，`hint` / `hintCode` 与 `hints[]`
+ *   双写照旧，老消费者无感；
+ * - `v2`：仅当同一 `hintCode` 的条目**确实存在于最终 `hints[]`** 时省略 `hint` / `hintCode`
+ *   两个 legacy 键；`hints[]` 的顺序 / 排序 / ≤3 截尾 / 去重完全不变。同码未镜像
+ *   （优先级截尾 / 去重窗口等）时 **fail-open 保留 legacy**，避免信息丢失；无 hint 时
+ *   v2 也不造任何键。
+ *
+ * 只作用于 per-space `GET /doc-spaces/:id/search` 与 MCP `search_docs`；Memory 的
+ * `hint`/`hintCode`、task `q=` 搜索、全局 `GET /search` 一律不读本参数。
+ */
+export const DOC_SEARCH_HINT_FORMATS = ['v1', 'v2'] as const;
+
+/** `hintFormat` 取值联合（'v1' | 'v2'） */
+export type DocSearchHintFormat = (typeof DOC_SEARCH_HINT_FORMATS)[number];
 
 export interface DocSearchResponse {
   /** 命中列表（排序语义见 DocSearchHit.reranked 与 hint 的位置序声明） */
@@ -732,6 +755,7 @@ export interface DocSearchResponse {
    * - `positional_order`：单 CJK 字 / df 降级路径且按位置序（未按相关度）→
    *   DOC_SEARCH_POSITIONAL_ORDER_HINT。
    * 红线（security ③）：hint 术语来源固定（静态词表/本次已召回结果），**禁提权重查**。
+   * `hintFormat=v2` 且同码条目已镜像进 `hints[]` 时本键省略（其余情形 fail-open 保留）。
    */
   hint?: string;
   /**
@@ -747,6 +771,10 @@ export interface DocSearchResponse {
    *
    * 不变量：为空 ⇒ 键不出现（禁 null/禁空数组）；≤3 条；仅 per-space 端点（全局检索
    * 不传 hintContext ⇒ 整段跳过）。
+   *
+   * v1.102.0-dev 版本协商：REST `hintFormat=v2` 只在同码条目已镜像进本数组时省略
+   * `hint`/`hintCode`，本数组自身完全不变；MCP `search_docs` 的 v2 是本地投影，旧服务
+   * 无同码时可无损合成一条 `zero_hit` suggestion（仍 ≤3），其余 legacy 态 fail-open。
    */
   hints?: DocHint[];
 }
@@ -901,7 +929,7 @@ export const DOC_HINT_MESSAGES: Record<DocHintCode, string> = {
     '有意图路由的 headingPath 锚在本次写入后不再命中；建议更新路由锚点（update_doc_route）。',
   tags_normalized: '部分 tag 已按空间词表归一为 canonical 形态（下次可直接写 canonical 值）。',
   query_looks_like_path:
-    '查询形似本空间文档路径；若想直接读该文档，用 read_doc（spaceName + path）一跳直达。',
+    '查询形似本空间文档路径；若想直接读该文档，用 read_doc（data.suggestedParams.docId）一跳直达。',
   suggest_relaxing:
     '零命中且本次带了筛选条件；可尝试去掉部分筛选参数扩大范围（去掉筛选不保证一定有结果）。',
   search_experiences_suggested:
@@ -942,7 +970,8 @@ export const DOC_HINT_ROUTE_RECHECK_SKIPPED_MESSAGE =
  * - 只在 2xx 响应出现（4xx/5xx 无 hints）；
  * - 单响应 ≤3 条（先按 (actor, code, resource) 去重窗口过滤，再按固定优先级截尾，
  *   静默——不额外标记 truncated）；
- * - `data` 是结构化建议值（候选/字段/来源），消费方**不解析 message**。
+ * - `data` 是结构化建议值（候选/字段/来源），消费方**不解析 message**；
+ *   其中可选的 `suggestedTool` / `suggestedParams` 见 `HintActionData` 的动作契约。
  */
 export interface DocHint {
   /** 稳定机器判别码（`DOC_HINT_CODES` 单源），按它分支而非匹配 message */
@@ -1081,6 +1110,8 @@ export interface DocRouteNav {
   health?: Pick<RouteHealth, 'codeEntryStatus'> | null;
 }
 export interface DocSpaceOverview {
+  /** 空间图例 SHA-256，即使省略正文也返回；null 按空串计算。 */
+  descriptionHash: string;
   /** 空间 ID */
   spaceId: string;
   /** 空间名称 */
@@ -1987,4 +2018,13 @@ export interface OrphanDocsResponse {
   };
   /** 统计（口径见 OrphanDocsStats） */
   stats: OrphanDocsStats;
+}
+
+/** 空间图例窄写结果。幂等重放返回首次成功的快照，不代表最新内容。 */
+export interface DocSpaceDescriptionPatchResult {
+  spaceId: string;
+  description: string | null;
+  descriptionHash: string;
+  updatedAt: string;
+  idempotentReplay?: true;
 }

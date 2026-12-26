@@ -7,6 +7,7 @@
  * 是本工具的契约，spec 显式钉住不补默认值。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { listOrphanDocsTool } from './list-orphan-docs';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -62,7 +63,7 @@ beforeEach(() => {
 describe('list_orphan_docs', () => {
   it('happy path：spaceName 解析 → orphan 信封原样透传（stats/byTopDir 不丢）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Wayward', slug: 'wayward' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Wayward', slug: 'wayward' }]));
     request.mockResolvedValueOnce(orphanEnvelope());
 
     const result = await listOrphanDocsTool.handler({ spaceName: 'Wayward' }, ctx());
@@ -109,7 +110,7 @@ describe('list_orphan_docs', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await listOrphanDocsTool.handler({ spaceName: 'Ghost' }, ctx());
 
@@ -121,12 +122,12 @@ describe('list_orphan_docs', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project A', slug: 'project-a' },
         { id: 'sp-2', name: 'Project B', slug: 'project-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await listOrphanDocsTool.handler({ spaceName: 'Project' }, ctx());
 

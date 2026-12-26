@@ -81,9 +81,12 @@ import { renameDocTagsTool } from './tools/rename-doc-tags';
 import { mergeDocCategoryTool } from './tools/merge-doc-category';
 import { listOrphanDocsTool } from './tools/list-orphan-docs';
 import { updateDocSpaceVocabularyTool } from './tools/update-doc-space-vocabulary';
+// Board description 窄写（B 批）：只有 description + hash/幂等，不暴露完整 Board update
+import { patchBoardDescriptionTool } from './tools/patch-board-description';
+import { patchDocSpaceDescriptionTool } from './tools/patch-doc-space-description';
 
 /**
- * 49 个业务语义化高层 MCP tools
+ * 51 个业务语义化高层 MCP tools
  *
  * 由 automcp --custom-tools 加载，与 OpenAPI 自动映射的原子工具并存。
  * 顺序保持稳定（按设计文档编号；新工具追加在尾部，不打乱既有编号）：
@@ -185,7 +188,8 @@ import { updateDocSpaceVocabularyTool } from './tools/update-doc-space-vocabular
  * 包装体 → 400 而非静默 no-op）；三态 null 透传（值=整键替换 / null=删键 / 省略=保留）；
  * **响应投影** {spaceId, name, vocabulary, appliedKeys}，不原样透传实体
  * （settings.repoManifest 内部键不外泄）；投影与读侧同口径折叠空容器 → null；
- * 对应 REST PATCH /doc-spaces/:id）
+ * 对应 REST PATCH /doc-spaces/:id）→
+ * 51 patch_doc_space_description（空间图例窄写，读 overview → 写 → 回读核对）
  */
 export const customTools: CustomTool[] = [
   getMyBriefingTool,
@@ -243,4 +247,9 @@ export const customTools: CustomTool[] = [
   listOrphanDocsTool,
   // 词表写通道追加（编号 ㊾，v1.93.0 客户反馈响应批 3）：四键顶层 + 三态 null 透传 + 响应投影。
   updateDocSpaceVocabularyTool,
+  // Board description 窄写追加（编号 ㊿，B 批）：full/match XOR + 锁内权限重跑 + 幂等；
+  // 读 digest/详情拿 descriptionHash → 写 → 再读 digest 核对。
+  patchBoardDescriptionTool,
+  // 51. 两个 profile 都允许在写权限范围内独立维护空间图例。
+  patchDocSpaceDescriptionTool,
 ];

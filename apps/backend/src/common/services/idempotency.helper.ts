@@ -32,10 +32,10 @@
  *   - database/entities/idempotency-record.entity.ts — idempotency_records 表
  *   - modules/docspace/doc.service.ts / doc-move.service.ts / diagram.service.ts — 当前消费方
  *     （marker = `DOC_IDEMPOTENCY_ENTITY_TYPE`，见 modules/docspace/doc-constants.ts）
- *   - modules/task/task.service.ts — **刻意不合并的变体**：reportResult 的幂等是
+ *   - modules/task/task.service.ts — 复用此处指纹与冲突校验，保留 reportResult 的
  *     「多步可恢复 checkpoint」（评论 → 状态 → docLinks 逐段更新快照，中断后续跑），
  *     与本文的「整体一次性快照」语义不同；合并会把两种状态机揉成一种。改动前先读该文件
- *     的 reportResult/checkpointReportSnapshot 注释再决定是否统一
+ *     的 reportResult/lockReport 注释再决定是否统一
  *
  * [持久踩坑]
  *   1. IDEMPOTENCY-UPDATE-SEMANTICS(更新语义重放): 「创建」语义入口重放时从 entityId
@@ -147,7 +147,14 @@ export async function tryIdempotentReplay<T>(
   const record = await repo.findOne({
     where: { actorId: ctx.actorKey, clientRequestId: ctx.clientRequestId },
   });
-  if (!record) return null;
+  return record ? readIdempotentSnapshot<T>(record, ctx) : null;
+}
+
+/** 复用同一份身份、指纹与快照检查，允许调用方使用已经在事务内读取的记录。 */
+export function readIdempotentSnapshot<T>(
+  record: IdempotencyRecord,
+  ctx: WriteIdempotencyContext,
+): T {
   assertIdempotencyRecordMatch(record, ctx);
   const snapshot = record.responseSnapshot as T | null;
   if (!snapshot) {

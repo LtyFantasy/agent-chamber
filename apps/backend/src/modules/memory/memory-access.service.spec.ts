@@ -42,6 +42,7 @@ import {
   ActorType,
   MEMORY_FORMATION_STATE,
   MEMORY_NOMINATION_STATUS,
+  TopicKind,
   UserRole,
 } from '@agent-chamber/shared';
 import {
@@ -392,6 +393,22 @@ describe('MemoryAccessService（§5 权限内核）', () => {
       expect(access.readable).toBe(false);
     });
 
+    it('圆桌绑定和消息来源对管理员也不可读', async () => {
+      const fixture = buildFixture();
+      Object.assign(fixture.topics[0], { kind: TopicKind.ROUNDTABLE });
+      const { service } = buildService(fixture, { topics: null }, true);
+      const actor = { ...agentActor(), role: UserRole.ADMIN } as UnifiedActor;
+      const access = await service.resolveProjectAccess(actor, {
+        ...project,
+        bindings: [{ type: 'topic', id: fixture.ids.topic }],
+      } as unknown as MemoryProject);
+      expect(access.resolved[0]).toMatchObject({ exists: false, readable: false, writable: false });
+      const [source] = await service.evaluateSourceRefs(actor, [
+        { type: 'message', id: fixture.ids.message },
+      ]);
+      expect(source.visible).toBe(false);
+    });
+
     it('topic 绑定：admin 的白名单是 null ⇒ 可读（null 三态不得当空集）', async () => {
       const fixture = buildFixture();
       const { service } = buildService(fixture, { topics: null }, false);
@@ -589,11 +606,12 @@ describe('MemoryAccessService（§5 权限内核）', () => {
       expect(mapping.hasInFlight).toBe(true);
     });
 
-    it('同一 memory_id 出现在两行 ⇒ **fail-closed**：该 id 从映射中剔除（不指向不确定的行）', async () => {
+    it('三行以上共享同一 memory_id 时仍永久剔除该 id', async () => {
       const fixture = buildFixture();
       const { service } = buildService(fixture, {}, true, [
         ledgerRow({ id: 'led-a', engineMemoryIds: ['dup'] }),
         ledgerRow({ id: 'led-b', engineMemoryIds: ['dup', 'unique'] }),
+        ledgerRow({ id: 'led-c', engineMemoryIds: ['dup'] }),
       ]);
 
       const mapping = await service.loadMemoryIdMapping('project-1');

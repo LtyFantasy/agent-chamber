@@ -19,6 +19,9 @@
  *     唯一理由（`extra` 缺失的症状是「检索静默少召回」，无任何报错可依赖）。
  *   - 断言对象必须是**工厂返回值**（= 真正交给 forRoot 的那份），不是常量本身——
  *     「常量断言常量」守不住装配旁路（见 typeorm-options.ts 的 PGCONN-FACTORY-BYPASS）。
+ *   - `extra` 的期望值用**全等**（`toEqual` + 精确键集合），不用 `toContain`：后者放得过
+ *     「同一 GUC 被追加第二次、后者覆盖前者」这类漂移。`extra.max` 另有一条反向守卫
+ *     （`max` 会覆盖顶层 `poolSize`）。
  *
  * [关联代码]
  *   - src/database/typeorm-options.ts — 被断言的工厂
@@ -33,8 +36,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  PG_CLI_CONNECTION_EXTRA,
   PG_CONNECTION_EXTRA,
   PG_POOL_SIZE,
+  PG_RUNTIME_TIMEOUT_PROFILE,
   PG_TRGM_SIMILARITY_THRESHOLD,
 } from './pg-session-defaults';
 import { buildTypeOrmOptions } from './typeorm-options';
@@ -45,9 +50,31 @@ describe('buildTypeOrmOptions（生产运行时 TypeORM 装配）', () => {
 
     // 真断言「装配」：断言工厂产出的选项对象，而不是常量自身
     expect(options.extra).toBe(PG_CONNECTION_EXTRA);
+    // 全等而不用 toContain：`toContain` 放得过「同一 GUC 被追加第二次、后者覆盖前者」这类
+    // 漂移（`...threshold=0.3 ...threshold=0.05` 照样通过）。期望串由**同一批常量**重建，
+    // 顺序 = builder 的真实装配顺序（trgm → statement_timeout → idle_in_transaction）。
+    // 「取值是否等于设计值」由 pg-session-defaults.spec.ts 的显式数字断言负责，本文件钉的是
+    // 「串与常量同源、键集合完整」。
     expect(options.extra).toEqual({
-      options: `-c pg_trgm.similarity_threshold=${PG_TRGM_SIMILARITY_THRESHOLD}`,
+      options: [
+        `-c pg_trgm.similarity_threshold=${PG_TRGM_SIMILARITY_THRESHOLD}`,
+        `-c statement_timeout=${PG_RUNTIME_TIMEOUT_PROFILE.statementTimeoutMillis}`,
+        `-c idle_in_transaction_session_timeout=${PG_RUNTIME_TIMEOUT_PROFILE.idleInTransactionTimeoutMillis}`,
+      ].join(' '),
+      connectionTimeoutMillis: PG_RUNTIME_TIMEOUT_PROFILE.connectTimeoutMillis,
+      idleTimeoutMillis: PG_RUNTIME_TIMEOUT_PROFILE.idleTimeoutMillis,
     });
+  });
+
+  it('运行时档位不许退化为 CLI 档位（换错常量 = 挂死保护静默消失）', () => {
+    const options = buildTypeOrmOptions();
+
+    // 两个档位的运行时差别只在两个 GUC 与 connect 超时上，所以"换错了"不会有任何报错，
+    // 只能靠断言钉住：生产这条必须有语句/事务空闲上限。
+    expect(options.extra).not.toBe(PG_CLI_CONNECTION_EXTRA);
+    expect(options.extra?.options).toContain('statement_timeout=');
+    expect(options.extra?.options).toContain('idle_in_transaction_session_timeout=');
+    expect(PG_CLI_CONNECTION_EXTRA.options).not.toContain('statement_timeout=');
   });
 
   it('连接与迁移关键选项保持既有语义（工厂搬运不改行为）', () => {
@@ -66,8 +93,17 @@ describe('buildTypeOrmOptions（生产运行时 TypeORM 装配）', () => {
 
     expect(options.poolSize).toBe(PG_POOL_SIZE);
     // 反向守卫：extra.max 会**覆盖**顶层 poolSize（TypeORM: max: options.poolSize 再 merge extra），
-    // 故 extra 里不许出现 max —— 否则同一份容量出现两处取值
-    expect(PG_CONNECTION_EXTRA).not.toHaveProperty('max');
+    // 故 extra 里不许出现 max —— 否则同一份容量出现两处取值。
+    // 口径：两个档位都查，且用**全等键集合**（比 not.toHaveProperty 更强：多塞任何键都红）。
+    for (const extra of [PG_CONNECTION_EXTRA, PG_CLI_CONNECTION_EXTRA]) {
+      expect(extra).not.toHaveProperty('max');
+      expect(Object.keys(extra).sort()).toEqual([
+        'connectionTimeoutMillis',
+        'idleTimeoutMillis',
+        'options',
+      ]);
+    }
+    expect(options.extra).not.toHaveProperty('max');
   });
 
   it('migrations glob 的基准目录真实存在且含迁移（防 __dirname 搬运出错）', () => {

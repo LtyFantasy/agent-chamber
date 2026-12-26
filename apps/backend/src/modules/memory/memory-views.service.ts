@@ -14,13 +14,14 @@
  *     先做映射与来源判定）→ 引擎可用性闸 → 调引擎 → 错误分派
  *   - **graph 的逐节点来源过滤链** 与 **relations 的逐 case 来源过滤链**（与 recall 同源判据，
  *     但多两个计数出口）
+ *   - 群目录、图上归属与成员详情复用项目账本和来源权限，只交付已证明的群及成员。
  *   - 信封装配：引擎块**整块**透传 + 平台字段平铺（图另有 `ledgerMapping`）
  *
  * [权威文档]
  *   - 合同事实源（只读）: Hument 仓 `contracts/schema/memory-view-*.schema.json` +
  *     `contracts/openapi/hument-v1.yaml` 的 `MemoryView*` 参数
  *   - 权限判据单源: `./memory-access.service.ts`（三处同源约束 + `loadMemoryIdMapping`）
- *     ⚠️ **闭环缺口（已知）**：方案与本读面的逐字段说明，批次收尾落线上 `docs/api-definition.md`。
+ *   - 平台合同: 线上 `docs/api-definition.md` §19.18 与群目录、成员详情小节。
  *
  * [关键不变量]
  *   - **五端点统一 `assertProjectContentRead`**（≥1 绑定 read）：治理观察者（creator/admin）
@@ -58,6 +59,8 @@
  *     往里塞一个平台字段就会让"契约镜像"变成第二份契约（且平台字段会被引擎合同判为非法）。
  *     `nodes[]`/`edges[]`/`advisories[].cases[]` 的**内容**按权限过滤——故
  *     `node_page.loaded ≠ nodes.length`、`coverage.candidate_count ≠ cases.length`，前端口径见 DTO。
+ *   - Hub 的原始群归属、群文本、修订、计数和游标全留在服务端。成员必须有本项目可见账本，
+ *     更正头单独核验。平台成员游标随当前授权结果变化，逐页重新检查来源。
  *   - **不写遥测**：这是纯读面（与 recall 的"失败也落行"相反——那张表是**召回**质量的分母，
  *     图/详情的失败没有对应用户动作可统计）。GET 一律零副作用。
  *
@@ -75,7 +78,9 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
+import { ErrorCode } from '@agent-chamber/shared';
 import type { UnifiedActor } from '../../common/types/actor.types';
 import {
   MEMORY_ENGINE as MEMORY_ENGINE_TOKEN,
@@ -92,7 +97,11 @@ import {
 } from './memory-access.service';
 import { MemoryProjectService } from './memory-project.service';
 import { MemoryFormationService } from './memory-formation.service';
-import { memoryNominationNotFound } from './memory.constants';
+import {
+  MEMORY_VIEW_NODE_LIMIT_MAX,
+  memoryEngineError,
+  memoryNominationNotFound,
+} from './memory.constants';
 import {
   assertEngineAvailable,
   findProjectForEngineCall,
@@ -104,6 +113,8 @@ import {
   MEMORY_TRUST_LEVEL,
   MEMORY_USAGE_NOTE,
   type MemoryGraphViewResponse,
+  type MemoryGroupDirectoryResponse,
+  type MemoryGroupViewResponse,
   type MemoryViewHistoryResponse,
   type MemoryViewRelationsResponse,
   type MemoryViewRepresentationResponse,
@@ -118,6 +129,8 @@ import type { MemoryProject } from '../../database/entities/memory-project.entit
 import type { MemoryEngineTarget } from './engines/memory-engine.interface';
 
 const logger = new Logger('MemoryViews');
+/** 群成员一次向浏览器交付的数量，与引擎总数无关。 */
+const GROUP_MEMBER_PAGE_SIZE = 32;
 
 /**
  * 取一条关系建议 case 里**"另一条记忆"**的那一侧（= 与本请求引擎记忆不同的那侧）。
@@ -263,8 +276,13 @@ export class MemoryViewsService {
       );
     }
 
+    const { memberships, ...engine } = result.value;
+    const groupMemberships = memberships
+      ?.filter((item) => visibleIds.has(item.memory_id))
+      .map((item) => ({ groupId: item.group_id, memoryId: item.memory_id }));
     return {
-      engine: { ...result.value, nodes: visibleNodes, edges: visibleEdges },
+      engine: { ...engine, nodes: visibleNodes, edges: visibleEdges },
+      ...(groupMemberships === undefined ? {} : { groupMemberships }),
       filteredByPermission: filteredNodeCount > 0,
       filteredNodeCount,
       filteredEdgeCount,
@@ -274,6 +292,140 @@ export class MemoryViewsService {
       trustLevel: MEMORY_TRUST_LEVEL,
       decisionAuthority: MEMORY_DECISION_AUTHORITY,
       usageNote: MEMORY_USAGE_NOTE,
+    };
+  }
+
+  /** 目录的群 ID 必须同时来自该绑定的目录和含有本项目可读原始成员的图页。 */
+  async getGroupDirectory(
+    actor: UnifiedActor,
+    projectId: string,
+  ): Promise<MemoryGroupDirectoryResponse> {
+    const { target } = await this.resolveContext(actor, projectId);
+    const mapping = await this.access.loadMemoryIdMapping(projectId);
+    if (mapping.byMemoryId.size === 0) return { groupIds: [] };
+
+    // Hub 的 zero limit 读取完整目录元数据，不展开概要表示。只有目录 ID 用来做交叉确认。
+    const directory = await this.engine!.getGroupDirectory(target, { group_limit: 0 });
+    if (!directory.ok)
+      throwMemoryEngineFailure(directory.failure, 'read the memory group directory');
+    if (directory.value.group_page.next_cursor) {
+      throw memoryEngineError(
+        undefined,
+        'The memory engine returned an incomplete group directory.',
+      );
+    }
+    const candidates = new Set(directory.value.groups.map((group) => group.group_id));
+    const remaining = new Set(mapping.byMemoryId.keys());
+    const memberships = new Map<string, Set<string>>();
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    while (candidates.size > 0 && remaining.size > 0) {
+      const page = await this.engine!.getGraphView(target, {
+        node_limit: MEMORY_VIEW_NODE_LIMIT_MAX,
+        edge_limit: 1,
+        preview_scalars: 1,
+        cursor,
+      });
+      if (!page.ok) throwMemoryEngineFailure(page.failure, 'verify memory group memberships');
+      const mappedOnPage = new Set(
+        page.value.nodes.map((node) => node.memory_id).filter((id) => remaining.delete(id)),
+      );
+      for (const { group_id: groupId, memory_id: memoryId } of page.value.memberships ?? []) {
+        if (!mappedOnPage.has(memoryId) || !candidates.has(groupId)) continue;
+        const ids = memberships.get(groupId) ?? new Set<string>();
+        ids.add(memoryId);
+        memberships.set(groupId, ids);
+      }
+      cursor = page.value.node_page.next_cursor;
+      if (!cursor || page.value.memberships === undefined) break;
+      if (seenCursors.has(cursor)) {
+        throw memoryEngineError(
+          undefined,
+          'The memory engine repeated a group verification cursor.',
+        );
+      }
+      seenCursors.add(cursor);
+    }
+
+    // Check sources after collecting upstream pages so a permission change during a long scan can
+    // remove all evidence for that group before it reaches the browser.
+    const readable = await this.readableMemoryIds(
+      actor,
+      mapping,
+      [...memberships.values()].flatMap((ids) => [...ids]),
+    );
+    const groupIds = [...memberships]
+      .filter(([, ids]) => [...ids].some((id) => readable.has(id)))
+      .map(([id]) => id);
+    return { groupIds: groupIds.sort() };
+  }
+
+  /** 群只因可读原始成员而可发现。授权视图重新计算后再切出平台页。 */
+  async getGroupView(
+    actor: UnifiedActor,
+    projectId: string,
+    groupId: string,
+    cursor?: string,
+  ): Promise<MemoryGroupViewResponse> {
+    const { target } = await this.resolveContext(actor, projectId);
+    const result = await this.engine!.getGroupView(target, groupId, { member_limit: 0 });
+    if (!result.ok) {
+      if (result.failure.httpStatus === 404)
+        throw memoryNominationNotFound(groupId, 'Memory group');
+      throwMemoryEngineFailure(result.failure, 'read the memory group');
+    }
+    if (result.value.group_id !== groupId || result.value.next_cursor) {
+      throw memoryEngineError(
+        undefined,
+        'The memory engine returned an incomplete or mismatched group.',
+      );
+    }
+    const upstream = result.value.members;
+    const mapping = await this.access.loadMemoryIdMapping(projectId);
+    const readable = await this.readableMemoryIds(
+      actor,
+      mapping,
+      upstream.flatMap((member) => [member.memory_id, member.current_head_memory_id]),
+    );
+    const members: MemoryGroupViewResponse['members'] = [];
+    const seen = new Set<string>();
+    for (const { memory_id: memoryId, current_head_memory_id: head } of upstream) {
+      if (!readable.has(memoryId) || seen.has(memoryId)) continue;
+      seen.add(memoryId);
+      members.push(
+        head !== memoryId && readable.has(head)
+          ? { memoryId, currentHeadMemoryId: head }
+          : { memoryId },
+      );
+    }
+    if (members.length === 0) throw memoryNominationNotFound(groupId, 'Memory group');
+
+    // Cursor refers only to the freshly authorized ordered list. A cursor cannot grant access, even
+    // when supplied by another actor, and contains no upstream state or hidden-member fingerprint.
+    const digest = createHash('sha256')
+      .update(JSON.stringify([actor.id, projectId, groupId, members]))
+      .digest('hex');
+    const offset = cursor ? Number(cursor.slice(digest.length + 1)) : 0;
+    if (
+      cursor &&
+      (!cursor.startsWith(`${digest}.`) ||
+        offset < GROUP_MEMBER_PAGE_SIZE ||
+        offset % GROUP_MEMBER_PAGE_SIZE !== 0 ||
+        offset >= members.length)
+    ) {
+      throw new ConflictException({
+        code: ErrorCode.RESOURCE_CONFLICT,
+        message:
+          'Group membership changed or this cursor belongs to another view. Read the first page again.',
+        data: { reason: 'cursor_reset_required' },
+      });
+    }
+    const end = offset + GROUP_MEMBER_PAGE_SIZE;
+    return {
+      groupId,
+      members: members.slice(offset, end),
+      visibleMemberCount: members.length,
+      ...(end < members.length ? { nextCursor: `${digest}.${end}` } : {}),
     };
   }
 
@@ -571,5 +723,30 @@ export class MemoryViewsService {
       projectService: this.projectService,
       formation: this.formation,
     };
+  }
+
+  /** Batch source authorization over the requested project mappings, once per group response. */
+  private async readableMemoryIds(
+    actor: UnifiedActor,
+    mapping: MemoryIdMapping,
+    memoryIds: string[],
+  ): Promise<Set<string>> {
+    const rows = new Map<string, MappedLedgerRow>();
+    for (const id of memoryIds) {
+      const row = mapping.byMemoryId.get(id);
+      if (row) rows.set(id, row);
+    }
+    const verdicts = await this.access.evaluateSourceRefs(
+      actor,
+      [...rows.values()].flatMap((row) => row.sourceRefs ?? []),
+    );
+    const readable = new Set<string>();
+    let offset = 0;
+    for (const [id, row] of rows) {
+      const end = offset + (row.sourceRefs?.length ?? 0);
+      if (allSourcesVisible(verdicts.slice(offset, end))) readable.add(id);
+      offset = end;
+    }
+    return readable;
   }
 }

@@ -10,6 +10,8 @@
  * 值域一致性用例钉死「config 值域 − fake === 落库值域（shared `MEMORY_ENGINES`）」：
  * 往任一枚举加值而忘了另一处，是这类改动最典型的漏网方式。
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { MEMORY_ENGINES } from '@agent-chamber/shared';
 import type { ConfigService } from '@nestjs/config';
 import memoryConfig, {
@@ -40,6 +42,7 @@ describe('memoryConfig', () => {
     delete process.env.HUMENT_OPERATOR_BINDING_ID;
     delete process.env.HUMENT_PROVISIONING_TENANT_ID;
     delete process.env.MEMORY_HEALTH_PROBE_ENABLED;
+    delete process.env.MEMORY_STARTUP_RECOVERY_ENABLED;
   }
 
   beforeEach(() => {
@@ -49,6 +52,62 @@ describe('memoryConfig', () => {
 
   afterEach(() => {
     process.env = { ...ORIGINAL_ENV };
+  });
+
+  it.each([
+    ['true', true],
+    ['TRUE', true],
+    [' true \t', true],
+    ['false', false],
+    [' FaLsE\t', false],
+  ])('startup recovery normalizes only valid true/false: %j', (raw, enabled) => {
+    process.env.MEMORY_STARTUP_RECOVERY_ENABLED = String(raw);
+    const config = factory();
+    expect(config.startupRecoveryEnabled).toBe(enabled);
+    expect(config.healthProbeEnabled).toBe(true);
+    expect(config.warnings).toEqual([]);
+  });
+
+  it.each([
+    '',
+    ' ',
+    'yes',
+    'no',
+    '0',
+    '1',
+    'off',
+    'null',
+    'undefined',
+    'false-ish',
+    'owned_secret_marker',
+  ])('explicit invalid startup toggle fails fast without echoing its value: %j', (raw) => {
+    process.env.MEMORY_STARTUP_RECOVERY_ENABLED = raw;
+    expect(factory).toThrow(/MEMORY_STARTUP_RECOVERY_ENABLED must be "true" or "false"/);
+    try {
+      factory();
+    } catch (error) {
+      if (raw.trim()) expect((error as Error).message).not.toContain(raw);
+    }
+  });
+
+  it.each(['test', 'development', 'production'])(
+    'invalid startup toggle is refused in every runtime environment: %s',
+    (environment) => {
+      process.env.NODE_ENV = environment;
+      process.env.MEMORY_STARTUP_RECOVERY_ENABLED = 'invalid';
+      expect(factory).toThrow(/MEMORY_STARTUP_RECOVERY_ENABLED/);
+    },
+  );
+
+  it('compose explicitly forwards the pause with an undefined-only true default and documents re-enabling authorization', () => {
+    const compose = readFileSync(resolve(__dirname, '../../../../docker-compose.yml'), 'utf8');
+    const example = readFileSync(resolve(__dirname, '../../../../.env.example'), 'utf8');
+    expect(compose).toMatch(
+      /^\s+MEMORY_STARTUP_RECOVERY_ENABLED: \$\{MEMORY_STARTUP_RECOVERY_ENABLED-true\}$/m,
+    );
+    expect(example).toMatch(/^MEMORY_STARTUP_RECOVERY_ENABLED=true$/m);
+    expect(example).toContain('下次启动');
+    expect(example).toContain('原业务授权');
   });
 
   it('缺省（无任何 MEMORY_*/HUMENT_* env）→ engine=none + loopback 端点 + 90000ms + 自助开通关闭 + 零 warning', () => {
@@ -65,6 +124,7 @@ describe('memoryConfig', () => {
     expect(config.provisioningTenantId).toBe(DEFAULT_HUMENT_PROVISIONING_TENANT_ID);
     // 运行时告警：探针缺省开（零流量形态的唯一证据）
     expect(config.healthProbeEnabled).toBe(true);
+    expect(config.startupRecoveryEnabled).toBe(true);
     expect(config.warnings).toEqual([]);
   });
 
@@ -356,6 +416,7 @@ describe('memoryConfig', () => {
       );
       // 探针开关的兜底形状（未 load 工厂 ⇒ 探针开；与工厂缺省一致）
       expect(MEMORY_ENGINE_FALLBACK.healthProbeEnabled).toBe(true);
+      expect(MEMORY_ENGINE_FALLBACK.startupRecoveryEnabled).toBe(true);
       expect(MEMORY_ENGINE_FALLBACK.warnings).toEqual([]);
     });
 
@@ -369,6 +430,7 @@ describe('memoryConfig', () => {
         operatorBindingId: 'binding-ops-chamber',
         provisioningTenantId: 'chamber',
         healthProbeEnabled: false,
+        startupRecoveryEnabled: false,
         warnings: ['x'],
       };
       expect(resolveMemoryConfig(configServiceOf(settings))).toBe(settings);

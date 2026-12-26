@@ -1,10 +1,5 @@
 /**
- * topics/page.test.tsx — 话题列表页圆桌批次契约测试（v1.49.0）
- *
- * 覆盖：① 列表卡片圆桌 badge（kind='roundtable' 渲染、normal 不渲染）；
- * ② 创建 dialog 的 kind radio 分支（默认普通不展开圆桌配置；选圆桌后展开
- * wakePolicy/maxRounds + 不可变提示）；③ 创建提交 payload（圆桌携带
- * config {kind, wakePolicy, maxRoundsWithoutHuman?}，普通不携带 config）。
+ * 仅普通话题可列出、创建和编辑，旧圆桌数据不进入未读查询。
  * 文案断言用 en.json 快照；Api/auth store 全 mock（页面级测试不触网络）。
  */
 
@@ -156,24 +151,23 @@ beforeEach(() => {
   mockGetUnread.mockResolvedValue({ unreadCount: 0 });
 });
 
-describe('列表卡片圆桌 badge（v1.49.0）', () => {
-  it('kind=roundtable 渲染圆桌 badge；normal 不渲染', async () => {
+describe('话题目录', () => {
+  it('忽略旧响应中的圆桌，不读取其未读数', async () => {
     renderPage();
-    // 等待列表加载（卡片标题出现）
-    await screen.findByText('圆桌会议');
-    expect(screen.getByText('Roundtable')).toBeInTheDocument();
-    // normal 卡片不出 badge（全页仅一枚 Roundtable badge）
-    expect(screen.getAllByText('Roundtable')).toHaveLength(1);
+    await screen.findByText('普通话题');
+    expect(screen.queryByText('圆桌会议')).not.toBeInTheDocument();
+    expect(screen.queryByText('Roundtable')).not.toBeInTheDocument();
+    expect(mockGetUnread).not.toHaveBeenCalledWith(ROUNDTABLE_TOPIC.id);
   });
 });
 
-describe('创建 dialog kind 分支（v1.49.0）', () => {
+describe('创建话题', () => {
   it('默认普通：不展开圆桌配置；提交 config 只带附件有效期（缺省 7d）', async () => {
     mockCreate.mockResolvedValue({ id: 't-new' });
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Create Topic' }));
 
-    // 圆桌配置区默认不渲染
+    expect(screen.queryByRole('radio', { name: /Roundtable/ })).not.toBeInTheDocument();
     expect(screen.queryByText('Wake policy')).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText('Topic title'), {
@@ -190,74 +184,6 @@ describe('创建 dialog kind 分支（v1.49.0）', () => {
     // mutationFn 第一参数是表单 payload（第二参数是 react-query 内部选项，不断言）
     expect(mockCreate.mock.calls[0][0]).toEqual(
       expect.objectContaining({ title: '新话题', config: { attachmentTtl: '7d' } }),
-    );
-  });
-
-  it('选圆桌：展开 wakePolicy/maxRounds + 不可变提示；提交携带 config（留空不落 maxRounds）', async () => {
-    mockCreate.mockResolvedValue({ id: 't-new' });
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Create Topic' }));
-
-    fireEvent.click(screen.getByRole('radio', { name: /Roundtable \(multi-agent/ }));
-
-    // 圆桌配置区展开
-    expect(screen.getByText('Wake policy')).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        'Type cannot be changed after creation; add seats from the topic detail page',
-      ),
-    ).toBeInTheDocument();
-
-    // 切到广播唤醒
-    fireEvent.click(
-      screen.getByRole('radio', { name: 'Broadcast (every new message goes to all seats)' }),
-    );
-    fireEvent.change(screen.getByPlaceholderText('Topic title'), {
-      target: { value: '圆桌测试' },
-    });
-    fireEvent.click(
-      within(
-        screen.getByRole('heading', { name: 'Create Topic' }).parentElement!.parentElement!,
-      ).getByRole('button', { name: 'Create Topic' }),
-    );
-
-    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
-    expect(mockCreate.mock.calls[0][0]).toEqual(
-      expect.objectContaining({
-        title: '圆桌测试',
-        config: { kind: 'roundtable', wakePolicy: 'broadcast', attachmentTtl: '7d' },
-      }),
-    );
-  });
-
-  it('选圆桌 + 填轮数上限：config 携带 maxRoundsWithoutHuman 数值', async () => {
-    mockCreate.mockResolvedValue({ id: 't-new' });
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: 'Create Topic' }));
-    fireEvent.click(screen.getByRole('radio', { name: /Roundtable \(multi-agent/ }));
-
-    fireEvent.change(screen.getByPlaceholderText('Default 8; 0 = disabled'), {
-      target: { value: '20' },
-    });
-    fireEvent.change(screen.getByPlaceholderText('Topic title'), {
-      target: { value: '圆桌测试' },
-    });
-    fireEvent.click(
-      within(
-        screen.getByRole('heading', { name: 'Create Topic' }).parentElement!.parentElement!,
-      ).getByRole('button', { name: 'Create Topic' }),
-    );
-
-    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
-    expect(mockCreate.mock.calls[0][0]).toEqual(
-      expect.objectContaining({
-        config: {
-          kind: 'roundtable',
-          wakePolicy: 'mention',
-          maxRoundsWithoutHuman: 20,
-          attachmentTtl: '7d',
-        },
-      }),
     );
   });
 });
@@ -308,7 +234,7 @@ describe('附件有效期下拉（v1.90.0-dev 附件 TTL 批 §2 B3.5）', () =>
     });
     mockUpdate.mockResolvedValue({ id: 't-normal' });
     renderPage();
-    await screen.findByText('圆桌会议');
+    await screen.findByText('普通话题');
 
     // 第一张卡片的铅笔（卡片操作区第一个按钮）
     fireEvent.click(
@@ -333,7 +259,7 @@ describe('附件有效期下拉（v1.90.0-dev 附件 TTL 批 §2 B3.5）', () =>
   it('编辑 dialog：detail.settings 缺 attachmentTtl → 回退 7d（与后端 fail-closed 缺省一致）', async () => {
     mockGetById.mockResolvedValue({ id: 't-normal', title: '普通话题', description: 'desc' });
     renderPage();
-    await screen.findByText('圆桌会议');
+    await screen.findByText('普通话题');
 
     fireEvent.click(
       within(screen.getByRole('link', { name: /普通话题/ })).getByRole('button', {
@@ -425,7 +351,7 @@ describe('TopicsPage 错误态与 mutation 失败提示（卡 240c74d6）', () =
   it('编辑入口的详情拉取失败 → toast（不再是被吞掉的未处理 Promise 拒绝）', async () => {
     mockGetById.mockRejectedValue(new Error('Network Error'));
     renderPage();
-    await screen.findByText('圆桌会议');
+    await screen.findByText('普通话题');
 
     // 第一张卡片的铅笔
     fireEvent.click(

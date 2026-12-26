@@ -1,8 +1,13 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
+ * [功能概念] 看板里程碑、发布记录和任务统计
+ * [代码职责] 规范状态变更和所属板，避免任务与里程碑跨板错挂。
+ * [关键不变量] 部署后固定版本号，首次验收才写 verifiedAt。
+ *   改板与任务关联互斥。统计仅接受任务所在列和里程碑同板的行。
+ * [关联代码] task-position.ts 的 assertMilestonePlacement、board.service.ts 的 getMilestoneStatsBatch
+ * [权威文档]
  *   - 主文档: docs/architecture.md §3.2.3 (Board / Task)
  *   - 补充: docs/api-definition.md §7.22-7.26 Milestones、docs/spec.md §3.2 MilestoneStatus
  *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（milestone CRUD 实住
@@ -51,13 +56,14 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { Milestone } from '../../database/entities/milestone.entity';
 import { Task } from '../../database/entities/task.entity';
 import { Board } from '../../database/entities/board.entity';
 import { ErrorCode, TaskStatus, MilestoneStatus } from '@agent-chamber/shared';
 import { ResourceValidator } from '../../common/resource-validator';
 import { PermissionService } from '../../common/services/permission.service';
+import { buildPaginatedResponse, emptyPaginatedResponse } from '../../common/utils/pagination';
 import type { PaginatedResponse, Milestone as MilestoneDto } from '@agent-chamber/shared';
 import {
   CreateMilestoneDto,
@@ -206,15 +212,7 @@ export class MilestoneService {
     const accessibleBoardIds = await this.accessQuery.getAccessibleBoardIds(actor);
     // 非 Admin 且白名单为空时直接返回空分页，避免生成空 IN () 导致 SQL 错误
     if (accessibleBoardIds && accessibleBoardIds.length === 0) {
-      return {
-        items: [],
-        total: 0,
-        page: +page,
-        pageSize: +pageSize,
-        totalPages: 0,
-        hasNext: false,
-        hasPrev: false,
-      };
+      return emptyPaginatedResponse(+page, +pageSize);
     }
 
     const qb = this.milestoneRepo.createQueryBuilder('milestone');
@@ -233,10 +231,10 @@ export class MilestoneService {
       .getManyAndCount();
 
     // 批量计算 stats，只统计过滤后的 milestone，避免 N+1
-    const milestoneIds = items.map((m) => m.id);
+
     const statsMap =
-      milestoneIds.length > 0
-        ? await this.getStatsBatch(milestoneIds)
+      items.length > 0
+        ? await this.getStatsBatch(items)
         : new Map<string, { total: number; done: number; inProgress: number; open: number }>();
 
     const itemsWithStats = items.map((m) => {
@@ -251,16 +249,7 @@ export class MilestoneService {
       return item;
     });
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items: itemsWithStats,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
-    };
+    return buildPaginatedResponse(itemsWithStats, total, +page, +pageSize);
   }
 
   async findOne(id: string, actor: UnifiedActor): Promise<MilestoneDto> {
@@ -283,14 +272,14 @@ export class MilestoneService {
     await this.permService.ensureCan(board, actor, 'read');
 
     // 统计任务数据（不嵌套实体，只返回统计数字）
-    const stats = await this.getStats(id);
+    const stats = await this.getStats(id, milestone.boardId);
 
     return { ...milestone, stats };
   }
 
-  private async getStats(milestoneId: string) {
+  private async getStats(milestoneId: string, boardId: string) {
     const tasks = await this.taskRepo.find({
-      where: { milestoneId },
+      where: { milestoneId, list: { boardId } },
       select: ['status'],
     });
 
@@ -313,9 +302,9 @@ export class MilestoneService {
   /**
    * 批量获取多个 milestone 的 stats（避免 N+1）
    */
-  private async getStatsBatch(milestoneIds: string[]) {
+  private async getStatsBatch(milestones: Milestone[]) {
     const tasks = await this.taskRepo.find({
-      where: { milestoneId: In(milestoneIds) },
+      where: milestones.map(({ id, boardId }) => ({ milestoneId: id, list: { boardId } })),
       select: ['milestoneId', 'status'],
     });
 
@@ -323,7 +312,7 @@ export class MilestoneService {
       string,
       { total: number; done: number; inProgress: number; open: number }
     >();
-    for (const id of milestoneIds) {
+    for (const { id } of milestones) {
       map.set(id, { total: 0, done: 0, inProgress: 0, open: 0 });
     }
 
@@ -345,97 +334,121 @@ export class MilestoneService {
     return map;
   }
 
-  async update(id: string, dto: UpdateMilestoneDto, actor: UnifiedActor) {
-    const milestone = await this.milestoneRepo.findOne({ where: { id } });
-    if (!milestone) {
-      throw new NotFoundException({
-        message: 'Milestone not found',
-        code: ErrorCode.MILESTONE_NOT_FOUND,
-      });
-    }
-
-    const currentBoard = await this.resourceValidator.exists(
-      this.boardRepo,
-      milestone.boardId,
-      ErrorCode.BOARD_NOT_FOUND,
-    );
-    // 方案 A: milestone 创建者可直接编辑；否则需对所属 Board 有写权限（creator/editor）。
-    // creatorId === null（历史 milestone）时不走创建者分支，退化为 board 写权限，向后兼容。
-    const isMilestoneCreator = milestone.creatorId !== null && milestone.creatorId === actor.id;
-    if (!isMilestoneCreator) {
-      await this.permService.ensureCan(currentBoard, actor, 'write');
-    }
-
-    // 变更 boardId 时，校验新 Board 真实存在且对 actor 有写权限，避免 milestone 变成孤立数据。
-    if (dto.boardId && dto.boardId !== milestone.boardId) {
-      const newBoard = await this.resourceValidator.exists(
-        this.boardRepo,
-        dto.boardId,
-        ErrorCode.BOARD_NOT_FOUND,
-      );
-      await this.permService.ensureCan(newBoard, actor, 'write');
-    }
-
-    // ---- Release 状态机（只约束 release/version 相关流转；普通 milestone 既有行为零变更）----
-    const attachingVersion =
-      dto.version !== undefined &&
-      dto.version !== null &&
-      dto.version !== '' &&
-      milestone.version == null;
-
-    if (attachingVersion) {
-      // 存量 milestone 补挂 version：禁止「version 非空 + 普通态」中间态，
-      // 必须同请求携带 release 初始状态（dev/ready）。
-      if (dto.status === undefined) {
-        throw new BadRequestException({
-          message: 'Attaching a version requires a release status (dev/ready) in the same request',
-          code: ErrorCode.MILESTONE_INVALID_TRANSITION,
-        });
-      }
-      if (dto.status === MilestoneStatus.DEPLOYED) {
-        throw new BadRequestException({
-          message: 'Deployed status can only be set via POST /tasks/milestones/:id/deployed',
-          code: ErrorCode.MILESTONE_DEPLOY_VIA_ENDPOINT,
-        });
-      }
-      if (dto.status !== MilestoneStatus.DEV && dto.status !== MilestoneStatus.READY) {
-        throw new BadRequestException({
-          message: 'Attaching a version can only initialize status to dev or ready',
-          code: ErrorCode.MILESTONE_INVALID_TRANSITION,
-        });
-      }
-    } else if (dto.status !== undefined && dto.status !== milestone.status) {
-      // 同值 no-op 放行（如 deployed→deployed 重部署后的 PATCH 确认）；不同值才校验流转
-      this.assertStatusTransition(milestone, dto.status);
-    }
-
-    Object.assign(milestone, dto);
-    if (dto.status === MilestoneStatus.VERIFIED) {
-      // 不变量：verified ⇔ verifiedAt 非空（铁律 #18）
-      milestone.verifiedAt = new Date();
-    }
+  /**
+   * 所属板的判断与持久化必须基于同一个锁定版本。普通编辑和发布若保存旧实体，
+   * 同样可能把刚迁移的里程碑写回原板。绑定任务的一方对目标里程碑取共享锁。
+   */
+  private async saveLockedMilestone(
+    id: string,
+    actor: UnifiedActor,
+    action: 'edit' | 'deploy',
+    apply: (milestone: Milestone, manager: EntityManager) => void | Promise<void>,
+  ) {
     try {
-      const saved = await this.milestoneRepo.save(milestone);
-      // 审计（Phase 2）：UPDATE + milestone；newData 白名单 {milestoneId, name?,
-      // version?, status?}（决策 6；body/deployMeta 不入）
-      await this.auditService.log({
-        action: AuditAction.UPDATE,
-        entityType: AUDIT_ENTITY_TYPE.MILESTONE,
-        entityId: saved.id,
-        actorId: actor.id,
-        newData: {
-          milestoneId: saved.id,
-          ...(dto.name !== undefined && { name: saved.name }),
-          ...(dto.version !== undefined && { version: saved.version }),
-          ...(dto.status !== undefined && { status: saved.status }),
-        },
-        source: 'api',
+      return await this.milestoneRepo.manager.transaction(async (manager) => {
+        const repo = manager.getRepository(Milestone);
+        const milestone = await repo.findOne({
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!milestone) {
+          throw new NotFoundException({
+            message: 'Milestone not found',
+            code: ErrorCode.MILESTONE_NOT_FOUND,
+          });
+        }
+        const board = await this.resourceValidator.exists(
+          manager.getRepository(Board),
+          milestone.boardId,
+          ErrorCode.BOARD_NOT_FOUND,
+        );
+        if (action === 'deploy' || milestone.creatorId !== actor.id) {
+          await this.permService.ensureCan(board, actor, 'write', undefined, manager);
+        }
+        await apply(milestone, manager);
+        return repo.save(milestone);
       });
-      return saved;
     } catch (err: unknown) {
-      // 同 board 内 version 重复（补挂/改 version 触发唯一索引）→ 409
       throw this.translateVersionConflict(err);
     }
+  }
+
+  async update(id: string, dto: UpdateMilestoneDto, actor: UnifiedActor) {
+    const saved = await this.saveLockedMilestone(id, actor, 'edit', async (milestone, manager) => {
+      // 变更 boardId 时，校验新 Board 真实存在且对 actor 有写权限，避免 milestone 变成孤立数据。
+      if (dto.boardId && dto.boardId.toLowerCase() !== milestone.boardId) {
+        const newBoard = await this.resourceValidator.exists(
+          manager.getRepository(Board),
+          dto.boardId,
+          ErrorCode.BOARD_NOT_FOUND,
+        );
+        await this.permService.ensureCan(newBoard, actor, 'write', undefined, manager);
+        if (await manager.getRepository(Task).exists({ where: { milestoneId: id } })) {
+          throw new ConflictException({
+            message: 'Unlink tasks before moving this milestone to a different board.',
+            code: ErrorCode.RESOURCE_CONFLICT,
+          });
+        }
+      }
+
+      // ---- Release 状态机（只约束 release/version 相关流转；普通 milestone 既有行为零变更）----
+      if (
+        dto.version !== undefined &&
+        dto.version !== milestone.version &&
+        (milestone.status === MilestoneStatus.DEPLOYED ||
+          milestone.status === MilestoneStatus.VERIFIED)
+      ) {
+        throw new BadRequestException({
+          message: 'Cannot change the version of a deployed or verified release',
+          code: ErrorCode.MILESTONE_INVALID_TRANSITION,
+        });
+      }
+      if (dto.version !== undefined && milestone.version == null) {
+        // 存量 milestone 补挂 version：禁止「version 非空 + 普通态」中间态，
+        // 必须同请求携带 release 初始状态（dev/ready）。
+        if (dto.status === undefined) {
+          throw new BadRequestException({
+            message:
+              'Attaching a version requires a release status (dev/ready) in the same request',
+            code: ErrorCode.MILESTONE_INVALID_TRANSITION,
+          });
+        }
+        if (dto.status === MilestoneStatus.DEPLOYED) {
+          throw new BadRequestException({
+            message: 'Deployed status can only be set via POST /tasks/milestones/:id/deployed',
+            code: ErrorCode.MILESTONE_DEPLOY_VIA_ENDPOINT,
+          });
+        }
+        if (dto.status !== MilestoneStatus.DEV && dto.status !== MilestoneStatus.READY) {
+          throw new BadRequestException({
+            message: 'Attaching a version can only initialize status to dev or ready',
+            code: ErrorCode.MILESTONE_INVALID_TRANSITION,
+          });
+        }
+      } else if (dto.status !== undefined && dto.status !== milestone.status) {
+        // 同值 no-op 放行（如 deployed→deployed 重部署后的 PATCH 确认）；不同值才校验流转
+        this.assertStatusTransition(milestone, dto.status);
+        if (dto.status === MilestoneStatus.VERIFIED) milestone.verifiedAt = new Date();
+      }
+
+      Object.assign(milestone, dto);
+    });
+    // 审计（Phase 2）：UPDATE + milestone；newData 白名单 {milestoneId, name?,
+    // version?, status?}（决策 6；body/deployMeta 不入）
+    await this.auditService.log({
+      action: AuditAction.UPDATE,
+      entityType: AUDIT_ENTITY_TYPE.MILESTONE,
+      entityId: saved.id,
+      actorId: actor.id,
+      newData: {
+        milestoneId: saved.id,
+        ...(dto.name !== undefined && { name: saved.name }),
+        ...(dto.version !== undefined && { version: saved.version }),
+        ...(dto.status !== undefined && { status: saved.status }),
+      },
+      source: 'api',
+    });
+    return saved;
   }
 
   /**
@@ -500,63 +513,43 @@ export class MilestoneService {
     dto: MarkMilestoneDeployedDto,
     actor: UnifiedActor,
   ): Promise<MilestoneDto> {
-    const milestone = await this.milestoneRepo.findOne({ where: { id } });
-    if (!milestone) {
-      throw new NotFoundException({
-        message: 'Milestone not found',
-        code: ErrorCode.MILESTONE_NOT_FOUND,
-      });
-    }
+    const saved = await this.saveLockedMilestone(id, actor, 'deploy', (milestone) => {
+      // 前置态：dev/ready 首次部署、deployed 重部署；verified（终态）/cancelled 拒绝
+      if (
+        milestone.status !== MilestoneStatus.DEV &&
+        milestone.status !== MilestoneStatus.READY &&
+        milestone.status !== MilestoneStatus.DEPLOYED
+      ) {
+        throw new BadRequestException({
+          message: `Cannot deploy milestone in status ${milestone.status}`,
+          code: ErrorCode.MILESTONE_INVALID_TRANSITION,
+        });
+      }
 
-    const board = await this.resourceValidator.exists(
-      this.boardRepo,
-      milestone.boardId,
-      ErrorCode.BOARD_NOT_FOUND,
-    );
-    await this.permService.ensureCan(board, actor, 'write');
+      milestone.status = MilestoneStatus.DEPLOYED;
+      // deployedAt：payload 优先（回填历史部署时间），缺省 = 服务器当前时间
+      milestone.deployedAt = dto.deployedAt ? new Date(dto.deployedAt) : new Date();
 
-    // 前置态：dev/ready 首次部署、deployed 重部署；verified（终态）/cancelled 拒绝
-    if (
-      milestone.status !== MilestoneStatus.DEV &&
-      milestone.status !== MilestoneStatus.READY &&
-      milestone.status !== MilestoneStatus.DEPLOYED
-    ) {
-      throw new BadRequestException({
-        message: `Cannot deploy milestone in status ${milestone.status}`,
-        code: ErrorCode.MILESTONE_INVALID_TRANSITION,
-      });
-    }
-
-    milestone.status = MilestoneStatus.DEPLOYED;
-    // deployedAt：payload 优先（回填历史部署时间），缺省 = 服务器当前时间
-    milestone.deployedAt = dto.deployedAt ? new Date(dto.deployedAt) : new Date();
-
-    // deployMeta 合并写入（只覆盖显式提供的键；undefined 键跳过，幂等重部署不丢旧锚点）
-    const patch: Record<string, unknown> = {};
-    if (dto.anchors !== undefined) patch.anchors = dto.anchors;
-    if (dto.backup !== undefined) patch.backup = dto.backup;
-    if (dto.migrations !== undefined) patch.migrations = dto.migrations;
-    milestone.deployMeta = { ...(milestone.deployMeta ?? {}), ...patch };
-
-    try {
-      const saved = await this.milestoneRepo.save(milestone);
-      // 审计（Phase 2）：UPDATE + milestone（deployed 端点）；newData 白名单
-      // {milestoneId, name, status: deployed}（决策 6；deployMeta 不入）
-      await this.auditService.log({
-        action: AuditAction.UPDATE,
-        entityType: AUDIT_ENTITY_TYPE.MILESTONE,
-        entityId: saved.id,
-        actorId: actor.id,
-        newData: { milestoneId: saved.id, name: saved.name, status: MilestoneStatus.DEPLOYED },
-        source: 'api',
-      });
-      // 响应 = 详情投影（同 findOne：含 stats，含 deployMeta/body 全量）
-      const stats = await this.getStats(saved.id);
-      return { ...saved, stats };
-    } catch (err: unknown) {
-      // 防御：本路径不写 version，正常不会触发；保留翻译保证 23505 永不漏成 500
-      throw this.translateVersionConflict(err);
-    }
+      // deployMeta 合并写入（只覆盖显式提供的键；undefined 键跳过，幂等重部署不丢旧锚点）
+      const patch: Record<string, unknown> = {};
+      if (dto.anchors !== undefined) patch.anchors = dto.anchors;
+      if (dto.backup !== undefined) patch.backup = dto.backup;
+      if (dto.migrations !== undefined) patch.migrations = dto.migrations;
+      milestone.deployMeta = { ...(milestone.deployMeta ?? {}), ...patch };
+    });
+    // 审计（Phase 2）：UPDATE + milestone（deployed 端点）；newData 白名单
+    // {milestoneId, name, status: deployed}（决策 6；deployMeta 不入）
+    await this.auditService.log({
+      action: AuditAction.UPDATE,
+      entityType: AUDIT_ENTITY_TYPE.MILESTONE,
+      entityId: saved.id,
+      actorId: actor.id,
+      newData: { milestoneId: saved.id, name: saved.name, status: MilestoneStatus.DEPLOYED },
+      source: 'api',
+    });
+    // 响应 = 详情投影（同 findOne：含 stats，含 deployMeta/body 全量）
+    const stats = await this.getStats(saved.id, saved.boardId);
+    return { ...saved, stats };
   }
 
   /**

@@ -19,15 +19,13 @@
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { DOC_ROUTES_MAX_PAGE_SIZE } from '@agent-chamber/shared';
 
 /** q 长度上限：对齐 intent 字段上限（doc_routes.intent varchar(200)） */
 const ROUTE_Q_MAX_LENGTH = 200;
 
 /** category 长度上限：对齐 doc_routes.category varchar(100) */
 const ROUTE_CATEGORY_MAX_LENGTH = 100;
-
-/** 分页 pageSize 硬上限，对齐全仓惯例（docs/spec.md 分页约定）；超限 → 400 而非透传 DB */
-const ROUTE_PAGE_SIZE_MAX = 100;
 
 /**
  * GET /doc-spaces/:id/routes 查询参数 DTO（v1.55 列表增强）
@@ -78,13 +76,13 @@ export class QueryDocRouteDto {
   @ApiPropertyOptional({
     description: 'Items per page (max 100). Only effective in paginated mode.',
     minimum: 1,
-    maximum: ROUTE_PAGE_SIZE_MAX,
+    maximum: DOC_ROUTES_MAX_PAGE_SIZE,
     default: 20,
   })
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  @Max(ROUTE_PAGE_SIZE_MAX)
+  @Max(DOC_ROUTES_MAX_PAGE_SIZE)
   pageSize?: number;
 }

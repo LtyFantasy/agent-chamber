@@ -36,7 +36,7 @@
  * ⑥ 真孤儿 actor（无 actors 行）→ actorName 兜底 null（R12）
  *
  * 与 task-list-projection.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres
- * （localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按
+ * （localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按
  * FK 依赖逆序硬删兜底清理。
  */
 import { DataSource, In } from 'typeorm';
@@ -55,15 +55,8 @@ import { Actor } from '../src/database/entities/actor.entity';
 import { Agent } from '../src/database/entities/agent.entity';
 import { User } from '../src/database/entities/user.entity';
 import { AuditLog } from '../src/database/entities/audit-log.entity';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `al-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -81,9 +74,8 @@ const ENTITY_IDS = {
 };
 const ALL_ENTITY_IDS = Object.values(ENTITY_IDS);
 
-describe('活动日志三层权限查询 — 真实 PG 集成', () => {
+describeDb('活动日志三层权限查询 — 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let auditService: AuditService;
 
   /** 本次运行创建的实体 id（afterAll 按 FK 依赖逆序清理） */
@@ -108,13 +100,7 @@ describe('活动日志三层权限查询 — 真实 PG 集成', () => {
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[activity-logs e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 可重入：清掉上次运行可能残留的本套件行（按专用哨兵 entityId）
     await ds.getRepository(AuditLog).delete({ entityId: In(ALL_ENTITY_IDS) });
@@ -297,7 +283,6 @@ describe('活动日志三层权限查询 — 真实 PG 集成', () => {
   }
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）；
     // audit_logs.actor_id 无 FK，先删审计行再删 actor 行
     for (const id of created.auditIds) await ds.getRepository(AuditLog).delete({ id });

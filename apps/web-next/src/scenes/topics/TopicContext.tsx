@@ -1,0 +1,713 @@
+'use client';
+
+import { useCallback, useRef, useState, type ReactNode } from 'react';
+import {
+  ParticipantStatus,
+  PRESENCE_PHASE,
+  SEAT_LIFECYCLE_STATUS,
+  TopicParticipantRole,
+  TopicStatus,
+  UserRole,
+  type TopicParticipant,
+} from '@agent-chamber/shared';
+import {
+  changeTopicStatus,
+  createTopicSeat,
+  inviteTopicMember,
+  operateTopicSeat,
+  parseRoomAgenda,
+  readTopicCreatorOwnership,
+  removeTopicMember,
+  submitTopicVerdict,
+  updateTopicText,
+  type CandidateKind,
+  type SeatInput,
+  type TopicSeat,
+  type TopicStatusAction,
+} from '../../lib/topic-governance-api';
+import { HttpError, resolveApiAssetUrl } from '../../lib/http';
+import type { RoomDetail } from '../../lib/topic-room-api';
+import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
+import { Avatar, Button, Drawer, Loading, Tag, useToast, type ButtonProps } from '../../ui';
+import {
+  CreateSeatDialog,
+  InviteTopicDialog,
+  TopicConfirmation,
+  TopicManagementDialog,
+} from './TopicContextDialogs';
+import type { useRoundtableContext } from './use-roundtable-context';
+import { roomError, type RoomRequest } from './use-room-request';
+
+const actionNames: Record<TopicStatusAction, string> = {
+  pause: '暂停话题',
+  resume: '恢复话题',
+  close: '关闭话题',
+  open: '重开话题',
+  archive: '归档话题',
+};
+
+const statusActions: Record<TopicStatus, TopicStatusAction[]> = {
+  [TopicStatus.OPEN]: ['pause', 'close', 'archive'],
+  [TopicStatus.ACTIVE]: ['pause', 'close', 'archive'],
+  [TopicStatus.PAUSED]: ['resume', 'close', 'archive'],
+  [TopicStatus.CLOSED]: ['open', 'archive'],
+  [TopicStatus.ARCHIVED]: [],
+};
+
+const agendaStatus = { pending: '待讨论', in_progress: '讨论中', completed: '已完成' };
+const taskStatus: Record<string, string> = {
+  backlog: '待处理',
+  todo: '待办',
+  in_progress: '进行中',
+  review: '待审阅',
+  done: '已完成',
+  blocked: '受阻',
+  archived: '已归档',
+};
+
+interface Confirmation {
+  title: string;
+  detail: string;
+  confirm: () => void;
+  backToManagement?: boolean;
+}
+
+type Dialog = 'manage' | 'invite' | 'seat' | Confirmation;
+
+function ContextSection({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count?: number;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      aria-label={title}
+      className="space-y-1.5 border-b border-line pb-2.5 last:border-b-0 last:pb-0"
+    >
+      <h3 className="flex items-center gap-2 font-display text-body-small text-ink">
+        {title}
+        {count !== undefined && <span className="font-mono text-caption text-mute">{count}</span>}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+function ContextButton(props: ButtonProps) {
+  return (
+    <Button
+      {...props}
+      size="sm"
+      className="grid min-h-11 max-w-full whitespace-normal [overflow-wrap:anywhere] [&>span]:px-2.5 [&>span]:text-body-small [&>span]:tracking-normal"
+    />
+  );
+}
+
+function MemberList({
+  members,
+  empty,
+  onRemove,
+}: {
+  members: TopicParticipant[];
+  empty: string;
+  onRemove: (participant: TopicParticipant) => ReactNode;
+}) {
+  if (!members.length) return <p className="text-body-small text-mute">{empty}</p>;
+  return (
+    <ul className="space-y-1.5">
+      {members.map((participant) => (
+        <li key={participant.participantId} className="flex min-w-0 flex-wrap items-center gap-2">
+          <Avatar
+            size={26}
+            identity={{
+              id: participant.participantId,
+              name: participant.name,
+              kind: participant.participantType,
+              avatarUrl: resolveApiAssetUrl(participant.avatarUrl),
+            }}
+          />
+          <div className="min-w-0 flex-1">
+            <p title={participant.name} className="truncate text-step-12-5 text-ink">
+              {participant.name}
+            </p>
+            <p className="truncate text-caption text-mute">
+              {participant.participantType === 'agent' ? 'Agent' : '人类'}
+              {participant.role === TopicParticipantRole.MODERATOR && ' · 主持'}
+              {participant.role === TopicParticipantRole.EDITOR && ' · 编辑'}
+              {participant.deletedAt && ' · 已删除'}
+            </p>
+          </div>
+          {onRemove(participant)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function TopicReferences({ room }: { room: RoomDetail }) {
+  let agenda: ReturnType<typeof parseRoomAgenda>;
+  let invalidAgenda = false;
+  try {
+    agenda = parseRoomAgenda(room.agenda);
+  } catch {
+    invalidAgenda = true;
+  }
+  const boards = room.boards ?? [];
+  const tasks = room.tasks ?? [];
+  return (
+    <>
+      <ContextSection title="议程">
+        {invalidAgenda && (
+          <p role="alert" className="text-body-small text-rose">
+            议程数据无法读取。
+          </p>
+        )}
+        {agenda?.length ? (
+          <ol className="space-y-2">
+            {agenda
+              .slice()
+              .sort((a, b) => a.order - b.order)
+              .map((item, index) => (
+                <li
+                  key={item.id ?? index}
+                  className="flex flex-wrap justify-between gap-2 text-body-small"
+                >
+                  <span className="min-w-0 break-words">{item.title}</span>
+                  <Tag tone={item.status === 'completed' ? 'teal' : 'line'}>
+                    {agendaStatus[item.status]}
+                  </Tag>
+                </li>
+              ))}
+          </ol>
+        ) : (
+          !invalidAgenda && <p className="text-body-small text-mute">暂无议程。</p>
+        )}
+      </ContextSection>
+      <ContextSection title="关联看板" count={room.boardCount}>
+        {boards.length > 0 ? (
+          <ul className="space-y-2 text-body-small">
+            {boards.map((board) => (
+              <li key={board.id} className="min-w-0 break-words">
+                {board.name}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-body-small text-mute">暂无关联看板。</p>
+        )}
+        {(room.boardCount ?? 0) > boards.length && (
+          <p className="text-caption text-mute">显示最近 {boards.length} 个看板。</p>
+        )}
+      </ContextSection>
+      <ContextSection title="关联任务" count={room.taskCount}>
+        {tasks.length > 0 ? (
+          <ul className="space-y-2 text-body-small">
+            {tasks.map((task) => (
+              <li key={task.id} className="min-w-0 break-words">
+                {task.title}
+                <span className="block text-caption text-mute">
+                  {taskStatus[task.status] ?? task.status}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-body-small text-mute">暂无关联任务。</p>
+        )}
+        {(room.taskCount ?? 0) > tasks.length && (
+          <p className="text-caption text-mute">显示最近 {tasks.length} 个任务。</p>
+        )}
+      </ContextSection>
+    </>
+  );
+}
+
+function busySeat(seat: TopicSeat) {
+  return (
+    seat.phase === PRESENCE_PHASE.THINKING ||
+    seat.phase === PRESENCE_PHASE.TOOL ||
+    seat.phase === PRESENCE_PHASE.REPLYING
+  );
+}
+
+function seatStatus(seat: TopicSeat) {
+  if (seat.status === SEAT_LIFECYCLE_STATUS.PAUSED) return '已暂停';
+  if (seat.status === SEAT_LIFECYCLE_STATUS.PARKED) return '暂存';
+  if (!seat.runnerId) return '等待 Runner 认领';
+  if (seat.status === SEAT_LIFECYCLE_STATUS.OFFLINE || seat.phase === PRESENCE_PHASE.OFFLINE)
+    return '离线';
+  if (seat.phase === PRESENCE_PHASE.THINKING) return '思考中';
+  if (seat.phase === PRESENCE_PHASE.TOOL) return '调用工具';
+  if (seat.phase === PRESENCE_PHASE.REPLYING) return '回复中';
+  return seat.phase === PRESENCE_PHASE.IDLE ? '空闲' : '已认领';
+}
+
+interface TopicContextProps {
+  room: RoomDetail;
+  request: RoomRequest;
+  user: { id: string; role: string };
+  /** 保留旧治理组件。普通话题不传入圆桌上下文，也不发起座位或审批轮询。 */
+  roundtable?: ReturnType<typeof useRoundtableContext>;
+  drawerOpen: boolean;
+  closeDrawer: () => void;
+  refreshRoom: () => Promise<void>;
+  refreshMessages: () => void;
+}
+
+/**
+ * =============================================================================
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * =============================================================================
+ * [功能概念] 话题详情上下文与治理，桌面和手机共用成员抽屉与操作状态。
+ * [代码职责] 组织上下文投影和治理入口，处理操作回执和结果刷新。
+ * [权威文档] DocSpace / docs/frontend/frontend-architecture.md
+ *           「Web Next Topics：频道目录与聊天室」→「上下文与治理」。
+ * [关键不变量] 内容编辑可授予话题编辑者。成员、状态操作收口到治理资格。
+ *           写入由服务端重新授权，所有回执和刷新都在当前话题会话内。
+ * [关联代码] src/lib/topic-governance-api.ts、TopicRoom.tsx、TopicContextDialogs.tsx。
+ * [修改检查]
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
+ * =============================================================================
+ */
+export function TopicContext({
+  room,
+  request,
+  user,
+  roundtable,
+  drawerOpen,
+  closeDrawer,
+  refreshRoom,
+  refreshMessages,
+}: TopicContextProps) {
+  const { toast } = useToast();
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const inFlight = useRef(false);
+  const directManager = user.role === UserRole.ADMIN || user.id === room.creatorId;
+  const creator = room.participants.find(
+    (participant) => participant.participantId === room.creatorId,
+  );
+  const readOwner = useCallback(
+    (token: string, signal: AbortSignal) =>
+      readTopicCreatorOwnership(room.creatorId!, user.id, token, signal),
+    [room.creatorId, user.id],
+  );
+  const ownership = useAuthenticatedRead(
+    !directManager && room.creatorId && creator?.participantType !== 'human' ? readOwner : null,
+  );
+  const canManage = directManager || (ownership.state.status === 'ready' && ownership.state.data);
+  const canEdit =
+    canManage ||
+    room.participants.some(
+      (participant) =>
+        participant.participantId === user.id &&
+        participant.role === TopicParticipantRole.EDITOR &&
+        !participant.deletedAt &&
+        (participant.status === ParticipantStatus.INVITED ||
+          participant.status === ParticipantStatus.ACTIVE),
+    );
+  const active = room.participants.filter(
+    (participant) => participant.status === ParticipantStatus.ACTIVE,
+  );
+  const invited = room.participants.filter(
+    (participant) => participant.status === ParticipantStatus.INVITED,
+  );
+  const seats = roundtable?.seats.data ?? [];
+  const awaiting = roundtable?.approvals.data;
+
+  function openDialog(next: Dialog | null) {
+    if (inFlight.current) return;
+    setError(null);
+    setDialog(next);
+  }
+
+  async function reconcileRoom() {
+    try {
+      await refreshRoom();
+      setRefreshFailed(false);
+    } catch (cause) {
+      if (roomError(cause, '刷新话题失败。')) setRefreshFailed(true);
+    }
+  }
+
+  async function run<T>(
+    action: (token: string, signal: AbortSignal) => Promise<T>,
+    settings: {
+      next?: Dialog | null;
+      updateRoom?: boolean;
+      updateSeats?: boolean;
+      updateApprovals?: boolean;
+      receipt?: (value: T) => string;
+    },
+  ) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPending(true);
+    setError(null);
+    try {
+      const result = await request(action);
+      if (settings.next !== undefined) setDialog(settings.next);
+      if (settings.receipt) toast(settings.receipt(result), 'success');
+      if (roundtable && settings.updateApprovals) {
+        if (roundtable.page !== 1) roundtable.setPage(1);
+        else void roundtable.approvals.refresh();
+      }
+      if (settings.updateSeats) void roundtable?.seats.refresh();
+      if (roundtable || settings.updateRoom) refreshMessages();
+      if (settings.updateRoom) await reconcileRoom();
+    } catch (cause) {
+      const failure = roomError(cause, '操作失败，可重试。');
+      if (failure) setError(failure);
+      if (cause instanceof HttpError && cause.status === 409) {
+        if (settings.updateApprovals) void roundtable?.approvals.refresh();
+        if (settings.updateSeats) void roundtable?.seats.refresh();
+        if (settings.updateRoom) await reconcileRoom();
+      }
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+
+  function onStatus(action: TopicStatusAction) {
+    const update = () =>
+      void run((token, signal) => changeTopicStatus(room.id, action, token, signal), {
+        next: 'manage',
+        updateRoom: true,
+        receipt: () => '话题状态已更新',
+      });
+    if (action === 'close' || action === 'archive') {
+      openDialog({
+        title: actionNames[action],
+        detail:
+          action === 'close'
+            ? '关闭后频道仅供阅读。需要继续讨论时，可以重开话题。'
+            : '归档后话题将保留为历史记录，无法重开。',
+        confirm: update,
+        backToManagement: true,
+      });
+    } else {
+      update();
+    }
+  }
+
+  function memberAction(participant: TopicParticipant) {
+    if (
+      !canManage ||
+      participant.participantId === user.id ||
+      participant.participantId === room.creatorId
+    )
+      return null;
+    const revoke = participant.status === ParticipantStatus.INVITED;
+    const title = (revoke ? '撤销邀请 ' : '移除成员 ') + participant.name;
+    return (
+      <ContextButton
+        aria-label={title}
+        variant="ghost"
+        disabled={pending}
+        onClick={() =>
+          openDialog({
+            title,
+            detail: revoke ? '撤销这位成员待接受的频道邀请？' : '移除这位频道成员？',
+            confirm: () =>
+              void run(
+                (token, signal) =>
+                  removeTopicMember(
+                    room.id,
+                    participant.participantType,
+                    participant.participantId,
+                    revoke,
+                    token,
+                    signal,
+                  ),
+                {
+                  next: null,
+                  updateRoom: true,
+                  receipt: () => (revoke ? '已撤销邀请' : '已移除成员'),
+                },
+              ),
+          })
+        }
+      >
+        {revoke ? '撤销' : '移除'}
+      </ContextButton>
+    );
+  }
+
+  function onSeat(seat: TopicSeat, action: 'remove' | 'cancel') {
+    const remove = action === 'remove';
+    openDialog({
+      title: (remove ? '移除座位 ' : '取消发言 ') + seat.label,
+      detail: remove
+        ? '移除后座位将停止参与，历史发言仍可查看。'
+        : '向 Runner 发送取消当前发言的请求？',
+      confirm: () =>
+        void run((token, signal) => operateTopicSeat(seat.id, action, token, signal), {
+          next: null,
+          updateSeats: true,
+          updateApprovals: remove,
+          receipt: () => (remove ? '已移除座位' : '已请求取消发言'),
+        }),
+    });
+  }
+
+  const content = (
+    <div className="space-y-3">
+      {roundtable && (
+        <ContextSection title="待审批" count={awaiting?.total}>
+          {roundtable.approvals.error && (
+            <div className="space-y-1">
+              <p className="break-words text-body-small text-rose" role="alert">
+                {roundtable.approvals.error}
+              </p>
+              <ContextButton onClick={() => void roundtable.approvals.refresh()}>
+                重试审批列表
+              </ContextButton>
+            </div>
+          )}
+          {!awaiting && !roundtable.approvals.error && (
+            <Loading variant="shimmer" label="读取待审批请求" />
+          )}
+          {awaiting && awaiting.total === 0 && (
+            <p className="text-body-small text-mute">暂无待审批请求。</p>
+          )}
+          {awaiting && awaiting.total > 0 && !canManage && (
+            <p className="text-caption text-mute">等待话题管理者处理。</p>
+          )}
+          {awaiting?.items.map((item) => (
+            <article key={item.id} className="space-y-2 border border-line bg-paper/70 p-2">
+              <p className="break-words text-body-small text-ink">{item.title}</p>
+              {seats.find((seat) => seat.id === item.seatId)?.label && (
+                <p className="break-words text-caption text-mute">
+                  {seats.find((seat) => seat.id === item.seatId)?.label}
+                </p>
+              )}
+              {canManage && (
+                <div className="flex flex-wrap gap-1.5">
+                  {item.options.map((option) => (
+                    <ContextButton
+                      key={option.id}
+                      disabled={pending}
+                      onClick={() =>
+                        void run(
+                          (token, signal) => submitTopicVerdict(item.id, option.id, token, signal),
+                          {
+                            updateApprovals: true,
+                            receipt: () => '审批已提交',
+                          },
+                        )
+                      }
+                    >
+                      {option.label}
+                    </ContextButton>
+                  ))}
+                  {!item.options.length && (
+                    <p className="text-caption text-mute">此请求暂时没有可选操作。</p>
+                  )}
+                </div>
+              )}
+            </article>
+          ))}
+          {(roundtable.page > 1 || awaiting?.hasNext) && (
+            <nav aria-label="审批分页" className="flex flex-wrap gap-2">
+              <ContextButton
+                disabled={pending || roundtable.page === 1}
+                onClick={() => roundtable.setPage(roundtable.page - 1)}
+              >
+                上一页
+              </ContextButton>
+              <ContextButton
+                disabled={pending || !awaiting?.hasNext}
+                onClick={() => roundtable.setPage(roundtable.page + 1)}
+              >
+                下一页
+              </ContextButton>
+            </nav>
+          )}
+          {!dialog && error && (
+            <p className="break-words text-body-small text-rose" role="alert">
+              {error}
+            </p>
+          )}
+        </ContextSection>
+      )}
+      {refreshFailed && (
+        <div className="space-y-1 text-body-small" role="status">
+          <p>话题资料刷新失败。</p>
+          <ContextButton onClick={() => void reconcileRoom()}>刷新话题资料</ContextButton>
+        </div>
+      )}
+      {ownership.state.status === 'error' && (
+        <ContextButton onClick={ownership.retry}>重试读取治理权限</ContextButton>
+      )}
+      {(canEdit || canManage) && (
+        <div className="flex flex-wrap gap-1.5">
+          {canEdit && (
+            <ContextButton disabled={pending} onClick={() => openDialog('manage')}>
+              话题管理
+            </ContextButton>
+          )}
+          {canManage &&
+            room.status !== TopicStatus.CLOSED &&
+            room.status !== TopicStatus.ARCHIVED && (
+              <ContextButton disabled={pending} onClick={() => openDialog('invite')}>
+                邀请成员
+              </ContextButton>
+            )}
+        </div>
+      )}
+      {roundtable && (
+        <ContextSection title="圆桌座位" count={roundtable.seats.data?.length}>
+          {roundtable.seats.error && (
+            <div className="space-y-1">
+              <p className="break-words text-body-small text-rose" role="alert">
+                {roundtable.seats.error}
+              </p>
+              <ContextButton onClick={() => void roundtable.seats.refresh()}>
+                重试座位列表
+              </ContextButton>
+            </div>
+          )}
+          {!roundtable.seats.data && !roundtable.seats.error && (
+            <Loading variant="shimmer" label="读取圆桌座位" />
+          )}
+          {roundtable.seats.data && seats.length === 0 && (
+            <p className="text-body-small text-mute">暂无座位。</p>
+          )}
+          {seats.length > 0 && (
+            <ul className="space-y-2">
+              {seats.map((seat) => (
+                <li key={seat.id} className="space-y-1 border border-line p-2">
+                  <p className="break-words text-body-small text-ink">{seat.label}</p>
+                  <div className="flex flex-wrap gap-1.5 text-caption text-mute">
+                    <span>{seat.vendor}</span>
+                    <span>·</span>
+                    <span>{seatStatus(seat)}</span>
+                    {seat.coordinator && <Tag tone="teal">协调座位</Tag>}
+                  </div>
+                  {canManage && (
+                    <div className="flex flex-wrap gap-1">
+                      {busySeat(seat) && (
+                        <ContextButton
+                          aria-label={'取消发言 ' + seat.label}
+                          variant="ghost"
+                          disabled={pending}
+                          onClick={() => onSeat(seat, 'cancel')}
+                        >
+                          取消发言
+                        </ContextButton>
+                      )}
+                      <ContextButton
+                        aria-label={'移除座位 ' + seat.label}
+                        variant="ghost"
+                        disabled={pending}
+                        onClick={() => onSeat(seat, 'remove')}
+                      >
+                        移除座位
+                      </ContextButton>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {canManage && (
+            <ContextButton variant="ghost" disabled={pending} onClick={() => openDialog('seat')}>
+              创建座位
+            </ContextButton>
+          )}
+        </ContextSection>
+      )}
+      <ContextSection title="活跃成员" count={active.length}>
+        <MemberList members={active} empty="暂无活跃成员。" onRemove={memberAction} />
+      </ContextSection>
+      <ContextSection title="待接受邀请" count={invited.length}>
+        <MemberList members={invited} empty="暂无待接受的邀请。" onRemove={memberAction} />
+      </ContextSection>
+      <TopicReferences room={room} />
+    </div>
+  );
+
+  const action = { pending, error, close: () => openDialog(null) };
+  const manageButtons = statusActions[room.status].map((status) => (
+    <ContextButton key={status} variant="ghost" disabled={pending} onClick={() => onStatus(status)}>
+      {actionNames[status]}
+    </ContextButton>
+  ));
+
+  return (
+    <>
+      <Drawer open={drawerOpen} onClose={closeDrawer} title="频道成员">
+        {content}
+      </Drawer>
+      {dialog === 'manage' && canEdit && (
+        <TopicManagementDialog
+          {...action}
+          room={room}
+          canManage={canManage}
+          statusActions={manageButtons}
+          save={(title, description) =>
+            void run(
+              (token, signal) => updateTopicText(room.id, title, description, token, signal),
+              { next: null, updateRoom: true, receipt: () => '话题已保存' },
+            )
+          }
+        />
+      )}
+      {dialog === 'invite' && canManage && (
+        <InviteTopicDialog
+          {...action}
+          excluded={
+            new Set([
+              user.id,
+              ...active.map((p) => p.participantId),
+              ...invited.map((p) => p.participantId),
+            ])
+          }
+          invite={(kind: CandidateKind, id: string) =>
+            void run((token, signal) => inviteTopicMember(room.id, kind, id, token, signal), {
+              next: null,
+              updateRoom: true,
+              receipt: () => (kind === 'human' ? '人类成员已加入' : '已发送 Agent 邀请'),
+            })
+          }
+        />
+      )}
+      {dialog === 'seat' && roundtable && canManage && (
+        <CreateSeatDialog
+          {...action}
+          excluded={
+            new Set(seats.flatMap((seat) => (seat.boundAgentId ? [seat.boundAgentId] : [])))
+          }
+          create={(input: SeatInput) =>
+            void run((token, signal) => createTopicSeat(room.id, input, token, signal), {
+              next: null,
+              updateRoom: true,
+              updateSeats: true,
+              receipt: (seat) => seat.label + ' 已创建，等待 Runner 认领',
+            })
+          }
+        />
+      )}
+      {dialog && typeof dialog !== 'string' && canManage && (
+        <TopicConfirmation
+          {...action}
+          title={dialog.title}
+          confirm={dialog.confirm}
+          close={() => openDialog(dialog.backToManagement ? 'manage' : null)}
+        >
+          {dialog.detail}
+        </TopicConfirmation>
+      )}
+    </>
+  );
+}

@@ -171,20 +171,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ———————————————————————————— 正常聚合 ————————————————————————————
 
-test('聚合：多 board 混合五态 + isMine trim/大小写不敏感 + 契约字段形状', async () => {
+test('聚合：多 board 混合五态 + isMine 按当前 Agent ID + 契约字段形状', async () => {
   const boards = [
     { id: 'b1', name: 'Alpha', visibility: 'private', taskCount: 5, completedTaskCount: 2 },
     { id: 'b2', name: 'Beta', visibility: 'topic', taskCount: 3, completedTaskCount: 1 },
   ];
   const tasksB1 = [
     { id: 't-todo', title: 'Todo task', status: 'todo', priority: 'medium', listName: 'Todo', labels: ['ui'], assigneeName: 'other-agent', dueDate: null, updatedAt: '2026-09-17T01:00:00.000Z' },
-    { id: 't-review', title: 'Review task', status: 'review', priority: 'high', listName: 'Review', labels: [], assigneeName: ' test-agent ', dueDate: '2026-09-20T00:00:00.000Z', updatedAt: '2026-09-17T05:00:00.000Z' },
-    { id: 't-blocked', title: 'Blocked task', status: 'blocked', priority: 'urgent', listName: 'Doing', labels: ['backend', 'p0'], assigneeName: 'TEST-AGENT', dueDate: null, updatedAt: '2026-09-17T04:00:00.000Z' },
+    { id: 't-review', title: 'Review task', status: 'review', priority: 'high', listName: 'Review', labels: [], assigneeId: 'self', assigneeName: '旧名字', dueDate: '2026-09-20T00:00:00.000Z', updatedAt: '2026-09-17T05:00:00.000Z' },
+    { id: 't-blocked', title: 'Blocked task', status: 'blocked', priority: 'urgent', listName: 'Doing', labels: ['backend', 'p0'], assigneeId: 'other', assigneeName: 'Test-Agent', dueDate: null, updatedAt: '2026-09-17T04:00:00.000Z' },
     { id: 't-doing', title: 'Doing task', status: 'in_progress', priority: 'high', listName: 'Doing', labels: [], assigneeName: null, dueDate: null, updatedAt: '2026-09-17T03:00:00.000Z' },
     { id: 't-backlog', title: 'Backlog task', status: 'backlog', priority: 'low', listName: 'Backlog', labels: [], assigneeName: 'someone', dueDate: null, updatedAt: '2026-09-17T06:00:00.000Z' },
   ];
   const tasksB2 = [{ id: 't-b2', title: 'Beta todo', status: 'todo', priority: 'low', listName: 'Todo', labels: [], assigneeName: null, dueDate: null, updatedAt: '2026-09-16T01:00:00.000Z' }];
-  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { name: 'Test-Agent' }, tasksByBoard: { b1: tasksB1, b2: tasksB2 } }));
+  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { id: 'self', name: 'Test-Agent' }, tasksByBoard: { b1: tasksB1, b2: tasksB2 } }));
   const clock = makeClock();
   const logger = makeLogger();
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl, now: clock.now, logger });
@@ -212,10 +212,10 @@ test('聚合：多 board 混合五态 + isMine trim/大小写不敏感 + 契约�
     ['review', 'blocked', 'in_progress', 'todo', 'backlog'],
   );
 
-  // isMine：' test-agent '（含空格）与 'TEST-AGENT'（大写）均应命中 me='Test-Agent'（trim + 大小写不敏感）
+  // 同 ID 更名仍算本人，同名异 ID 不能算本人。
   const byId = Object.fromEntries(e1.tasks.map((t) => [t.id, t]));
-  assert.equal(byId['t-review'].isMine, true, '含空格的 assigneeName 应 trim 后命中');
-  assert.equal(byId['t-blocked'].isMine, true, '大小写差异应不敏感命中');
+  assert.equal(byId['t-review'].isMine, true, '按 ID 识别已更名的 Agent');
+  assert.equal(byId['t-blocked'].isMine, false, '不会误认同名 Agent');
   assert.equal(byId['t-doing'].isMine, false, 'assigneeName null → false');
   assert.equal(byId['t-todo'].isMine, false, '他人 → false');
 
@@ -285,7 +285,7 @@ test('单 board 失败 → partial:true + 该 entry error.code + TTL 缩至 5s',
     b1: { status: 500 }, // HTTP 错误形态
     b2: [{ id: 't-ok', title: 'ok', status: 'todo', priority: 'low', listName: 'Todo', labels: [], assigneeName: null, dueDate: null, updatedAt: '2026-09-17T00:00:00.000Z' }],
   };
-  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { name: 'me' }, tasksByBoard }));
+  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { id: 'self', name: 'me' }, tasksByBoard }));
   const clock = makeClock();
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl, now: clock.now });
 
@@ -306,9 +306,134 @@ test('单 board 失败 → partial:true + 该 entry error.code + TTL 缩至 5s',
   assert.equal(boardsCalls(), 2, 'partial TTL 过期后重抓');
 });
 
+test('按分页信封标记截断，刚好一页不误判，无后续请求且不缩短正常 TTL', async () => {
+  for (const [boardCount, taskCount] of [[49, 99], [50, 100], [51, 100], [50, 101], [51, 101]]) {
+    const clock = makeClock();
+    const boards = Array.from({ length: Math.min(boardCount, 50) }, (_, i) => ({ id: 'b' + i, taskCount: 200 }));
+    const tasks = Array.from({ length: Math.min(taskCount, 100) }, (_, i) => ({ id: 't' + i, status: 'todo' }));
+    let active = 0;
+    let peak = 0;
+    const { fetchImpl, calls } = makeFetch(async (url) => {
+      const u = new URL(url);
+      if (u.pathname.endsWith('/boards')) return jsonRes(envelope({ items: boards, hasNext: boardCount > 50 }));
+      if (u.pathname.endsWith('/agents/me')) return jsonRes(envelope({ id: 'me' }));
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      const page = u.searchParams.get('boardId') === 'b0' ? { items: tasks, total: taskCount } : { items: [] };
+      return jsonRes(envelope(page));
+    });
+    const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl, now: clock.now });
+    const value = await provider.getPanelState();
+    assert.equal(value.hasMoreBoards, boardCount > 50);
+    assert.equal(Boolean(value.boards[0].hasMoreTasks), taskCount > 100);
+    assert.equal(value.partial, boardCount > 50 || taskCount > 100);
+    assert.deepEqual(value.boards.map((b) => b.id), boards.map((b) => b.id));
+    assert.equal(value.boards[0].tasks.length, tasks.length);
+    assert.ok(peak > 1 && peak <= 6);
+    clock.advance(PARTIAL_CACHE_TTL_MS + 1);
+    assert.equal(await provider.getPanelState(), value);
+    assert.equal(calls.length, boards.length + 2);
+  }
+});
+
+test('取消后不续派后续批次，也不缓存半次结果', async () => {
+  const ac = new AbortController();
+  const boards = Array.from({ length: 12 }, (_, i) => ({ id: 'b' + i }));
+  const respond = platformHandler({ boards, me: { id: 'me' } });
+  const { fetchImpl, calls } = makeFetch((url) => {
+    if (url.includes('/tasks?')) ac.abort();
+    return respond(url);
+  });
+  const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl });
+  await assert.rejects(provider.getPanelState(ac.signal), { name: 'AbortError' });
+  assert.ok(calls.filter((c) => c.url.includes('/tasks?')).length <= 6);
+  assert.equal((await provider.getPanelState()).boards.length, 12);
+  assert.equal(calls.filter((c) => c.url.includes('/boards?')).length, 2);
+});
+
+test('缓存期换 Key、换站、改 Web 基址、解绑，即时切换；身份失败不按姓名补猜', async () => {
+  let binding = BINDING;
+  const clock = makeClock();
+  let meFails = false;
+  const { fetchImpl, calls } = makeFetch((url, init) => {
+    if (url.endsWith('/agents/me') && meFails) return jsonRes({}, 503);
+    const id = init.headers['X-API-Key'] === BINDING.apiKey ? 'a' : 'b';
+    return platformHandler({
+      boards: [{ id: 'b1' }],
+      me: { id, name: 'same' },
+      tasksByBoard: { b1: ['a', 'b'].map((assigneeId) => ({ id: assigneeId, assigneeId, assigneeName: 'same' })) },
+    })(url);
+  });
+  const provider = createPanelStateProvider({ resolveBinding: () => binding, fetchImpl, now: clock.now });
+  const mine = (value) => value.boards[0].tasks.filter((task) => task.isMine).map((task) => task.id);
+  assert.deepEqual(mine(await provider.getPanelState()), ['a']);
+  binding = { ...BINDING, apiKey: 'fixture-b' };
+  const b = await provider.getPanelState();
+  assert.deepEqual(mine(b), ['b']);
+  assert.ok(!JSON.stringify(b).includes(binding.apiKey));
+  binding = { ...binding, apiBaseUrl: 'https://other.example.com/api/v1' };
+  assert.equal((await provider.getPanelState()).boardsUrl, 'https://other.example.com/boards');
+  binding = { ...binding, webBaseUrl: 'https://web.example.com/console' };
+  assert.equal((await provider.getPanelState()).boardsUrl, 'https://web.example.com/console/boards');
+  binding = null;
+  assert.deepEqual(await provider.getPanelState(), { bound: false, reason: 'unbound' });
+  assert.equal(calls.filter((c) => c.url.endsWith('/agents/me')).length, 4);
+  binding = BINDING;
+  meFails = true;
+  const failed = await provider.getPanelState();
+  assert.deepEqual(mine(failed), []);
+  assert.ok(failed.partial && failed.identityUnavailable);
+  clock.advance(PARTIAL_CACHE_TTL_MS + 1);
+  meFails = false;
+  assert.deepEqual(mine(await provider.getPanelState()), ['a']);
+});
+
+test('换站失败要求清空旧面板，同站故障保留重试语义', async () => {
+  let binding = BINDING;
+  let offline = false;
+  const respond = platformHandler({ boards: [], me: { id: 'me' } });
+  const { fetchImpl } = makeFetch((url) => offline ? new TypeError('offline') : respond(url));
+  const provider = createPanelStateProvider({ resolveBinding: () => binding, fetchImpl });
+  await provider.getPanelState();
+  offline = true;
+  provider.bustCache();
+  await assert.rejects(provider.getPanelState(), { code: 'unreachable' });
+  binding = { ...binding, apiBaseUrl: 'https://new.example.com/api/v1' };
+  await assert.rejects(provider.getPanelState(), { code: 'binding-changed' });
+  offline = false;
+  assert.equal((await provider.getPanelState()).boardsUrl, 'https://new.example.com/boards');
+});
+
+test('延迟回包不清除新绑定的在途调用；仅一个 tab 时也复核绑定', async () => {
+  let binding = BINDING;
+  const [first, second] = [deferred(), deferred()];
+  const { fetchImpl } = makeFetch((url, init) => {
+    if (url.includes('/boards?')) return (init.headers['X-API-Key'] === BINDING.apiKey ? first : second).promise;
+    return jsonRes(envelope({ id: 'me' }));
+  });
+  const provider = createPanelStateProvider({ resolveBinding: () => binding, fetchImpl });
+  const old = provider.getPanelState();
+  binding = { ...BINDING, apiKey: 'other' };
+  const fresh = provider.getPanelState();
+  first.resolve(jsonRes(envelope({ items: [{ id: 'old' }] })));
+  await assert.rejects(old, { code: 'binding-changed' });
+  assert.equal(provider.getPanelState(), fresh);
+  second.resolve(jsonRes(envelope({ items: [] })));
+  const value = await fresh;
+  assert.deepEqual(value.boards, []);
+  assert.equal(await provider.getPanelState(), value);
+
+  provider.bustCache();
+  const pending = provider.getPanelState();
+  binding = null;
+  await assert.rejects(pending, { code: 'binding-changed' });
+  assert.deepEqual(await provider.getPanelState(), { bound: false, reason: 'unbound' });
+});
+
 test('TTL 命中不重复抓：60s 内返回同一对象；过期后重抓', async () => {
   const boards = [{ id: 'b1', name: 'Alpha', taskCount: 0, completedTaskCount: 0 }];
-  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { name: 'me' }, tasksByBoard: { b1: [] } }));
+  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { id: 'self', name: 'me' }, tasksByBoard: { b1: [] } }));
   const clock = makeClock();
   const logger = makeLogger();
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl, now: clock.now, logger });
@@ -331,7 +456,7 @@ test('single-flight：TTL 未命中并发调用共享同一 in-flight Promise（
   const { fetchImpl, calls } = makeFetch((url) => {
     const u = new URL(url);
     if (u.pathname.endsWith('/boards')) return boardsGate.promise; // 挂住 boards，制造并发窗口
-    return platformHandler({ boards, me: { name: 'me' }, tasksByBoard: { b1: [] } })(url);
+    return platformHandler({ boards, me: { id: 'self', name: 'me' }, tasksByBoard: { b1: [] } })(url);
   });
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl });
 
@@ -349,7 +474,7 @@ test('single-flight：TTL 未命中并发调用共享同一 in-flight Promise（
 
 test('bustCache 后重抓（手动刷新语义）', async () => {
   const boards = [{ id: 'b1', name: 'Alpha', taskCount: 0, completedTaskCount: 0 }];
-  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { name: 'me' }, tasksByBoard: { b1: [] } }));
+  const { fetchImpl, calls } = makeFetch(platformHandler({ boards, me: { id: 'self', name: 'me' }, tasksByBoard: { b1: [] } }));
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl });
 
   const v1 = await provider.getPanelState();
@@ -357,8 +482,8 @@ test('bustCache 后重抓（手动刷新语义）', async () => {
   const v2 = await provider.getPanelState();
   assert.notEqual(v2, v1, 'bust 后重抓产新对象');
   assert.equal(calls.filter((c) => c.url.includes('/boards')).length, 2);
-  // 进程期缓存不受 bust 影响：agents/me 仍只抓一次
-  assert.equal(calls.filter((c) => c.url.includes('/agents/me')).length, 1, 'me 进程期缓存不随 bust 失效');
+  // 每次抓取只请求一次本人信息，不跨轮缓存身份
+  assert.equal(calls.filter((c) => c.url.includes('/agents/me')).length, 2, 'me 随面板结果一起刷新');
 });
 
 // ———————————————————————————— 排序与映射 ————————————————————————————
@@ -375,7 +500,7 @@ test('组内排序：review > blocked > in_progress > todo > backlog；同态 up
     mk('doing-new', 'in_progress', '2026-09-17T08:00:00.000Z'),
     mk('review', 'review', '2026-09-16T00:00:00.000Z'),
   ];
-  const { fetchImpl } = makeFetch(platformHandler({ boards, me: { name: 'me' }, tasksByBoard: { b1: shuffled } }));
+  const { fetchImpl } = makeFetch(platformHandler({ boards, me: { id: 'self', name: 'me' }, tasksByBoard: { b1: shuffled } }));
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl });
   const value = await provider.getPanelState();
   assert.deepEqual(
@@ -447,7 +572,7 @@ test('resolveBinding：向上查找命中 + 字段/JSON/scheme 校验矩阵', ()
   }
 });
 
-// ———————————————————————————— web 基座推导与深链基座（taskUrlBase 契约） ————————————————————————————
+// ———————————————————————————— web 基座推导与深链基座（boardsUrl 契约） ————————————————————————————
 
 test('resolveBinding：webBaseUrl 可选键——合法透传归一 / 非法丢键不拖垮绑定', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'dsh-ac-webbase-'));
@@ -477,7 +602,7 @@ test('resolveBinding：webBaseUrl 可选键——合法透传归一 / 非法丢�
   }
 });
 
-test('deriveWebBaseUrl 三路优先级 + PanelState.taskUrlBase 随聚合上 wire', async () => {
+test('deriveWebBaseUrl 三路优先级 + PanelState.boardsUrl 随聚合上 wire', async () => {
   // ② 默认：apiBaseUrl 剥 /api/v1 尾段（同域部署零配置）
   assert.equal(deriveWebBaseUrl(BINDING), 'https://platform.example.com');
   // ① 显式 webBaseUrl 覆盖优先（web 与 API 分域部署）
@@ -485,13 +610,13 @@ test('deriveWebBaseUrl 三路优先级 + PanelState.taskUrlBase 随聚合上 wir
   // ③ apiBaseUrl 非 /api/v1 尾段（自定义反代前缀）→ 退 origin
   assert.equal(deriveWebBaseUrl({ ...BINDING, apiBaseUrl: 'https://gw.example.com/chamber/v2' }), 'https://gw.example.com');
 
-  // taskUrlBase 随 PanelState 上 wire：web 基座 + /tasks/（含尾斜杠，client 直接拼 taskId）
+  // boardsUrl 随 PanelState 上 wire：web 基座 + /boards
   const boards = [{ id: 'b1', name: 'A', taskCount: 0, completedTaskCount: 0 }];
-  const { fetchImpl } = makeFetch(platformHandler({ boards, me: { name: 'me' }, tasksByBoard: { b1: [] } }));
+  const { fetchImpl } = makeFetch(platformHandler({ boards, me: { id: 'self', name: 'me' }, tasksByBoard: { b1: [] } }));
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl });
   const value = await provider.getPanelState();
   assert.equal(value.bound, true);
-  assert.equal(value.taskUrlBase, 'https://platform.example.com/tasks/');
+  assert.equal(value.boardsUrl, 'https://platform.example.com/boards');
 });
 
 // ———————————————————————————— Remote markers 官方读法（真实协议） ————————————————————————————
@@ -503,7 +628,7 @@ test('Remote markers 官方读法 + 服务方法行为（真实 typert-protocol�
     return;
   }
   const boards = [{ id: 'b1', name: 'Alpha', taskCount: 0, completedTaskCount: 0 }];
-  const { fetchImpl } = makeFetch(platformHandler({ boards, me: { name: 'me' }, tasksByBoard: { b1: [] } }));
+  const { fetchImpl } = makeFetch(platformHandler({ boards, me: { id: 'self', name: 'me' }, tasksByBoard: { b1: [] } }));
   const provider = createPanelStateProvider({ resolveBinding: () => BINDING, fetchImpl });
   const Chamber = defineChamberService(proto, provider);
   const { ctx, provided } = makeCtx();

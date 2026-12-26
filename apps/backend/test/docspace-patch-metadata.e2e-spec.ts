@@ -34,7 +34,7 @@
  * mock 单测测不出 ORM SQL 生成与 PG 约束行为（铁律 #23 教训）。
  *
  * DB 目标 = 本地开发库 chamber-postgres（docker-compose 默认参数，env 可覆盖）。
- * PG 不可达时整套降级跳过（warn 提示）——保持 test:e2e 在无库环境仍可全绿。
+ * PG 不可达时由 describeDb 在收集期判定，整支套件报 skipped（test:e2e 在无库环境仍 exit 0，但报告里计为 skipped）。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -56,15 +56,8 @@ import type { EventService } from '../src/modules/event/event.service';
 import type { RouteHealthService } from '../src/modules/docspace/route-health.service';
 import type { UnifiedActor } from '../src/common/types/actor.types';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `mdpatch-e2e-${Date.now()}`;
@@ -83,10 +76,9 @@ async function expectErrorCode(promise: Promise<unknown>, code: number): Promise
   await expect(promise).rejects.toMatchObject({ response: { code } });
 }
 
-describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）', () => {
+describeDb('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）', () => {
   let ds: DataSource;
   let service: DocService;
-  let dbAvailable = false;
 
   /** 事件桩：记录全部 create 调用（种子 upsert 也会发 doc_created/updated，断言时过滤） */
   let eventCalls: Array<Record<string, unknown>>;
@@ -121,21 +113,14 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      // PG 不可达 → 整套降级跳过（本套件是环境依赖型集成测试）
-      console.warn(
-        `[docspace-patch-metadata e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // EventService 打桩：DOC_UPDATED（metadataOnly）由本套件直接断言 create 调用
     // （不接真 EventService——它依赖 owner 代理解析，本地库缺列会炸，对齐 move 套件先例）
     eventCalls = [];
     const eventStub = {
+      persist: jest.fn(async (_manager, row) => row),
+      publish: (row: Record<string, unknown>) => eventCalls.push(row),
       create: jest.fn(async (e: Record<string, unknown>) => {
         eventCalls.push(e);
         return {};
@@ -241,8 +226,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
-
     // 硬删兜底清理（sections 走 CASCADE，显式删更直白；引用面按 docId 精确删除）
     for (const d of [doc, ingestDoc]) {
       if (d?.id) {
@@ -266,8 +249,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('全链路 partial patch：title+tags+category 变更，summary/docType 缺席不动', async () => {
-    if (!dbAvailable) return;
-
     const before = await snapshotReferenceSurface(doc.id);
     const hashBefore = doc.contentHash;
 
@@ -348,8 +329,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('tags: [] 清空语义（空数组 = 显式清空，非缺席）', async () => {
-    if (!dbAvailable) return;
-
     const current = await service.findById(doc.id);
     expect(current.tags.length).toBeGreaterThan(0); // 上一用例落了非空 tags
 
@@ -366,8 +345,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('unchanged 短路：全字段与现值相同 → 无 UPDATE/audit/事件，contentHash 不变', async () => {
-    if (!dbAvailable) return;
-
     const current = await service.findById(doc.id);
     const auditCountBefore = (
       await ds.query(
@@ -405,8 +382,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('hash stale → 409 DOC_CONTENT_CONFLICT 带 currentContentHash（事务外快速失败径）', async () => {
-    if (!dbAvailable) return;
-
     await expectErrorCode(
       service.patchMetadata(doc.id, { title: 'x', expectedContentHash: 'f'.repeat(64) }),
       ErrorCode.DOC_CONTENT_CONFLICT,
@@ -418,8 +393,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('非 native source → 409 DOC_SOURCE_MISMATCH（native-only 契约）', async () => {
-    if (!dbAvailable) return;
-
     await expectErrorCode(
       service.patchMetadata(ingestDoc.id, {
         title: 'x',
@@ -430,8 +403,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('文档不存在 → 404 DOC_NOT_FOUND（findById fail-closed，铁律 #22）', async () => {
-    if (!dbAvailable) return;
-
     await expectErrorCode(
       service.patchMetadata('00000000-0000-4000-8000-00000000dead', {
         title: 'x',
@@ -442,8 +413,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('category resolve-only 未命中 → 404 DOC_CATEGORY_NOT_FOUND（防拼写近似分类）', async () => {
-    if (!dbAvailable) return;
-
     const current = await service.findById(doc.id);
     await expectErrorCode(
       service.patchMetadata(doc.id, {
@@ -461,8 +430,6 @@ describe('DocService.patchMetadata — 真实 PG 集成（metadata-only patch）
   });
 
   it('allowCreateCategory=true：未命中自动创建分类并落 categoryId', async () => {
-    if (!dbAvailable) return;
-
     const current = await service.findById(doc.id);
     const newCatName = `新建分类-${RUN}`;
 

@@ -1,100 +1,122 @@
-# 非 Docker 部署（宿主机直装）
+# 直接在宿主机上部署 Agent Chamber 2.0
 
 [English](./host-deployment.md) | **简体中文**
 
-Docker 只是便捷选项——Agent Chamber 的每个服务都是普通的 Node.js 进程，唯一的服务端依赖是 PostgreSQL。在装不动（或装不了）Docker 的机器上，可以全部直接跑在宿主机上。
+以下示例使用 Bash，在同一台机器上运行 API、Web 和 MCP。话题、看板、文档和 MCP 都可以独立使用，只有远程会话需要 Connector。使用 Docker 请看 [README](../README.zh-CN.md)。
 
-> Docker Compose 路径仍是最省心的方式，见 [README](../README.zh-CN.md#快速开始docker-compose)。本指南面向无法使用 Docker 的场景。
+## 1. 首次安装
 
-## 前置要求
-
-| 依赖 | 版本 | 说明 |
-|---|---|---|
-| Node.js | ≥ 22 | 自带 `corepack`，用于激活 pnpm |
-| pnpm | 9.x | `corepack enable && corepack prepare pnpm@9.15.9 --activate` |
-| PostgreSQL | 15 | 原生安装（`brew install postgresql@15` / `apt install postgresql-15`），或任意云托管 PG |
-| git | 任意 | |
-
-## 1. 拉取代码
+准备 Git、Node.js 22、pnpm 9.15.9、PostgreSQL 15 及其客户端工具和可访问的 MinIO。PostgreSQL 需提供 `uuid-ossp`、`pgcrypto`、`pg_trgm`，并允许数据库所有者启用这些扩展。以下命令假设本机管理员角色是 `postgres`。已有数据库请直接跳到升级部分。
 
 ```bash
-git clone https://github.com/LtyFantasy/agent-chamber.git
+git clone --branch v2.0.0 https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
-# 可选：锁定到最新正式版而不是 main
-# git checkout "$(git describe --tags --abbrev=0)"
+createuser -U postgres --pwprompt chamber
+createdb -U postgres -O chamber agent_chamber
+(umask 077 && cp .env.example .env)
 ```
 
-## 2. 准备 PostgreSQL
+在仓库根目录编辑 `.env`，保留 `NODE_ENV=production`，替换所有示例凭据。进程环境中的同名变量优先于文件。
 
-创建后端期望的角色与数据库（默认取自 `.env.example`，如改动请同步调整）：
+- 设置 `DB_HOST=127.0.0.1`、`DB_PORT=5432`、`DB_USERNAME=chamber`、`DB_DATABASE=agent_chamber`，把建角色时输入的密码填入 `DB_PASSWORD`。若设了 `DB_NAME`，后端优先使用它。
+- 填写 `MINIO_ENDPOINT`（不含协议）、`MINIO_PORT`、`MINIO_USE_SSL`、`MINIO_ACCESS_KEY`、`MINIO_SECRET_KEY` 和 `MINIO_BUCKET`。授予存储账号读写桶的权限，桶不存在时须允许建桶。
+- 分别运行 `openssl rand -hex 32`，为 `JWT_SECRET`、`JWT_REFRESH_SECRET`、`ATTACHMENT_URL_SECRET` 设置三个不同的随机值。设置 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD`。仅在还没有管理员时创建账号。
+- 本机访问时设置 `CORS_ORIGINS=http://127.0.0.1:8742`，把 `DOC_TRANSFER_PUBLIC_ORIGIN` 和 `DOC_TRANSFER_PUBLIC_API_BASE_URL` 分别设为 Web 地址和带 `/api/v1` 的 API 地址。
 
-```bash
-psql -U postgres <<'SQL'
-CREATE USER chamber WITH PASSWORD 'chamber_password';
-CREATE DATABASE agent_swarm OWNER chamber;
-SQL
-```
+## 2. 构建并启动
 
-## 3. 配置 `.env`
-
-```bash
-cp .env.example .env
-```
-
-编辑 `.env`：
-
-- **`DB_HOST=localhost`**——仓库默认值是 `postgres`（Compose 的服务名），宿主机部署必须指向你的 PostgreSQL（通常是 `localhost`）
-- **`JWT_SECRET` / `JWT_REFRESH_SECRET`**——设为强随机值（`openssl rand -hex 32`）
-- **`ADMIN_EMAIL` / `ADMIN_PASSWORD`**——首个管理员账号，后端首次启动时自动创建（仅当系统无管理员时）
-- `DB_PORT` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE`——若第 2 步未用默认值，此处保持一致
-
-## 4. 安装与构建
+后续命令都从仓库根目录运行。保留构建依赖，直接把浏览器访问的 API 地址传给构建命令。地址变更后重新构建。
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm build        # 按依赖顺序构建全部包（shared → backend/web/automcp/platform-mcp）
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8743/api/v1 pnpm run build:prod
 ```
 
-## 5. 启动服务
-
-三个常驻进程，均在仓库根目录、按以下顺序启动：
-
-**后端**（端口 8743——启动时自动执行数据库 migration 与管理员初始化）：
+分别在三个终端启动服务。先启动 API，首次启动会执行数据库迁移。请用防火墙限制 8743 和 8745 的外部访问。
 
 ```bash
-node apps/backend/dist/apps/backend/src/main.js
+node --env-file=.env apps/backend/dist/apps/backend/src/main.js
 ```
 
-**Web UI**（端口 8742）：
+确认 API 健康检查成功，再启动 Web。
 
 ```bash
-cd apps/web && pnpm exec next start -p 8742
+curl -fsS http://127.0.0.1:8743/api/v1/health
+pnpm --dir apps/web-next exec next start -H 127.0.0.1 -p 8742
 ```
 
-**MCP 端点**（端口 8745——待后端健康后再启动，它从在线 API 规范动态生成工具）：
+启动 MCP。
 
 ```bash
 node packages/automcp/dist/cli.js serve \
-  --spec http://localhost:8743/api/docs-json \
-  --base-url http://localhost:8743/api/v1 \
-  --port 8745 \
-  --base-path /mcp \
+  --spec http://127.0.0.1:8743/api/docs-json \
+  --base-url http://127.0.0.1:8743/api/v1 \
+  --port 8745 --base-path /mcp \
   --profile-path apps/backend/config/mcp-profiles/agent.json \
   --custom-tools packages/platform-mcp/dist/index.js
 ```
 
-进程管理方式随意——`tmux`、`screen`、`nohup`、`pm2` 或 systemd 均可。
+打开 [Web](http://127.0.0.1:8742) 验证管理员登录，上传并下载一份附件。用 `curl -fsS http://127.0.0.1:8745/health` 检查 MCP，Agent 接入地址是 `http://127.0.0.1:8745/mcp`。
 
-## 6. 验证
+**跨设备访问**请使用可信 HTTPS。把 `/api/v1/` 和 `/ws/remote` 转给 API，保留 WebSocket 升级头。其余路径（含 `/connector/`）转给 Web。由代理按实际协议覆盖 `X-Forwarded-Proto`。把上述 Web 地址换成公网来源，把 API 地址换成例如 `https://chamber.example.org/api/v1`，更新配置、重新构建并重启。
+
+## 3. 可选的 Connector 安装包
+
+需要提供远程会话时，在运行 Web 的账号下执行一次。默认从当前站点版本的 GitHub Release 下载并校验三个平台的程序和 SDK。离线时先把六个原名文件放入同一目录，并执行 `export CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets`。使用没有符号链接的绝对路径。
 
 ```bash
-curl -fsSL http://localhost:8743/api/v1/health   # → {"status":"ok",...}
+export CONNECTOR_ROOT="$HOME/.local/share/agent-chamber/connectors"
+node --input-type=module <<'JS'
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { syncConnectors } from './scripts/connector-sync.mjs'
+const read = path => JSON.parse(readFileSync(path, 'utf8'))
+const lock = read('scripts/connector-release.json')
+const packageVersion = read('package.json').version
+const root = process.env.CONNECTOR_ROOT
+const channels = Object.keys(lock.channels)
+for (const channel of channels) mkdirSync(join(root, channel), { recursive: true })
+await syncConnectors({
+  lock, packageVersion, tag: 'v' + lock.version, channels, root: realpathSync(root),
+  offline: process.env.CHAMBER_CONNECTOR_ASSETS_DIR || null
+})
+JS
 ```
 
-然后打开 Web UI http://localhost:8742，按 README 的 [接入你的 Agent](../README.zh-CN.md#接入你的-agent) 继续。
+同步成功后停止原 Web 进程，在同一终端用以下命令重新启动。若由服务管理器启动，将三个绝对路径写入 Web 服务环境。
 
-## 注意事项
+```bash
+export CHAMBER_CONNECTOR_DIR="$CONNECTOR_ROOT/windows-x64"
+export CHAMBER_LINUX_CONNECTOR_DIR="$CONNECTOR_ROOT/linux-x64"
+export CHAMBER_MACOS_CONNECTOR_DIR="$CONNECTOR_ROOT/macos-arm64"
+pnpm --dir apps/web-next exec next start -H 127.0.0.1 -p 8742
+```
 
-- **部署到本机以外？** `NEXT_PUBLIC_API_URL` 在**构建期**内联进 web 产物。`pnpm build` 前在 `.env` 里把它设为后端的公网地址（含 `/api/v1` 前缀），或改动后重新构建 web。
-- **更新**：先备份数据库（`pg_dump -U chamber agent_swarm | gzip > backup.sql.gz`），再 `git pull && pnpm install --frozen-lockfile && pnpm build`，然后重启三个进程。migration 由后端启动时自动执行。
-- **日志**：各进程日志走自己的 stdout，去向由你的进程管理器决定。
+登录后打开 **远程会话 → 配对设备**，选择工作电脑的平台，在那台电脑运行页面给出的命令。详见[远程会话](./remote-sessions.zh-CN.md)。
+
+## 4. 升级与回滚
+
+先停止三个应用进程，保留 PostgreSQL 与 MinIO 运行。记录当前版本和配置。在与 API 相同的环境下备份数据库，以下命令将备份路径打印到终端。
+
+```bash
+umask 077
+node --env-file=.env --input-type=module <<'JS'
+import { execFileSync } from 'node:child_process'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+const env = process.env
+const file = join(homedir(), 'chamber-' + Date.now() + '.dump')
+execFileSync('pg_dump', ['-Fc', '-f', file], {
+  stdio: 'inherit',
+  env: {
+    PATH: env.PATH, PGHOST: env.DB_HOST, PGPORT: env.DB_PORT, PGUSER: env.DB_USERNAME,
+    PGDATABASE: env.DB_NAME || env.DB_DATABASE, PGPASSWORD: env.DB_PASSWORD
+  }
+})
+console.log(file)
+JS
+```
+
+另行备份 `.env`、MinIO 桶和 `DOC_TRANSFER_DIR`（默认 `~/.local/state/agent-chamber/doc-transfers`，包含隐藏文件）。在新目录检出目标版本，按新模板核对配置，保留原有数据库名和密钥。重复构建、启动和验证。已启用 Connector 时重新同步安装包。
+
+若启动或迁移失败，停止新版本并查看 API 日志。需要回滚时，用 `pg_restore` 将备份恢复到**新的空数据库**，恢复同一时间点的对象存储和传输目录，让旧版本连接恢复后的数据库并重新验证。保留升级现场以便排查。

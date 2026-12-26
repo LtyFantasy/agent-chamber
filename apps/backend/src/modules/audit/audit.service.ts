@@ -39,6 +39,7 @@ import { AuditLogQueryDto } from './dto/audit-log-query.dto';
 import type { ActivityLogItem, ActivityLogListResponse } from '@agent-chamber/shared';
 import { OwnerProxyService } from '../../common/services/owner-proxy.service';
 import { ActorProfileService } from '../../common/services/actor-profile.service';
+import { buildPaginatedResponse, emptyPaginatedResponse } from '../../common/utils/pagination';
 import { UnifiedActor } from '../../common/types/actor.types';
 import { ActorType, UserRole } from '@agent-chamber/shared';
 
@@ -140,7 +141,6 @@ export class AuditService {
       take: pageSize,
       order: { createdAt: 'DESC' },
     });
-    const totalPages = Math.ceil(total / pageSize);
 
     // 4. actor 名解析（R12：真孤儿不进 Map → actorName/actorType 兜底 null）
     const profiles = await this.actorProfile.resolveProfiles(
@@ -166,14 +166,10 @@ export class AuditService {
       return dto;
     });
 
+    // extras 用 spread 追加：builder 只产标准 7 键，`scope` 是本面的回声字段
+    // （null = admin 全量，string[] = 实际可见 actorId 白名单）。
     return {
-      items: enriched,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
+      ...buildPaginatedResponse<ActivityLogItem>(enriched, total, +page, +pageSize),
       scope,
     };
   }
@@ -208,13 +204,7 @@ export class AuditService {
     scope: string[] | null,
   ): ActivityLogListResponse {
     return {
-      items: [],
-      total: 0,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages: 0,
-      hasNext: false,
-      hasPrev: false,
+      ...emptyPaginatedResponse<ActivityLogItem>(+page, +pageSize),
       scope,
     };
   }

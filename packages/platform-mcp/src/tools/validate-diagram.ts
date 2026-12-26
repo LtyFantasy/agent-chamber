@@ -42,65 +42,17 @@
 import type { CustomTool, CustomToolContext, ToolCallResult } from '@agent-chamber/automcp';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
+import { resolveSpaceId } from './_resolve-space';
 import { DIAGRAM_PATCH_OPS } from '@agent-chamber/shared';
 
 // ---------------------------------------------------------------------------
 // 类型定义
 // ---------------------------------------------------------------------------
 
-interface DocSpaceListItem {
-  id: string;
-  name: string;
-  slug: string;
-  [key: string]: unknown;
-}
-
 interface ValidatePatchArg {
   op: 'replace' | 'add' | 'remove';
   path: string;
   value?: unknown;
-}
-
-// ---------------------------------------------------------------------------
-// 工具函数（照抄 create-task.ts）
-// ---------------------------------------------------------------------------
-
-function matchByLayers<T>(
-  needle: string,
-  candidates: T[],
-  keyFn: (c: T) => string,
-): { layer: number; matches: T[] } {
-  const lower = needle.toLowerCase();
-
-  const exact = candidates.filter((c) => keyFn(c).toLowerCase() === lower);
-  if (exact.length > 0) return { layer: 1, matches: exact };
-
-  const prefix = candidates.filter((c) => keyFn(c).toLowerCase().startsWith(lower));
-  if (prefix.length > 0) return { layer: 2, matches: prefix };
-
-  const substring = candidates.filter((c) => keyFn(c).toLowerCase().includes(lower));
-  return { layer: 3, matches: substring };
-}
-
-function resolutionFailureBody(err: unknown): Record<string, unknown> {
-  if (!(err instanceof Error)) {
-    return { message: String(err) };
-  }
-  const failure = err as Error & {
-    candidates?: unknown[];
-    options?: unknown[];
-    availableNames?: string[];
-    isAmbiguous?: boolean;
-    layer?: string;
-  };
-  return {
-    message: failure.message,
-    candidates: failure.candidates,
-    options: failure.options,
-    availableNames: failure.availableNames,
-    isAmbiguous: failure.isAmbiguous,
-    layer: failure.layer,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -325,66 +277,6 @@ async function resolveSpace(
   client: PlatformApiClient,
   spaceName: string,
 ): Promise<{ id: string; isError?: false } | { isError: true; result: ToolCallResult }> {
-  let spaces: DocSpaceListItem[];
-  try {
-    const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-      params: { pageSize: 100 }, // 后端上限 100；空间数超 100 时较老空间解析不到（已知取舍，空间量级远低于此）
-    });
-    spaces = resp.items ?? [];
-  } catch (err: unknown) {
-    return { isError: true, result: handlePlatformError(err, 'list_doc_spaces') };
-  }
-
-  const { layer, matches } = matchByLayers(spaceName, spaces, (s) => s.name);
-
-  if (matches.length === 0) {
-    const names = spaces.map((s) => s.name);
-    const err = Object.assign(
-      new Error(
-        `spaceName "${spaceName}" did not match any DocSpace. ` +
-          `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-      ),
-      { isAmbiguous: false, availableNames: names },
-    );
-    const body = resolutionFailureBody(err);
-    return {
-      isError: true,
-      result: {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      },
-    };
-  }
-
-  if (matches.length > 1) {
-    const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-    const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-    const err = Object.assign(
-      new Error(
-        `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-          `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-      ),
-      { candidates, layer: layerLabel, isAmbiguous: true },
-    );
-    const body = resolutionFailureBody(err);
-    return {
-      isError: true,
-      result: {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      },
-    };
-  }
-
-  return { id: matches[0].id };
+  const resolution = await resolveSpaceId(client, spaceName);
+  return resolution.ok ? { id: resolution.spaceId } : { isError: true, result: resolution.result };
 }

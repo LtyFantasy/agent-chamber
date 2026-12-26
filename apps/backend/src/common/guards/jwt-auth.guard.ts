@@ -20,7 +20,7 @@
  *   - @Public() 优先于 X-API-Key 检查：公开端点不因携带 key 头而要求认证
  *
  * [关联代码]
- *   - common/guards/jwt-or-api-key.guard.ts — 双通道 guard（JWT 优先、API Key 兜底）
+ *   - common/guards/jwt-or-api-key.guard.ts — API Key 优先、单主体，与全局选择一致
  *   - common/guards/api-key.guard.ts — 纯 API Key guard
  *   - common/services/api-key-auth.service.ts — API Key 认证单一事实来源
  *

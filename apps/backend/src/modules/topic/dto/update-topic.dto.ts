@@ -1,3 +1,12 @@
+/**
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * [功能概念] 话题编辑与状态请求。
+ * [代码职责] 区分未提供状态和无效状态，枚举以 shared 为准。
+ * [关键不变量] 显式 null 不代表缺省。合法枚举之间的流转交给服务层在行锁内判断。
+ * [关联代码] topic.controller.ts update、topic.service.ts applyStatusChange。
+ * [权威文档] docs/api-definition.md §6.4，docs/architecture.md §3.2.2。
+ * [修改检查] 核对未传、显式 null、非法枚举、结构字段授权和状态矩阵，同步上述契约。
+ */
 import {
   IsString,
   IsOptional,
@@ -26,6 +35,7 @@ export class UpdateTopicDto implements UpdateTopicInput {
   @ApiPropertyOptional({ description: 'Description', example: 'A description' })
   description?: string;
 
+  // 显式 null 先走控制器的结构字段授权，获授权后仍按格式错误拒绝。
   @IsOptional()
   @IsEnum(TopicStatus)
   @ApiPropertyOptional({

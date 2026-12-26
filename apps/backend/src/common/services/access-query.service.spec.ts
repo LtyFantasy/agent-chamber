@@ -165,6 +165,13 @@ describe('AccessQueryService', () => {
       expect(result).toHaveLength(3);
       expect(mockTopicRepo.createQueryBuilder).toHaveBeenCalledTimes(2);
       expect(mockParticipantRepo.createQueryBuilder).toHaveBeenCalledTimes(1);
+      // open 与 creator 两路必须独立排除停用话题，participant 不能经参与关系补回。
+      expect(
+        topicQb.andWhere.mock.calls.filter(([clause]) => clause === "t.kind = 'normal'"),
+      ).toHaveLength(2);
+      expect(participantQb.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining('hidden_topic.id = tp.topic_id'),
+      );
     });
 
     it('should deduplicate topic ids across conditions', async () => {

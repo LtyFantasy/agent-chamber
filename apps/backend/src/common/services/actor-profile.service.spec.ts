@@ -6,7 +6,7 @@
  * 关键契约断言（R1）：软删场景必须走 queryBuilder .withDeleted().addSelect('actor.deletedAt')
  * 双条件——find({withDeleted:true}) 不会选出 select:false 列，读 .deletedAt 恒 undefined。
  */
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { ActorProfileService } from './actor-profile.service';
 import { Actor } from '../../database/entities/actor.entity';
 import { Agent } from '../../database/entities/agent.entity';
@@ -154,6 +154,18 @@ describe('ActorProfileService', () => {
   });
 
   describe('assertActorUsable', () => {
+    it('在事务中只用传入的连接，保留软删除校验', async () => {
+      const local = { createQueryBuilder: jest.fn().mockReturnValue(qb) };
+      const manager = { getRepository: jest.fn().mockReturnValue(local) };
+      qb.getOne.mockResolvedValue(makeActor({ id: 'agent-2', deletedAt: new Date() }));
+      await expect(
+        service.assertActorUsable('agent-2', manager as unknown as EntityManager),
+      ).rejects.toMatchObject({ response: { code: ErrorCode.AGENT_NOT_FOUND } });
+      expect(manager.getRepository).toHaveBeenCalledWith(Actor);
+      expect(local.createQueryBuilder).toHaveBeenCalledWith('actor');
+      expect(actorRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
     it('正常 actor（有行且未软删）→ 通过', async () => {
       qb.getOne.mockResolvedValue(makeActor({ id: 'agent-1', deletedAt: null }));
       await expect(service.assertActorUsable('agent-1')).resolves.toBeUndefined();

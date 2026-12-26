@@ -13,18 +13,17 @@
  *     投影读面（memory-views）是第二个消费方，两处各留一份必然漂移
  *
  * [权威文档]
- *   - 主文档: 实现方案 `catwoman-blade-wolfsbane.md` §5 权限模型（召回来源过滤四步 +
- *     同源约束三处 + `engineDataSuspect`）/ §6 端点面（recall 响应契约逐字段）
- *     ⚠️ **闭环缺口（已知）**：方案未上 DocSpace，coder D 批次落线上 `docs/api-definition.md`。
+ *   - 主文档: 线上 `docs/api-definition.md` §19.14（召回契约、来源过滤、交付正文）/
+ *     §19.17（信任框与消费纪律）；线上 `docs/spec.md` §3.2.32（Memory 不变量）。
  *
  * [关键不变量]
  *   - **映射只认 canonical 行**：alias 行 `engine_memory_ids` 恒 NULL（实体不变量），
  *     故"按 ids 建映射"天然把 alias 排除在外；**同一 memory_id 出现在两行 ⇒ fail-closed
  *     + warn**（去掉该映射——宁可过滤，也不指向不确定的行）。
- *   - **召回 `body` 取账本冻结原文**，不取引擎条目的 `body`：Chamber 是事实源，引擎侧正文
- *     可能被外部改动（那正是信任框要消费方"关键使用前回查"的原因）。取法 = 对**已映射的
- *     行 id**做一次批量查询（`select:false` 的 content 必须显式取），**不是**把全项目正文
- *     拉进内存。
+ *   - **召回正文服从交付合同**：有 `disclosure` 的 alpha.20 条目只交付引擎 `body`，
+ *     包括 withheld 空串与 norisk 形成正文，绝不能被敏感账本原文覆盖；适配器先校验新合同。
+ *     真正无 `disclosure` 的 alpha.19 条目保留 `ledgerContent ?? item.body`，冻结正文仅按
+ *     **已映射行 id**批量查询（`select:false` 的 content 必须显式取），不拉全项目正文。
  *   - **`engineDataSuspect` 判据三件套**（§5）：`unmapped>0` ∧ 本项目**存在 committed 行**
  *     ∧ **无在途行**。在途行（`formation_state=submitted`）能解释"引擎有你映射不到的记忆"
  *     （刚形成还没收敛）；此时喊狼来了会让消费方怀疑整批数据。
@@ -211,7 +210,7 @@ export class MemoryRecallService {
       mapped.flatMap((entry) => entry.row.sourceRefs ?? []),
     );
 
-    // ③ 正文取**账本冻结原文**（只对已映射的行批量取；见文件头不变量）
+    // ③ 批取 legacy 正文 fallback；alpha.20 的交付正文由 toRecallItem 原样保留。
     const bodies = await this.loadLedgerContents([...new Set(mapped.map((entry) => entry.row.id))]);
 
     let cursor = 0;
@@ -370,8 +369,10 @@ export class MemoryRecallService {
       category: row.category,
       subject: row.subject,
       scope: row.scope,
-      // 正文 = **账本冻结原文**（取不到时才退回引擎条目 body；见文件头不变量）
-      body: ledgerContent ?? item.body,
+      // 新合同的引擎交付正文（含空串）优先；仅真正无 disclosure 的旧条目沿用冻结正文。
+      body: Object.prototype.hasOwnProperty.call(item, 'disclosure')
+        ? item.body
+        : (ledgerContent ?? item.body),
       kind: item.kind,
       resolution: item.resolution,
       status: item.memory_status,

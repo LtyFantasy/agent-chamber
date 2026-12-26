@@ -11,9 +11,10 @@
  *     runProcess(check-render-output.mjs) → 门规则判定 → {html, meta, checks, composition}
  *   - 被 doc.service.ts upsertCore diagram 分支（写门）与 diagram.service.ts
  *     validate dry-run 共用——门规则只此一份
+ *   - 无队列 singleton 并发槽覆盖整个生命周期（含 vendor/temp/清理），满载立即 429
  *
  * [权威文档]
- *   - 主文档: plan .kimi/plans/diagram-ir-v1-plan.md §2.2（门规则）§3.2（调用形态）
+ *   - 主文档: Agent Chamber / docs/api-definition.md §16.20；plans/security-batches-20261110.md §2
  *   - 补充: packages/diagram/NOTICE — vendored 声明 + 补丁清单（上游同步流程）
  *
  * [关键不变量]
@@ -53,9 +54,12 @@
  */
 import {
   Injectable,
+  HttpException,
+  HttpStatus,
   InternalServerErrorException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { DIAGRAM_RENDER_MAX_CONCURRENCY } from './diagram-resource-limits';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -126,12 +130,16 @@ export interface DiagramProcResult {
 /**
  * 渲染门服务：IR → spawn vendored archify 渲染器 + checker → HTML 快照 + render_meta。
  *
- * 单写两次 spawn（plan §3.2）：直接调 render-<type>.mjs（绕过 bin 免一层进程），
+ * 成功路径两次 spawn（plan §3.2，前置拒绝可零次、首阶段失败可一次）：
+ * 直接调 render-<type>.mjs（绕过 bin 免一层进程），
  * 成功后跑 check-render-output.mjs 静态检查。调用方负责 IR parse/canonicalize/R3
  * 前置拒绝（upsertCore diagram 分支）；本服务拿到的 ir 必为合法 JSON 对象。
  */
 @Injectable()
 export class DiagramRendererService {
+  /** Admitted render lifecycles, held through cleanup; singleton-local and never queued. */
+  private inFlight = 0;
+
   /** packages/diagram 根目录（惰性解析缓存；解析失败 = 部署缺陷 → 500） */
   private diagramRoot: string | null = null;
 
@@ -144,11 +152,12 @@ export class DiagramRendererService {
   constructor() {}
 
   /**
-   * 校验 + 渲染（fail-closed）：任一阶段不过 → 抛 422/500，零残留。
+   * 校验 + 渲染（fail-closed）：满载立即 429；门拒/基础设施错误保留 422/500。
    *
    * @param ir 解析后的 IR 对象（调用方已保证是 object 且 diagram_type 合法）
    * @param opts.qualityProfile IR meta.quality_profile 原值（缺省/非法 → R4 注入 'standard'）
    * @returns 渲染产物（html + meta + checks + composition）
+   * @throws HttpException 429 RATE_LIMITED + diagram_renderer_busy（无 temp/spawn/文档写入）
    * @throws UnprocessableEntityException 422 DIAGRAM_VALIDATION_FAILED（IR 内容问题，
    *   data={stage, diagnostics, checks, composition, profile}）
    * @throws InternalServerErrorException 500（渲染器基础设施问题，不新增错误码）
@@ -156,6 +165,36 @@ export class DiagramRendererService {
   async validateAndRender(
     ir: Record<string, unknown>,
     opts: { qualityProfile?: unknown } = {},
+  ): Promise<DiagramRenderArtifacts> {
+    // Synchronous admission before the first await: no interleaving can oversubscribe slots.
+    if (this.inFlight >= DIAGRAM_RENDER_MAX_CONCURRENCY) {
+      throw new HttpException(
+        {
+          message: 'Diagram renderer is busy; retry after the indicated delay',
+          code: ErrorCode.RATE_LIMITED,
+          data: { reason: 'diagram_renderer_busy', retryAfterSeconds: 1 },
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.inFlight += 1;
+    try {
+      // The outer finally includes vendor resolution, mkdtemp, both stages and all cleanup.
+      return await this.renderAdmitted(ir, opts);
+    } finally {
+      this.inFlight -= 1;
+    }
+  }
+
+  /**
+   * Execute one admitted render; the caller owns the slot until this method settles.
+   * @param ir Parsed IR; no persistence occurs in the renderer.
+   * @param opts Requested quality profile.
+   * @returns Checked HTML and render metadata; cleans temporary files before settling.
+   */
+  private async renderAdmitted(
+    ir: Record<string, unknown>,
+    opts: { qualityProfile?: unknown },
   ): Promise<DiagramRenderArtifacts> {
     const diagramType = ir.diagram_type as DiagramType;
     if (!DIAGRAM_TYPES.includes(diagramType)) {

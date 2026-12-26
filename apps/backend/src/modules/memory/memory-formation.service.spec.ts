@@ -1,3 +1,4 @@
+import { MemoryReformationExecution } from '../../database/entities/memory-reformation-execution.entity';
 /**
  * =============================================================================
  * AGENT-CODE-HOOK | 修改本文件前必读
@@ -39,6 +40,8 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import { Logger } from '@nestjs/common';
+import { MEMORY_ENGINE_FALLBACK } from '../../config/memory.config';
 import type { Repository } from 'typeorm';
 import {
   ActorType,
@@ -196,6 +199,8 @@ function harness(options: {
   project?: Partial<MemoryProject>;
   availability?: { engine: string; available: boolean; reason: string | null };
   engine?: unknown;
+  /** Override only bootstrap auto-recovery; explicit verbs keep the same engine and access path. */
+  startupRecoveryEnabled?: boolean;
   rows?: MemoryNomination[];
   /** 幂等键预检命中（`nominate` 的 replay 分支） */
   existingByKey?: MemoryNomination | null;
@@ -226,8 +231,16 @@ function harness(options: {
       (typeof isolationOrRun === 'function' ? isolationOrRun : run!)(manager),
     ),
     getRepository: jest.fn((entity: unknown) =>
-      entity === MemoryProject ? projects : nominations,
+      entity === MemoryProject
+        ? projects
+        : entity === MemoryFormationEvent
+          ? formationEvents
+          : entity === MemoryReformationExecution
+            ? { findOne: async () => null }
+            : nominations,
     ),
+    query: (...args: unknown[]) =>
+      (nominations.query as (...values: unknown[]) => unknown)(...args),
   };
   const nominations = {
     findOne: jest.fn(options.findOneImpl ?? (async () => options.existingByKey ?? null)),
@@ -341,6 +354,13 @@ function harness(options: {
     ledgerRepository as unknown as MemoryLedgerRepository,
     actorProfiles as unknown as ActorProfileService,
     engine as unknown as MemoryEnginePort | null,
+    undefined,
+    {
+      ...MEMORY_ENGINE_FALLBACK,
+      ...(options.startupRecoveryEnabled === undefined
+        ? {}
+        : { startupRecoveryEnabled: options.startupRecoveryEnabled }),
+    },
   );
 
   return {
@@ -1039,7 +1059,7 @@ describe('MemoryFormationService（提名与形成账本）', () => {
       expect(codeOf('same_key_resend', 'overloaded')).toBe('same_key_resend'); // 引擎答了错误 ⇒ 稍后同 key 重试
     });
 
-    it('rejected ⇒ 409（勿重试，需 Owner recovery）；conflict ⇒ 409（稍后查详情）', () => {
+    it('rejected ⇒ 409（明确费用确认后可请求唯一新执行）；conflict ⇒ 409（稍后查详情）', () => {
       const { service, project } = harness({});
       const codeOf = (state: MemoryNomination['formationState']) => {
         try {
@@ -1053,7 +1073,7 @@ describe('MemoryFormationService（提名与形成账本）', () => {
         return null;
       };
 
-      expect(codeOf(MEMORY_FORMATION_STATE.REJECTED)).toBe('rejected_hub_manual');
+      expect(codeOf(MEMORY_FORMATION_STATE.REJECTED)).toBe('retry_rejected_confirmation_required');
       expect(codeOf(MEMORY_FORMATION_STATE.CONFLICT)).toBe('conflict_manual');
     });
 
@@ -1083,7 +1103,7 @@ describe('MemoryFormationService（提名与形成账本）', () => {
       expect(result.httpStatus).toBe(202);
       expect(result.body.hintCode).toBe('outcome_unknown');
       expect(result.body.hint).toContain('Do not blind-retry');
-      expect(result.body.hint).toContain(`read the ledger row: ${row.id}`);
+      expect(result.body.hint).toContain(`Read the ledger row: ${row.id}`);
       // 不可恢复分支不得给出 retry 本行动作
       expect(result.body.hint).not.toContain('/memory/nominations/:id/retry');
     });
@@ -1216,7 +1236,7 @@ describe('MemoryFormationService（提名与形成账本）', () => {
       expect('engineDiagnostics' in absent.data).toBe(false);
     });
 
-    it('rejected ⇒ data.engineDiagnostics 四字段（证据而非动作；hintCode 仍是 rejected_hub_manual）', () => {
+    it('rejected ⇒ data.engineDiagnostics 四字段（证据而非动作；hintCode 指向显式终拒新执行）', () => {
       const { service, project } = harness({});
       const { data, message } = captureError(() =>
         service.toHttpResult(
@@ -1235,7 +1255,7 @@ describe('MemoryFormationService（提名与形成账本）', () => {
         ),
       );
 
-      expect(data.hintCode).toBe('rejected_hub_manual');
+      expect(data.hintCode).toBe('retry_rejected_confirmation_required');
       expect(data.engineDiagnostics).toEqual({
         engineReasonCode: 'provider_rejected',
         errorDetail: 'provider_decision_evidence_missing',
@@ -1814,7 +1834,8 @@ describe('MemoryFormationService（提名与形成账本）', () => {
       expect(clauses.some((clause) => clause.includes('nomination.status = :status'))).toBe(true);
       expect(clauses.some((clause) => clause.includes('formation_state IN'))).toBe(true);
       // `recovery_path` 不在账本表上 ⇒ 必须走 memory_formation_events 的相关子查询（DISTINCT ON）
-      const notExists = clauses.find((clause) => clause.includes('NOT EXISTS'));
+      const notExists = clauses.find((clause) => clause.includes('memory_formation_events'));
+      expect(clauses.some((clause) => clause.includes('memory_reformation_executions'))).toBe(true);
       expect(notExists).toContain('DISTINCT ON (ev.ledger_id)');
       expect(params.find((param) => param?.excludedPaths)?.excludedPaths).toEqual([
         ...MEMORY_UNRESUMABLE_RECOVERY_PATHS,
@@ -1891,6 +1912,28 @@ describe('MemoryFormationService（提名与形成账本）', () => {
       await new Promise((resolve) => setImmediate(resolve));
       expect(scan).toHaveBeenCalled();
     });
+
+    it.each([false, true])(
+      'false pauses only automatic bootstrap and emits exactly one safe INFO (engine present=%s)',
+      (present) => {
+        const { service } = harness({
+          startupRecoveryEnabled: false,
+          ...(present ? {} : { engine: null }),
+        });
+        const scan = jest.spyOn(service, 'runStartupScan');
+        const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+        try {
+          service.onApplicationBootstrap();
+          expect(scan).not.toHaveBeenCalled();
+          expect(log).toHaveBeenCalledTimes(1);
+          expect(log).toHaveBeenCalledWith(
+            'automatic startup memory recovery disabled (MEMORY_STARTUP_RECOVERY_ENABLED=false)',
+          );
+        } finally {
+          log.mockRestore();
+        }
+      },
+    );
 
     it('引擎缺席时启动扫描**根本不发起**', () => {
       const { service } = harness({ engine: null });

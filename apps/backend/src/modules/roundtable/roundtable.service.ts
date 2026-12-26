@@ -140,6 +140,7 @@ import { TopicService } from '../topic/topic.service';
 import { PermissionService } from '../../common/services/permission.service';
 import { OwnerProxyService } from '../../common/services/owner-proxy.service';
 import { ActorProfileService } from '../../common/services/actor-profile.service';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 import { UnifiedActor } from '../../common/types/actor.types';
 import { AuditService } from '../audit/audit.service';
 import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
@@ -1208,16 +1209,8 @@ export class RoundtableService {
       skip: (page - 1) * pageSize,
       take: pageSize,
     });
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items,
-      total,
-      page,
-      pageSize,
-      totalPages,
-      hasNext: page < totalPages,
-      hasPrev: page > 1,
-    };
+    // 信封构造单源（B0801 契约收口：7 键统一由 builder 产出，本节不再手抄字面量）
+    return buildPaginatedResponse(items, total, page, pageSize);
   }
 
   /**

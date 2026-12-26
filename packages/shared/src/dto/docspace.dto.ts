@@ -245,10 +245,24 @@ export interface CreateDocRouteInput {
  */
 export type UpdateDocRouteInput = Partial<CreateDocRouteInput>;
 
+/** 不传沿用 upsert。新建与只改正文是互斥操作，避免多个布尔开关产生矛盾。 */
+export const DOC_WRITE_MODES = ['create', 'content'] as const;
+export type DocWriteMode = (typeof DOC_WRITE_MODES)[number];
+
 /**
  * Upsert 文档输入（PUT by space+path）
  */
 export interface UpsertDocInput {
+  /** create 只允许新建。content 需要当前哈希，继承锁后元数据。 */
+  writeMode?: DocWriteMode;
+  /** 回读或上次写入返回的正文哈希，存在时要求目标仍匹配。 */
+  expectedContentHash?: string;
+  /** 由导入适配器记录最后验证的源码版本。 */
+  sourceSha?: string;
+  /** 仅单篇接口可显式重建分段。 */
+  forceRechunk?: boolean;
+  /** 同人同键请求重放首次快照，含目标空间的指纹必须一致。 */
+  clientRequestId?: string;
   /** 文档路径，space 内定位锚点（必填，upsert 幂等键之一） */
   path: string;
   /** Markdown 正文 */
@@ -397,4 +411,18 @@ export interface OrphanDocsQuery {
   includeExcluded?: boolean;
   /** 路径前缀过滤（LIKE 字面前缀语义，复用 escapeLikePrefix 单源） */
   pathPrefix?: string;
+}
+
+/** PATCH /doc-spaces/:id/description，全文（含 null 清空）与唯一片段替换二选一。 */
+export interface PatchDocSpaceDescriptionInput {
+  /** 全文写要求携带 get_docs_overview 同一快照的 descriptionHash。 */
+  description?: string | null;
+  /** 区分空白的非空原文。 */
+  oldString?: string;
+  /** 按字面替换，空串删除该片段。 */
+  newString?: string;
+  /** 全文必填，片段可选。 */
+  expectedDescriptionHash?: string;
+  /** 同一 actor 的请求号，重试时复用。 */
+  clientRequestId?: string;
 }

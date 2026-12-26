@@ -456,6 +456,74 @@ describe('UserService', () => {
       } as unknown as SelectQueryBuilder<User>;
     }
 
+    it('信封四态逐字段等价（B0801 builder 收敛，改前手写实现的快照）', async () => {
+      // 期望值 = **收敛前手写字面量的逐字段快照**（不是按 builder 公式反推——
+      // 否则实现写错时断言会跟着错）。四态覆盖 total=0 / 首页 / 末页 / 越界页。
+      const cases = [
+        {
+          total: 0,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 0,
+            hasNext: false,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 1,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: true,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 3,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 3,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+        {
+          total: 45,
+          page: 9,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 9,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+      ];
+
+      for (const c of cases) {
+        mockRepo.createQueryBuilder.mockReturnValue(createMockQueryBuilder([], c.total));
+        const result = await service.findAll({
+          page: String(c.page),
+          pageSize: String(c.pageSize),
+        });
+        expect(result).toEqual({ items: [], ...c.envelope });
+      }
+    });
+
     it('should return paginated user list', async () => {
       const user1 = createMockUser({ id: 'user-1', email: 'a@example.com', displayName: 'User A' });
       const user2 = createMockUser({ id: 'user-2', email: 'b@example.com', displayName: 'User B' });
@@ -525,6 +593,86 @@ describe('UserService', () => {
   });
 
   describe('findAllLightweight', () => {
+    it('信封四态逐字段等价（B0801 builder 收敛，改前手写实现的快照）', async () => {
+      // 期望值 = **收敛前手写字面量的逐字段快照**（不是按 builder 公式反推——
+      // 否则实现写错时断言会跟着错）。四态覆盖 total=0 / 首页 / 末页 / 越界页。
+      const createPagedQb = (total: number) =>
+        ({
+          select: jest.fn().mockReturnThis(),
+          innerJoin: jest.fn().mockReturnThis(),
+          leftJoin: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          andWhere: jest.fn().mockReturnThis(),
+          orderBy: jest.fn().mockReturnThis(),
+          skip: jest.fn().mockReturnThis(),
+          take: jest.fn().mockReturnThis(),
+          getManyAndCount: jest.fn().mockResolvedValue([[], total]),
+        }) as unknown as SelectQueryBuilder<User>;
+
+      const cases = [
+        {
+          total: 0,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 0,
+            hasNext: false,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 1,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: true,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 3,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 3,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+        {
+          total: 45,
+          page: 9,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 9,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+      ];
+
+      for (const c of cases) {
+        mockRepo.createQueryBuilder.mockReturnValue(createPagedQb(c.total));
+        const result = await service.findAllLightweight({
+          page: String(c.page),
+          pageSize: String(c.pageSize),
+        });
+        expect(result).toEqual({ items: [], ...c.envelope });
+      }
+    });
     it('should return active users with names', async () => {
       const user = createMockUser({ id: 'user-1', displayName: 'Alice' });
       const qbMock = {
@@ -927,6 +1075,66 @@ describe('UserService', () => {
       await expect(service.deleteByAdmin('admin-1', 'admin-1')).rejects.toThrow(
         BadRequestException,
       );
+    });
+  });
+
+  /**
+   * admin 实体目录的人类侧取数与投影（GET /admin/entities）。
+   *
+   * 这两条单测守的是**形状**：软删过滤的 SQL 语义（innerJoin + 显式 deleted_at）由
+   * test/admin-entities.e2e-spec.ts 打真实 PG 覆盖；toProfile 的旧行为由上面的
+   * getMe / findAll 用例继续守着（本批未改它）。
+   */
+  describe('findDirectoryUsersByIds', () => {
+    it('空数组短路：不建 QB、不查库', async () => {
+      await expect(service.findDirectoryUsersByIds([])).resolves.toEqual([]);
+      expect(mockRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('按 id 批量取人，且用 innerJoin 显式过滤软删 actor', async () => {
+      const users = [createMockUser({ id: 'u-1' })];
+      const qb = {
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(users),
+      };
+      mockRepo.createQueryBuilder.mockReturnValue(qb as never);
+
+      await expect(service.findDirectoryUsersByIds(['u-1', 'u-2'])).resolves.toBe(users);
+
+      expect(qb.innerJoinAndSelect).toHaveBeenCalledWith('user.actor', 'actor');
+      expect(qb.where).toHaveBeenCalledWith('actor.deleted_at IS NULL');
+      expect(qb.andWhere).toHaveBeenCalledWith('user.id IN (:...ids)', { ids: ['u-1', 'u-2'] });
+    });
+  });
+
+  describe('toDirectoryItem', () => {
+    it('复用 toProfile 字段事实，但输出 avatarUrl 且不含 preferences', () => {
+      const user = createMockUser({ id: 'u-1', avatarUrl: 'https://example.com/a.png' });
+
+      const item = service.toDirectoryItem(user, 3);
+
+      expect(item).toEqual({
+        kind: 'human',
+        id: 'u-1',
+        name: 'Test User',
+        email: 'test@example.com',
+        role: UserRole.EDITOR,
+        status: 'active',
+        avatarUrl: 'https://example.com/a.png',
+        createdAt: user.createdAt,
+        lastLoginAt: null,
+        agentCount: 3,
+      });
+      expect(item).not.toHaveProperty('preferences');
+      expect(item).not.toHaveProperty('avatar');
+    });
+
+    it('displayName 为空时回落 username（与 toProfile 同一规则）', () => {
+      const user = createMockUser({ displayName: null, username: 'fallback_name' });
+
+      expect(service.toDirectoryItem(user, 0).name).toBe('fallback_name');
     });
   });
 });

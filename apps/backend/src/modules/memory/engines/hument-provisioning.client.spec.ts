@@ -13,11 +13,11 @@
  * ⑥ **`mayHaveLanded` 语义**：只在观测到过 202 之后的**无定论**失败上置位（评审 S-4）；
  * ⑦ **never-throw 联合**：socket 错/超时、fetch 抛错/超时、非 2xx、体破损各自落到固定分类。
  *
- * 传输面分两层测：`exchangeOverUnixSocket` 用**真的** Unix socket（`net.createServer` +
+ * 传输面分两层测：`exchangeOverUnixSocket` 用真实流（POSIX 用 Unix socket，Windows 用回环 TCP；
  * 临时目录，评审 S-7①），HTTP 面沿 `hument.engine.spec.ts` 的 `global.fetch` 替换模式；
  * `sleep` 恒为 no-op（不真等轮询间隔）。
  */
-import { createServer, type Server } from 'node:net';
+import net, { createServer, type Server } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -885,11 +885,13 @@ describe('HumentProvisioningClient', () => {
 /**
  * 真 socket 传输的三态（评审 S-7①）。
  *
- * 用**真的** Unix socket（`net.createServer` + 临时目录）而不是替身：`exchangeOverUnixSocket`
+ * POSIX 用 Unix socket。Windows 命名管道不提供同样的半关语义，仅将连接目标改到临时回环端口。
  * 是唯一直接跟 launcher 说话的地方，半包拼装 / 对端硬关 / 永不回帧三条路径只有真连才测得到。
  */
-describe('exchangeOverUnixSocket（真 Unix socket）', () => {
+const loopback = process.platform === 'win32';
+describe(`exchangeOverUnixSocket（${loopback ? 'Windows 回环 TCP' : 'Unix socket'}）`, () => {
   let dir: string;
+  let connectSpy: jest.SpyInstance | undefined;
   let server: Server | null = null;
   let liveSockets: import('node:net').Socket[] = [];
   let socketPath: string;
@@ -903,6 +905,8 @@ describe('exchangeOverUnixSocket（真 Unix socket）', () => {
   afterEach(async () => {
     // ⚠️ `allowHalfOpen` 下服务端 socket 会一直挂着（正是被测协议要的语义）⇒ 关服务器前
     // 必须先主动断掉活动连接，否则 `server.close()` 会等连接自然结束 = 挂死到 jest 超时
+    connectSpy?.mockRestore();
+    connectSpy = undefined;
     for (const socket of liveSockets) socket.destroy();
     liveSockets = [];
     if (server) {
@@ -925,7 +929,26 @@ describe('exchangeOverUnixSocket（真 Unix socket）', () => {
       });
       socket.on('end', () => handler(socket, request));
     });
-    await new Promise<void>((resolve) => server?.listen(socketPath, resolve));
+    const listener = server;
+    await new Promise<void>((resolve, reject) => {
+      listener.once('error', reject);
+      const ready = () => {
+        listener.off('error', reject);
+        resolve();
+      };
+      if (loopback) listener.listen(0, '127.0.0.1', ready);
+      else listener.listen(socketPath, ready);
+    });
+    if (loopback) {
+      const address = listener.address();
+      if (!address || typeof address === 'string') throw new Error('Expected loopback address');
+      // Keep client/server sockets and EOF, timeout and UTF-8 handling real. Only
+      // redirect this one connect; the missing-path contract still uses native IPC.
+      connectSpy = jest.spyOn(net, 'connect').mockImplementationOnce((options: unknown) => {
+        expect(options).toEqual({ path: socketPath });
+        return net.createConnection({ host: '127.0.0.1', port: address.port });
+      });
+    }
   }
 
   it('成功：单行 JSON 往返（服务端读到 EOF 才回帧）', async () => {
@@ -988,8 +1011,11 @@ describe('exchangeOverUnixSocket（真 Unix socket）', () => {
   });
 
   it('路径不存在 ⇒ 连接层错误（ENOENT）', async () => {
-    await expect(
-      exchangeOverUnixSocket(join(dir, 'nope.sock'), '{"ping":1}\n', 500),
-    ).rejects.toThrow();
+    const missing = loopback
+      ? '\\\\.\\pipe\\chamber-missing-' + process.pid + '-' + Date.now()
+      : join(dir, 'nope.sock');
+    await expect(exchangeOverUnixSocket(missing, '{"ping":1}\n', 500)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 });

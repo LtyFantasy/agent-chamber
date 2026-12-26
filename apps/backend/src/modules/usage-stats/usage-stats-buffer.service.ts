@@ -26,7 +26,7 @@
  *     行豁免（被坍缩会从 metric=invocations 视野消失）
  *   - 键序 = 唯一索引列顺序（改序必须与 entity/migration 同步）
  *   - 常规路径"跳过"在途 flush、关停路径"等待"在途 flush（语义刻意相反）
- *   - 关停终局 flush 有 10s 超时护栏：超时即放弃（DB 抖动时不许拖住部署）
+ *   - 在 TypeORM 销毁连接前执行关停终局 flush，有 10s 超时护栏：超时即放弃（DB 抖动时不许拖住部署）
  *
  * [关联代码]
  *   - usage-stats.interceptor.ts — REST 采集入口（exactly-once 在该侧保证）
@@ -47,7 +47,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
-import { Injectable, Logger, OnApplicationShutdown, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, BeforeApplicationShutdown, OnModuleDestroy } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import {
@@ -206,7 +206,7 @@ function buildUsageStatsKey(dims: UsageStatsDimensions): string {
  * - 关停终局 flush 有 10s 护栏，超时即放弃。
  */
 @Injectable()
-export class UsageStatsBufferService implements OnModuleDestroy, OnApplicationShutdown {
+export class UsageStatsBufferService implements OnModuleDestroy, BeforeApplicationShutdown {
   private readonly logger = new Logger(UsageStatsBufferService.name);
 
   /** 聚合 Map（唯一可变状态；flush 通过 swap 整体置换） */
@@ -289,7 +289,7 @@ export class UsageStatsBufferService implements OnModuleDestroy, OnApplicationSh
    *
    * 重入锁语义：已有在途 flush 时**跳过**本次（返回 skipped=true）——
    * 常规路径不需要排队，下个周期自然补上；关停路径需要"等待"，走
-   * `onApplicationShutdown()`（它先 await 在途 flush 再调用本方法）。
+   * `beforeApplicationShutdown()`（它先 await 在途 flush 再调用本方法）。
    *
    * 永不抛：SQL 失败会合回数据并返回 `failed=true`（调用方无需 try/catch）。
    */
@@ -320,12 +320,14 @@ export class UsageStatsBufferService implements OnModuleDestroy, OnApplicationSh
   /**
    * 关停终局 flush（`app.enableShutdownHooks()` 后由 Nest 调用）。
    *
+   * TypeORM 在 onApplicationShutdown 销毁 DataSource。同阶段的模块顺序不能保证
+   * 数据库仍然可用，因此必须在更早的 beforeApplicationShutdown 阶段写出。
    * 顺序：清定时器 → 等在途 flush 结束 → 再跑一次终局 flush（把最后的计数落库）。
    * 10s 超时护栏：超时即放弃（DB 抖动时数据反正会丢，但不许拖住部署进程到
    * `kill -KILL`）。与常规路径的"跳过在途 flush"刻意相反——关停时被跳过的
    * 那一批就是**最后一批真实计数**。
    */
-  async onApplicationShutdown(): Promise<void> {
+  async beforeApplicationShutdown(): Promise<void> {
     this.clearFlushTimer();
     let timer: NodeJS.Timeout | undefined;
     try {

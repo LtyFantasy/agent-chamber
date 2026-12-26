@@ -3,10 +3,10 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念] 任务 PATCH 的清空三态、版本前提与外部输入 schema。
- * [代码职责] 验证请求格式并显式发布可空 UUID；业务权限和锁仍由 service 负责。
+ * [代码职责] 验证请求格式并显式声明可空更新字段；业务权限和锁仍由 service 负责。
  * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.13；
  *   docs/spec.md — UpdateTaskInput 与任务 DTO。
- * [关键不变量] 省略保持，milestone null 解绑，空串仍非法；nullable union 必须声明 scalar type。
+ * [关键不变量] 省略保持，title/priority/status 拒绝 null。milestoneId null 解绑，dueDate null 清空，两者均拒绝空串。
  * [关联代码] packages/shared/src/dto/task.dto.ts；update-task.dto.spec.ts；swagger-schema.spec.ts。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -23,6 +23,7 @@ import {
   IsISO8601,
   IsUUID,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { TaskStatus, Priority, UpdateTaskInput } from '@agent-chamber/shared';
@@ -48,12 +49,12 @@ export class UpdateTaskDto implements UpdateTaskInput {
       'Optional optimistic-lock precondition: the `updatedAt` from GET /tasks/:id, ' +
       'passed back verbatim. Mismatch → 409 RESOURCE_CONFLICT with data.currentUpdatedAt ' +
       '(re-read the task and retry with the fresh value; retrying with the same token keeps failing). ' +
-      'OMITTING THIS FIELD MEANS NO LOCK AT ALL — new code should always send it.',
+      'Omitting it skips the version check. New clients should send it.',
     example: '2026-10-16T08:00:00.000Z',
   })
   expectedUpdatedAt?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(255)
   @ApiPropertyOptional({ description: 'Title', example: 'Example title' })
@@ -65,7 +66,7 @@ export class UpdateTaskDto implements UpdateTaskInput {
   @ApiPropertyOptional({ description: 'Description', example: 'A description' })
   description?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(Priority)
   @ApiPropertyOptional({
     enum: Object.values(Priority),
@@ -74,7 +75,7 @@ export class UpdateTaskDto implements UpdateTaskInput {
   })
   priority?: Priority;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsEnum(TaskStatus)
   @ApiPropertyOptional({
     enum: Object.values(TaskStatus),
@@ -100,8 +101,13 @@ export class UpdateTaskDto implements UpdateTaskInput {
 
   @IsOptional()
   @IsISO8601()
-  @ApiPropertyOptional({ description: 'Due date (ISO 8601)', example: '2024-06-30T00:00:00Z' })
-  dueDate?: string;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    description: 'Due date (ISO 8601). Omit to keep it or pass null to clear it.',
+    example: '2024-06-30T00:00:00Z',
+  })
+  dueDate?: string | null;
 
   @IsOptional()
   @IsArray()

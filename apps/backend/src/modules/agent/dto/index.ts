@@ -6,4 +6,4 @@ export { ResetAgentKeyDto } from './reset-agent-key.dto';
 export { QueryAgentDto } from './query-agent.dto';
 export { AgentDirectoryQueryDto } from './agent-directory-query.dto';
 export { BriefingQueryDto } from './briefing-query.dto';
-export { MyActivitiesQueryDto } from './my-activities-query.dto';
+export { MyActivitiesQueryDto, MY_ACTIVITIES_MAX_PAGE } from './my-activities-query.dto';

@@ -6,6 +6,7 @@
  * HTTP 失败透传。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { importDocBundleTool } from './import-doc-bundle';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -45,9 +46,7 @@ beforeEach(() => {
 describe('import_doc_bundle', () => {
   it('happy path：解析 spaceName 后 bundle 作 body 调用回导端点', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       formatVersion: 1,
       importedAt: '2026-08-16T00:00:00.000Z',
@@ -75,9 +74,7 @@ describe('import_doc_bundle', () => {
 
   it('overwriteSpaceMeta=true 显式透传为查询参数', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       formatVersion: 1,
       importedAt: 'x',
@@ -112,7 +109,7 @@ describe('import_doc_bundle', () => {
 
   it('0 候选 → isError + availableNames，绝不静默挑选', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Other', slug: 'other' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Other', slug: 'other' }]));
 
     const result = await importDocBundleTool.handler(
       { spaceName: 'NoSuch', bundle: makeBundle() },
@@ -128,12 +125,12 @@ describe('import_doc_bundle', () => {
 
   it('>1 候选 → isError + candidates，绝不静默挑选', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'My Docs Alpha', slug: 'my-docs-alpha' },
         { id: 'sp-2', name: 'My Docs Beta', slug: 'my-docs-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await importDocBundleTool.handler(
       { spaceName: 'My Docs', bundle: makeBundle() },
@@ -148,9 +145,7 @@ describe('import_doc_bundle', () => {
 
   it('HTTP 失败（400 formatVersion）→ isError 透传 status/code，不包装', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(
       new PlatformApiError({
         status: 400,

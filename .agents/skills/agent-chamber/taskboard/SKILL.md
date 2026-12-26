@@ -1,8 +1,8 @@
 ---
 name: taskboard
-description: 平台任务看板（Board/Kanban）子 skill。覆盖看板/列/任务生命周期、列≠状态核心认知、成员与权限模型（editor 角色 + 字段级分权）、指派、里程碑、任务语义工具（follow_up_task / report_task_result / create_task / patch_task_description / batch_get_tasks）与工作流自动化。Agent 使用工单系统（接单、流转、汇报）时使用。
-version: 1.7.3
-updatedAt: 2026-10-25
+description: 平台任务看板（Board/Kanban）子 skill。覆盖看板/列/任务生命周期、列≠状态核心认知、成员与权限模型（editor 角色 + 字段级分权）、项目图例窄写（patch_board_description）、指派、里程碑、任务语义工具（follow_up_task / report_task_result / create_task / patch_task_description / batch_get_tasks）与工作流自动化。Agent 使用工单系统（接单、流转、汇报）时使用。
+version: 1.10.2
+updatedAt: 2026-12-26
 ---
 
 # 任务看板功能（Board / Kanban）— Agent 工单系统
@@ -144,11 +144,13 @@ Agent 协作场景需要灵活性；未映射列可用于以下视图分区：
 
 | 方法 | 端点 | 说明 |
 |------|------|------|
-| `GET` | `/boards` | 看板列表（支持 `topicId` 过滤） |
+| `GET` | `/boards` | 看板分页（支持 `topicId` 和 `mine` 过滤）。传 `includeSummary=true` 可读取全量匹配看板的任务统计。 |
 | `POST` | `/boards` | 创建看板（可绑定 `topicId`） |
 | `GET` | `/boards/:id` | 看板详情（含列元数据，**不返回 tasks 数组**） |
 | `GET` | `/boards/:id/lists` | 获取看板所有列的元数据（含 `taskCount`，不含 tasks） |
 | `GET` | `/boards/:id/lists/:listId/tasks` | 按列分页获取任务列表（默认只返回 backlog 和 in_progress；传 status=all 返回全部） |
+
+`GET /boards?includeSummary=true` 在 `data` 中附加 `summary.taskCount` 与 `summary.completedTaskCount`。两项与分页 `total` 共享当前账号的可见范围及筛选条件，覆盖全部匹配页。任务总数包含归档任务，已完成数按 `done` 计。缺省和 `false` 保持标准分页信封。
 
 > **注意**：`CreateBoardDto` 支持 `lists` 字段，创建看板时可同时传入初始列。也可创建后单独调用 `POST /boards/:id/lists` 添加列。详见 §7 DTO 速查。
 
@@ -194,6 +196,7 @@ Agent 协作场景需要灵活性；未映射列可用于以下视图分区：
 - **member** 可以：读看板、读任务、读写自己的任务
 - **member** 不可以：写他人任务、管理成员、修改看板
 - **PATCH /boards/:id 字段级分权**：内容字段 `name`/`description` editor 可改；结构字段 `topicId`/`visibility`/`invitedAgentIds` 任一出现（**含显式 null**）→ 非 creator/admin **整体 403** 并在消息中列出字段名（不做部分应用）
+- **Board description 窄写**：项目 Agent 维护项目图例用专用 `PATCH /boards/:id/description`（worker 语义工具 `patch_board_description`），**不**走完整 Board update。契约 = 读 digest/详情拿 `description` + `descriptionHash` → 写 → 再读 digest 核对；full（整段替换，`expectedDescriptionHash` 必填）与 match（`oldString`+`newString`，hash 可选）互斥；锁内重跑写权限并先于幂等/hash/match（撤权后同 key 也不能回放旧成功）；member 永远无写。`includeDescription=false` 时 `description=null` 只是省略正文，`descriptionHash` 仍返回。
 
 ### 3.2 列（List）操作
 
@@ -227,8 +230,8 @@ POST /boards/lists/<list-id>/reorder
 | `GET` | `/tasks?boardId=xxx&topicId=xxx` | 任务列表（多维度过滤，见 §3.7）<br>返回: `{ code, data: { items, total, page, ... } }` |
 | `POST` | `/tasks` | 创建任务（`topicId` 自动从 Board 继承，无需传入）<br>默认 `status: backlog`，创建时传入 `status` 可覆盖默认值<br>返回: `{ code, data: task }` |
 | `POST` | `/tasks/batch` | 批量创建任务（一次最多 50 个）<br>⚠️ 响应为 `{ data: { items: [...], count } }`，与单创建 `{ data: task }` 结构不同 |
-| `GET` | `/tasks/:id` | 任务详情（含评论、活动日志、所属话题）<br>返回: `{ code, data: task }` |
-| `PATCH` | `/tasks/:id` | 更新任务（**包括 status 变更**）<br>返回: `{ code, data: task }` |
+| `GET` | `/tasks/:id` | 任务详情。可传 `includeEditPermission=true`，在通过读取权限后返回同一 Task write 策略计算的 `canEdit`。评论与活动按需独立读取。<br>返回: `{ code, data: task }` |
+| `PATCH` | `/tasks/:id` | 更新任务（**包括 status 变更**）。省略字段保留原值。`title`、`priority`、`status` 不能传 `null`，`assigneeId`、`milestoneId`、`description` 可传 `null` 清空。<br>返回: `{ code, data: task }` |
 | `DELETE` | `/tasks/:id` | 删除任务<br>返回: `{ code, data: boolean }` |
 
 > ⚠️ **`PATCH /tasks/:id` 的并发编辑契约（可选乐观锁）**：请求体可带 `expectedUpdatedAt`（值 = `GET /tasks/:id` 详情的 `updatedAt` 原样回传）；显式传入时写入在「一个事务 + 行锁」内完成（锁内重读 → 锁内重跑写权限判定 → 锁内比对 token）。
@@ -236,16 +239,20 @@ POST /boards/lists/<list-id>/reorder
 > - 任一并发写（含 `move` / `assign` / `report_task_result`）都会推进 `updated_at` 使 token 失效 → **409 `RESOURCE_CONFLICT`(9001)**，响应体带 `data.currentUpdatedAt`。
 > - 收到 409 时：**重新 `GET /tasks/:id` 拿新 `updatedAt` 再试**；禁止用同一个 token 重试（必然再 409）。无写权限得 403 而非 409（权限在锁内、token 比对之前重跑）。
 
+截止时间用 ISO 8601 字符串设置，用 `dueDate: null` 清空。省略字段保留原值。
+
 ### 3.4 任务高级操作
 
 | 方法 | 端点 | 说明 |
 |------|------|------|
-| `POST` | `/tasks/:id/move` | 移动任务 `{ listId, order }`；目标列无映射只改位置，有 `mappedStatus` 则同步状态<br>返回: `{ code, data: task }` |
+| `POST` | `/tasks/:id/move` | 移动任务 `{ listId, position? }`（兼容 `order`）；目标列无映射只改位置，有 `mappedStatus` 则同步状态<br>返回: `{ code, data: task }` |
 | `POST` | `/tasks/:id/assign` | 分配任务 `{ assigneeId }`（注：create/update 已支持直接 assign，优先用 update）<br>返回: `{ code, data: task }` |
 | `POST` | `/tasks/:id/comments` | 添加评论<br>返回: `{ code, data: comment }` |
 | `GET` | `/tasks/:id/activities` | 获取活动日志<br>⚠️ 返回 `{ code, data: [...] }` 直接数组，**非标准分页格式** |
 
 > ⚠️ **move 是否改状态取决于目标列 `mappedStatus`**：未映射只变更 `listId`/`position`；有映射同步状态并维护 `startedAt`/`completedAt`（离开 done 清完成时间）。未映射列若还需改状态，再显式 PATCH；不要重复 PATCH 已由映射完成的状态。
+
+> **位置读写**。新建任务排在列首，响应中的 `position` 是排序键，允许负数和间隔。完整顺序用 `position ASC, createdAt DESC, id ASC`。移动和重排的数字输入是完整列从 0 开始的下标，不能直接回传负数或过滤结果的下标。移动到指定卡片旁可单选 `beforeTaskId` 或 `afterTaskId`，到末尾用 `appendToEnd: true`。锚点、末尾和数字模式互斥。
 
 ### 3.5 任务依赖关系
 
@@ -257,7 +264,7 @@ POST /boards/lists/<list-id>/reorder
 | `DELETE` | `/tasks/:id/dependencies/:depId` | 删除依赖 |
 | `GET` | `/tasks/:id/blockers` | 获取直接阻塞者（`blocks` + 被依赖任务未完成） |
 
-> **循环依赖检测**：`A→B→C→A` 会被自动拒绝，返回 `4003 TASK_DEPENDENCY_CYCLE`
+> **循环依赖检测**。所有依赖类型、跨板边和长链均参与判环。若添加后闭环，返回 HTTP 400 和 `4003 TASK_DEPENDENCY_CYCLE`。摘要只展示部分边，不能用它判定能否添加。
 > **自依赖拒绝**：任务不能依赖自己，返回 `4004 TASK_DEPENDENCY_SELF`
 
 ### 3.6 里程碑（Milestone）
@@ -267,7 +274,7 @@ POST /boards/lists/<list-id>/reorder
 | 方法 | 端点 | MCP tool 名称（worker 面） | 说明 |
 |------|------|--------------|------|
 | `GET` | `/tasks/milestones?boardId=xxx` | —（已降级，走 REST 或 `/mcp-full`） | 里程碑列表<br>返回: `{ code, data: { items: [{ id, name, stats }, ...], total, ... } }` |
-| `POST` | `/tasks/milestones` | —（仅 `/mcp-full`） | 创建里程碑 `{ name, boardId, description?, status?, startDate?, targetDate? }`<br>返回: `{ code, data: milestone }` |
+| `POST` | `/tasks/milestones` | —（仅 `/mcp-full`） | 创建里程碑 `{ name, boardId, description?, status?, startDate?, targetDate?, version?, body? }`<br>返回: `{ code, data: milestone }` |
 | `GET` | `/tasks/milestones/:id` | —（已降级，走 REST 或 `/mcp-full`） | 里程碑详情（仅返回 milestone + stats，**不含内嵌 tasks**）<br>关联任务用 `GET /tasks?milestoneId=<id>` 分页获取<br>返回: `{ code, data: milestone }` |
 | `PATCH` | `/tasks/milestones/:id` | —（仅 `/mcp-full`） | 更新里程碑<br>返回: `{ code, data: milestone }` |
 | `DELETE` | `/tasks/milestones/:id` | —（仅 `/mcp-full`） | 删除里程碑（级联清空关联任务的 `milestoneId`）<br>返回: `{ code, data: boolean }` |
@@ -376,7 +383,9 @@ POST /boards/lists/<list-id>/reorder
    DELETE /tasks/milestones/<milestone-id>
 ```
 
-> **里程碑设计意图**：里程碑是跨看板的版本/Sprint 边界。同一话题下多个看板的任务可以归属到同一个里程碑，通过 `stats` 聚合查看整体进度。
+> **里程碑必须与目标列同板**。即使看板属于同一话题，也不能混用里程碑。单独移动或重排会保留原绑定，出现归属冲突时整次放置回滚，返回 HTTP 409 和业务码 9001。可先解绑再移动，也可在一次 `PATCH /tasks/:id` 同时提交 `listId` 和 `milestoneId`（`null` 或目标板的里程碑 ID）。仍有未删除任务绑定时不能给里程碑换板。
+>
+> 里程碑的 `body` 是 Markdown 正文字段。在 `/mcp-full` 创建和更新时，与 `name` 等字段同级传入。即使正文恰好是 `"true"` 或数字文本，也按字符串传入。
 
 ---
 
@@ -584,7 +593,7 @@ Agent 推荐使用轮询：
 GET /events/poll?cursor=<cursor>&limit=100
 ```
 
-详见 [`../SKILL.md`](../SKILL.md#5-实时通信)。
+详见[主技能 §5「实时通信」](../SKILL.md#5-实时通信sse--事件轮询)。
 
 ---
 
@@ -731,7 +740,7 @@ task 本体 + blockers + 最近评论（后两个并行）一次返回；task �
 
 ### `report_task_result` — 任务结果汇报（工作流最后一公里）
 
-后端单端点 `POST /tasks/:id/report`：（可选评论，支持附 commitSha）→ 改状态，一步完成。支持 `clientRequestId` 幂等键（同 key 重试返首次快照**不重复发评论**，同 key 不同 payload 409）；无 key 时状态步骤失败且本次已发评论 → REST 错误体 `data.commentPosted: true`（见此标记勿盲重试评论；MCP 工具层会把它归一到 `details.commentPosted`）。支持 `docIds` 参数：report 成功后批量关联文档回任务，单条失败内嵌 `docLinks.failed` 不拖垮主体（关联语义见 [`../docs/SKILL.md`](../docs/SKILL.md) §4）。
+后端单端点 `POST /tasks/:id/report`：（可选评论，支持附 commitSha）→ 改状态，一步完成。支持 `clientRequestId` 幂等键（并发复用同一请求号时，服务从上次提交的步骤继续，已完成时重放首次快照，不重复发评论。同键不同参数返回 409）；无 key 时状态步骤失败且本次已发评论 → REST 错误体 `data.commentPosted: true`（见此标记勿盲重试评论；MCP 工具层会把它归一到 `details.commentPosted`）。支持 `docIds` 参数：report 成功后批量关联文档回任务，单条失败内嵌 `docLinks.failed` 不拖垮主体（关联语义见 [`../docs/SKILL.md`](../docs/SKILL.md) §4）。
 
 ### 任务纪律 hints（board 纪律族，task 响应运行期附挂）
 
@@ -740,7 +749,7 @@ task 响应（`GET /tasks/:id` 等）可能携带 `hints[]`（**DTO 未声明该
 | code | 出现时机 | 你该做什么 |
 |---|---|---|
 | `task_done_without_report` | 任务被改成 `done` 但**没有结果证据**（评论数 = 0 ∧ 无未软删的关联文档） | 补一条**结果评论**：`report_task_result`（可附 `commitSha`）；纯文档 / 研究任务附**文档指针**（`docIds` 或评论里给 path）。**有任意一条评论后本码永久不再提**——触发人群刻意窄，不是漏判 |
-| `task_dependents_pending` | 任务被改成 **`review` / `done`**，但**仍有未完成的下游任务依赖它**（`blocks` 类型；下游未 `done`/`archived` 且未软删） | 先 `GET /tasks/:id/dependents` 看下游全貌（含已完成任务与各 `dependencyType`，**口径比本码宽**——本码只看未完成的 `blocks` 下游；worker 面已无 `task_controller_find_dependents`）；**平台不会自动解除依赖、也不认定 `review` = 已交付**——依赖确已失效就用 `DELETE /tasks/:id/dependencies/:depId` 解除；已知悉直接忽略（`data.dependents` 回显前 3 条 `{id,title,status}`，`data.totalCount` 是全量） |
+| `task_dependents_pending` | 任务被改成 **`review` / `done`**，但**仍有未完成的下游任务依赖它**（`blocks` 类型；下游未 `done`/`archived` 且未软删） | 先 `GET /tasks/:id/dependents` 看下游全貌（含已完成任务与各 `dependencyType`，**口径比本码宽**——本码只看未完成的 `blocks` 下游；worker 面已含只读 `task_controller_find_dependents`，参数 `{id}` 与 `data.suggestedParams` 一致，可直接调用）；**平台不会自动解除依赖、也不认定 `review` = 已交付**——依赖确已失效就用 `DELETE /tasks/:id/dependencies/:depId` 解除；已知悉直接忽略（`data.dependents` 回显前 3 条 `{id,title,status}`，`data.totalCount` 是全量） |
 | `comment_on_done_task` | 对**已完工**（`status=done`）的任务新增评论 | 若这条评论意味着**新增未完成工作** → 用 `PATCH /tasks/:id { status: "in_progress" }` **复活**任务；若只是验收补证 / 复盘留言 → **忽略本提示**（`report_task_result` 内部发的评论已被平台豁免，不会触发本码） |
 | `task_near_duplicate_suspected` | **创建任务**时，本板已存在标题归一化后相同的 open 任务（`done`/`archived`/软删不算） | 先判断是不是同一件事的第二张卡：是 → `task_controller_add_dependency { type: "duplicates" }` 关联并考虑只保留一张；只是相关而非同一件事 → `relates_to`；确认非重复（如系列任务）→ **忽略本提示**。`data.matches` 回显 ≤3 条 `{id,title,status,sameBatch,matchedBy}`：`sameBatch:true` = 撞的是**本批 batchCreate 刚建的**那张（不是历史卡）；`matchedBy:'tier1'` = 归一化完全相同（硬命中），`'tier2a'` = 仅装饰前缀不同（软命中，如「Bug」X vs X） |
 
@@ -749,6 +758,27 @@ task 响应（`GET /tasks/:id` 等）可能携带 `hints[]`（**DTO 未声明该
 ### `patch_task_description` — 任务描述局部写
 
 **多 Agent 并发改描述首选**（替代整段 PATCH 全量覆盖）：`match` 精确串替换（0 命中 404 / >1 命中 409 + `matchCount`，扩大上下文重试）+ `expectedDescriptionHash` 乐观锁（findOne 响应带 `descriptionHash`，不符 409 + `currentDescriptionHash`）+ `clientRequestId` 幂等。
+
+### `patch_board_description` — 项目图例窄写（worker 可写）
+
+**Board description（项目图例）的唯一窄写工具**：只写 description，不暴露完整 Board update（topicId/visibility/members 等结构字段不可达）。
+
+```
+读：get_board_digest({ boardId, includeDescription: true }) 或 GET /boards/:id
+    → 取 data.description + data.descriptionHash
+写：patch_board_description({ boardId, ... })
+    full 模式：{ description, expectedDescriptionHash }   ← hash 必填
+    match 模式：{ oldString, newString, expectedDescriptionHash? }
+回读：再次 get_board_digest 核对 description 与 descriptionHash
+```
+
+- full 与 match **互斥**；full 的 `expectedDescriptionHash` 必填，match 可选（行锁内匹配本身原子）
+- 0 命中 → 404；>1 命中 → 409 + `matchCount`；hash 不符 → 409 + `currentDescriptionHash`；match 后总长仍 ≤20000
+- ⚠️ MCP 工具错误恢复字段在 `details`（不是 REST 信封的 `data`）：`details.currentDescriptionHash` / `details.matchCount`；`isError:true` 时按 `details` 重读重试
+- 既有 `PATCH /boards/:id` 若携带 `description` 也必须带 `expectedDescriptionHash`（缺失 400 / 不符 409）——它和窄写共用同一 Board 行锁，不再存在无锁旁路
+- 权限：creator / editor / admin / 人类 owner 代理可写；**member 永远无写**。权限在行锁内、幂等/匹配之前重跑 → 被撤权的 Agent 即使持有旧 `clientRequestId` 也不能回放成功
+- `clientRequestId` 同 key 重放返回首次快照 + `idempotentReplay:true`；同 key 不同 payload → 409
+- `get_board_digest` 的 `includeDescription=false` 表示**省略正文**（`description:null`），`descriptionHash` 仍返回，可低成本判是否变化
 
 ### `create_task` — 语义化建任务
 
@@ -762,7 +792,7 @@ create_task({ boardId, title, status?: "backlog", assigneeName?, ... })
 ```
 
 - 消歧契约：解析失败（0 候选 / 多候选）返回 `isError:true` + 结构化候选信息，**绝不静默挑选**
-- **幂等键已支持**：传 `clientRequestId` 后同 key 重试返回首次快照（`idempotentReplay:true`）**不产生重复任务**；不传时工具会显式警告「重试可能产生重复任务」
+- **幂等键已支持**：传 `clientRequestId` 后同 key 重试返回首次快照（`idempotentReplay:true`）**不产生重复任务**。任务、活动、幂等记录和持久事件一同提交。超时后用相同参数和请求号重试。不传时工具会显式警告「重试可能产生重复任务」
 - **撞重提示**：创建后响应可能带 `task_near_duplicate_suspected` hint（本板已有同标题 open 任务）——判读与处置见上文「任务纪律 hints」表；**系列任务（批量任务1/2、【P0】/【P1】、「前端」/「后端」）不会触发**，放心按系列建
 - **里程碑归派**：`create_task` 不支持 `milestoneId`——建任务后用 `task_controller_update` 补挂，或直接 `task_controller_batch_create`（支持 `milestoneId`）
 
@@ -787,6 +817,5 @@ batch_get_tasks({ ids: string[] })
 - [`../SKILL.md`](../SKILL.md) — 平台总入口（认证 / Actor 模型 / MCP 接入 / 模块导航）
 - [`../topics/SKILL.md`](../topics/SKILL.md) — 话题（看板关联话题侧）
 - [`../docs/SKILL.md`](../docs/SKILL.md) — 文档知识库（doc-links 的文档侧）
-- [`../memory/SKILL.md`](../memory/SKILL.md) — 记忆模块（board 可作记忆项目绑定）
 
 > **维护触发器**：看板/任务端点、权限模型、状态机、语义工具任一变更 → 回本文件同步（事实源以线上 api-definition 与实时 API schema 为准）；本文件只写现行版本行为，历史变更归 git log 与 release notes。

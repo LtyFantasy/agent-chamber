@@ -59,6 +59,7 @@ import { NotificationDelivery } from '../../database/entities/notification-deliv
 import type { DeliveryOutcome } from './notify-provider.interface';
 import type { QueryNotificationDeliveriesDto } from './dto/query-notification-deliveries.dto';
 import { NOTIFY_DEFAULT_PAGE_SIZE, NOTIFY_MAX_PAGE_SIZE } from './notifications.constants';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 
 /**
  * `last_error` 的落库长度上限（**应用层契约**，列宽是 text 不代劳）。
@@ -208,16 +209,8 @@ export class NotifyDeliveryRepository {
       take: pageSize,
     });
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items,
-      total,
-      page,
-      pageSize,
-      totalPages,
-      hasNext: page < totalPages,
-      hasPrev: page > 1,
-    };
+    // 信封构造单源（B0801 契约收口：7 键统一由 builder 产出，本节不再手抄字面量）
+    return buildPaginatedResponse(items, total, page, pageSize);
   }
 }
 

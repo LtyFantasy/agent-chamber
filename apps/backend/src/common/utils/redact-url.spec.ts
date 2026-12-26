@@ -64,3 +64,9 @@ describe('redactUrl', () => {
     expect(redactUrl('/x?apikeys=1&keychain=2')).toBe('/x?apikeys=1&keychain=2');
   });
 });
+
+it('omits all native path filters on the directory route only', () => {
+  const path = '/api/v1/agent-presence/sessions/';
+  expect(redactUrl(path + '?cw%64=private&projectRoot=secret')).toBe(path + '?[redacted]');
+  expect(redactUrl(path + 'example/messages?limit=5')).toBe(path + 'example/messages?limit=5');
+});

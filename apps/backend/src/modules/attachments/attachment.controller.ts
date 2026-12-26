@@ -145,7 +145,8 @@ export class AttachmentController {
     MulterLimitErrorInterceptor,
     FileInterceptor('file', {
       limits: {
-        fileSize: ATTACHMENT_MAX_BYTES,
+        // Busboy 达到限制就触发截断。允许恰好 N 字节，N+1 起拒绝。
+        fileSize: ATTACHMENT_MAX_BYTES + 1,
         files: 1,
         fields: 5,
         parts: 10,

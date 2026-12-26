@@ -16,8 +16,7 @@
  *
  * [权威文档]
  *   - 主文档: docs/frontend/i18n.md（新增语言流程）
- *   - 先例: src/lib/doc-human-export.test.ts 的"键集两侧一致且非空"断言（那份只覆盖
- *     一个 namespace，本文件把它泛化成**全量递归**版本，两处不重复实现同一逻辑）
+ *   - 验证入口: src/i18n/messages.test.ts 的全量键集、空值和占位符断言。
  *
  * [关键不变量]
  *   - **en.json 是文案唯一真相源**（`global.d.ts` 按它给 `useTranslations` 做编译期键校验），

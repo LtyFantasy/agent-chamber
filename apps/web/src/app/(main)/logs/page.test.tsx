@@ -242,6 +242,9 @@ describe('LogsPage — 过滤器 → 查询参数', () => {
     await waitFor(() => expect(mockLogsList).toHaveBeenCalledTimes(1));
 
     const entitySelect = screen.getAllByRole('combobox')[0];
+    expect(
+      within(entitySelect).queryByRole('option', { name: /roundtable/ }),
+    ).not.toBeInTheDocument();
     // 三个补债项必须在下拉里（缺项 = 这两类审计无法按实体筛选）
     for (const entityType of ['experience', 'experience_space_member', 'attachment']) {
       expect(within(entitySelect).getByRole('option', { name: entityType })).toBeInTheDocument();

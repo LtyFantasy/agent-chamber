@@ -16,6 +16,7 @@
  * - 错误透传：422/10014（conflicts 原样）、422/10015、403/1009 —— 不包装成 500（铁律 #9）。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import {
   DOC_HINT_FAMILIES,
@@ -355,7 +356,7 @@ describe('update_doc_space_vocabulary — handler 三态与守卫', () => {
 
   it('空间名解析走三层匹配（未传 spaceId 时多一次列表拉取）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-9', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-9', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(savedEntity({ docTypes: ['guide'] }));
 
     const result = await updateDocSpaceVocabularyTool.handler(
@@ -375,7 +376,7 @@ describe('update_doc_space_vocabulary — handler 三态与守卫', () => {
 describe('update_doc_space_vocabulary — 空间解析失败', () => {
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await updateDocSpaceVocabularyTool.handler(
       { spaceName: 'Ghost', docTypes: ['guide'] },
@@ -390,12 +391,12 @@ describe('update_doc_space_vocabulary — 空间解析失败', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project A', slug: 'project-a' },
         { id: 'sp-2', name: 'Project B', slug: 'project-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await updateDocSpaceVocabularyTool.handler(
       { spaceName: 'Project', docTypes: ['guide'] },

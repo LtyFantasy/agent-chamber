@@ -60,6 +60,8 @@ describe('SendNotificationMessageDto', () => {
 
   it('link 五个白名单前缀全部接受（含带 query/片段的相对路径）', async () => {
     const accepted = [
+      '/boards/board-1?taskId=task-1',
+      '/docs/space-1/doc-1',
       '/tasks/8f14e45f-ceea-467a-9e2f-1b2c3d4e5f60',
       '/topics/abc',
       '/docs/docs%2Fapi-definition.md',

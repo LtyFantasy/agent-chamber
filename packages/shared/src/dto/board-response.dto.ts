@@ -1,4 +1,5 @@
 import { Visibility, BoardMemberRole, MilestoneStatus, Priority, TaskStatus } from '../enums';
+import type { PaginatedResponse } from '../interfaces';
 import type { TaskSummary } from './task-response.dto';
 
 /**
@@ -56,19 +57,58 @@ export interface Board {
   updatedAt?: string | Date;
 }
 
+/** Task counts for the entire filtered GET /boards result. */
+export interface BoardDirectorySummary {
+  /** Non-deleted tasks in non-deleted lists, including archived tasks. */
+  taskCount: number;
+  /** Tasks whose status is done. */
+  completedTaskCount: number;
+}
+
+/** GET /boards includes summary when includeSummary=true. */
+export interface BoardDirectoryResponse<T = Board> extends PaginatedResponse<T> {
+  summary?: BoardDirectorySummary;
+}
+
 /**
  * 看板详情（聚合视图）
  * 字段来自 Board + board_members + lists
  */
 export interface BoardDetail extends Board {
+  /** All distinct task labels in this board, including unloaded pages and every task status. */
+  taskLabels: string[];
   /** 详情完整描述 */
   description: string | null;
+  /**
+   * Description 乐观锁 token：sha256(description ?? '')（派生值，无 DB 列）。
+   * full 模式的 PATCH /boards/:id/description 必须回传。
+   */
+  descriptionHash: string;
   /** 看板列列表（仅含 list 元数据，不再嵌套 tasks） */
   lists: BoardListSummary[];
   /** 成员列表（替代 invitedAgentIds/editorIds/editorAgents/invitedAgents/topicParticipants/topicParticipantAgents/topicParticipantHumans） */
   members?: BoardMember[];
   /** 列数量（动态计算） */
   listCount?: number;
+}
+
+/**
+ * PATCH /boards/:id/description 成功响应（窄结果：不返回完整 BoardDetail）。
+ *
+ * `descriptionHash` 是写后新 token；消费方应用它回读 digest/BoardDetail 核对。
+ * `idempotentReplay` 仅在同 clientRequestId 快照回放时出现。
+ */
+export interface BoardDescriptionPatchResult {
+  /** 看板 ID */
+  boardId: string;
+  /** 写后的 description（整段替换或 match 后结果） */
+  description: string | null;
+  /** 写后 descriptionHash（digest/BoardDetail 同源） */
+  descriptionHash: string;
+  /** 写后 board.updatedAt */
+  updatedAt: string | Date;
+  /** 同 clientRequestId 重放标记 */
+  idempotentReplay?: boolean;
 }
 
 /**
@@ -310,6 +350,11 @@ export interface BoardDigest {
   boardName: string;
   /** 项目图例全文（includeDescription=false 时为 null；始终全量不截断） */
   description: string | null;
+  /**
+   * description 乐观锁 token（sha256(description ?? '')）。
+   * **includeDescription=false 时仍返回**：低开销读取 hash 后再决定是否拉正文。
+   */
+  descriptionHash: string;
   /** 看板可见性（settings.visibility，缺省 open） */
   visibility: Visibility;
   /** 任务总数（口径同上注释） */
@@ -370,7 +415,7 @@ export interface BoardDigest {
    * 本段统计的是**全平台**（设计文档 §12 r10）。永远输出该段：平台无圆桌时
    * 全零（形状可预测，不返回 undefined）。
    */
-  roundtable: {
+  roundtable?: {
     /** 圆桌 topic 数（topics.kind='roundtable' 全平台计数） */
     topicCount: number;
     /** 座位数（roundtable_seats.status='active' 全平台计数） */

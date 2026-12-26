@@ -1,10 +1,27 @@
+/**
+ * =============================================================================
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * =============================================================================
+ * [功能概念] 任务依赖与阻塞标记
+ * [代码职责] 保留依赖读写接口，批量布尔结果复用 IDs-only 查询。
+ * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.3b、§7.10、§7.20、§7.29；docs/spec.md Task。
+ * [关键不变量] 增边先获取事务锁，再按可达性拒绝回边。读取摘要行数不限制循环检测。
+ * [关联代码] task-dependency.entity.ts、test/task-position.e2e-spec.ts
+ * [修改检查]
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
+ * =============================================================================
+ */
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { TaskDependency } from '../../database/entities/task-dependency.entity';
 import { Task } from '../../database/entities/task.entity';
 import { ErrorCode, TaskDependencyType, TaskStatus } from '@agent-chamber/shared';
 import { AddTaskDependencyDto } from './dto';
+import { findTaskIdsWithBlockers } from './task-blocker-query';
 
 /**
  * 依赖三端点（dependencies/dependents/blockers）单次返回行数上限。
@@ -24,15 +41,14 @@ export class TaskDependencyService {
   ) {}
 
   /**
-   * 添加任务依赖关系
-   * - 自依赖检测
-   * - 循环依赖检测（BFS，最大深度 50）
-   * - 重复依赖检测
+   * 整张依赖图允许跨板。锁两个端点仍拦不住两条端点互异的边同时闭环。
+   * 在同一条短事务中串行化增边，持锁后的下一条语句读取上一个写者的提交。
+   * 删除只会减少可达路径，无需参与增边排队。
    */
   async addDependency(taskId: string, dto: AddTaskDependencyDto) {
-    const { dependsOnTaskId, type = TaskDependencyType.BLOCKS } = dto;
-
-    // 自依赖检测
+    taskId = taskId.toLowerCase();
+    const dependsOnTaskId = dto.dependsOnTaskId.toLowerCase();
+    const type = dto.type ?? TaskDependencyType.BLOCKS;
     if (taskId === dependsOnTaskId) {
       throw new BadRequestException({
         message: 'A task cannot depend on itself',
@@ -40,67 +56,49 @@ export class TaskDependencyService {
       });
     }
 
-    // 验证被依赖任务存在
-    const dependsOnTask = await this.taskRepo.findOne({ where: { id: dependsOnTaskId } });
-    if (!dependsOnTask) {
-      throw new NotFoundException({
-        message: `Task ${dependsOnTaskId} not found`,
-        code: ErrorCode.TASK_NOT_FOUND,
+    return this.taskRepo.manager.transaction('READ COMMITTED', async (manager) => {
+      await manager.query(
+        "SELECT pg_advisory_xact_lock(hashtext('agent-chamber'), hashtext('task_dependencies.add'))",
+      );
+      const target = await manager.getRepository(Task).findOne({
+        where: { id: dependsOnTaskId },
+        select: ['id'],
       });
-    }
-
-    // 重复依赖检测
-    const existing = await this.depRepo.findOne({
-      where: { taskId, dependsOnTaskId },
+      if (!target) {
+        throw new NotFoundException({
+          message: `Task ${dependsOnTaskId} not found`,
+          code: ErrorCode.TASK_NOT_FOUND,
+        });
+      }
+      const repo = manager.getRepository(TaskDependency);
+      if (await repo.findOne({ where: { taskId, dependsOnTaskId } })) {
+        throw new BadRequestException({
+          message: 'Dependency already exists',
+          code: ErrorCode.TASK_ALREADY_DEPENDS,
+        });
+      }
+      await this.detectCycle(manager, taskId, dependsOnTaskId);
+      return repo.save(repo.create({ taskId, dependsOnTaskId, type }));
     });
-    if (existing) {
-      throw new BadRequestException({
-        message: 'Dependency already exists',
-        code: ErrorCode.TASK_ALREADY_DEPENDS,
-      });
-    }
-
-    // 循环依赖检测（BFS：从 dependsOnTaskId 出发，看能否到达 taskId）
-    await this.detectCycle(taskId, dependsOnTaskId);
-
-    const dep = this.depRepo.create({ taskId, dependsOnTaskId, type });
-    return this.depRepo.save(dep);
   }
 
-  /**
-   * BFS 循环检测：从 startTaskId 出发，沿着依赖链（task → dependsOn）搜索
-   * 如果在深度 maxDepth 内能到达 targetTaskId，则存在循环
-   */
-  private async detectCycle(targetTaskId: string, startTaskId: string, maxDepth = 50) {
-    const visited = new Set<string>();
-    const queue: string[] = [startTaskId];
-    let depth = 0;
-
-    while (queue.length > 0 && depth < maxDepth) {
-      const levelSize = queue.length;
-      for (let i = 0; i < levelSize; i++) {
-        const current = queue.shift()!;
-        if (current === targetTaskId) {
-          throw new BadRequestException({
-            message: 'Circular dependency detected',
-            code: ErrorCode.TASK_DEPENDENCY_CYCLE,
-          });
-        }
-        if (visited.has(current)) continue;
-        visited.add(current);
-
-        // 查找 current 依赖了哪些任务（current 作为 taskId）
-        const deps = await this.depRepo.find({
-          where: { taskId: current },
-          select: ['dependsOnTaskId'],
-        });
-        for (const dep of deps) {
-          if (!visited.has(dep.dependsOnTaskId)) {
-            queue.push(dep.dependsOnTaskId);
-          }
-        }
-      }
-      depth++;
+  /** 仅以节点 ID 去重，存量环也能终止。摘要的 100 行限制不参与图遍历。 */
+  private async detectCycle(manager: EntityManager, taskId: string, dependsOnTaskId: string) {
+    const backEdges: { id: string }[] = await manager.query(
+      `WITH RECURSIVE reachable(id) AS (
+         SELECT $1::uuid
+         UNION
+         SELECT d.depends_on_task_id
+         FROM task_dependencies d JOIN reachable r ON d.task_id = r.id
+       )
+       SELECT id FROM reachable WHERE id = $2::uuid LIMIT 1`,
+      [dependsOnTaskId, taskId],
+    );
+    if (backEdges.length) {
+      throw new BadRequestException({
+        message: 'Circular dependency detected',
+        code: ErrorCode.TASK_DEPENDENCY_CYCLE,
+      });
     }
   }
 
@@ -204,24 +202,7 @@ export class TaskDependencyService {
   async hasBlockers(taskIds: string[]): Promise<Record<string, boolean>> {
     if (taskIds.length === 0) return {};
 
-    const result: Record<string, boolean> = {};
-    for (const id of taskIds) result[id] = false;
-
-    // 查询所有 blocks 类型的依赖，且被依赖任务未完成的
-    const deps = await this.depRepo
-      .createQueryBuilder('dep')
-      .leftJoinAndSelect('dep.dependsOnTask', 'task')
-      .where('dep.task_id IN (:...taskIds)', { taskIds })
-      .andWhere('dep.dependency_type = :type', { type: TaskDependencyType.BLOCKS })
-      .andWhere('task.status NOT IN (:...doneStatuses)', {
-        doneStatuses: [TaskStatus.DONE, TaskStatus.ARCHIVED],
-      })
-      .getMany();
-
-    for (const dep of deps) {
-      result[dep.taskId] = true;
-    }
-
-    return result;
+    const blockedTaskIds = await findTaskIdsWithBlockers(this.depRepo, taskIds);
+    return Object.fromEntries(taskIds.map((id) => [id, blockedTaskIds.has(id)]));
   }
 }

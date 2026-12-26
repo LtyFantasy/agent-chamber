@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Visibility, TopicKind, WakePolicy, ATTACHMENT_TTL_VALUES } from '@agent-chamber/shared';
+import { Visibility, TopicKind, ATTACHMENT_TTL_VALUES } from '@agent-chamber/shared';
 import type { AttachmentTtl, Topic, TopicConfigInput } from '@agent-chamber/shared';
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
@@ -25,17 +25,7 @@ import { Loading } from '@/components/ui/loading';
 import { EmptyState } from '@/components/ui/empty-state';
 import { topicStatusMap as statusMap } from '@/lib/status-visuals';
 import { formatRelativeTime } from '@/lib/utils';
-import {
-  Plus,
-  MessageSquare,
-  Users,
-  UsersRound,
-  ArrowRight,
-  Pencil,
-  Trash2,
-  Lock,
-  Globe,
-} from 'lucide-react';
+import { Plus, MessageSquare, Users, ArrowRight, Pencil, Trash2, Lock, Globe } from 'lucide-react';
 
 /**
  * 附件有效期档位 → i18n 词条（表单下拉文案；值域单源 = shared
@@ -60,12 +50,6 @@ export default function TopicsPage() {
   const [newTitle, setNewTitle] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newVisibility, setNewVisibility] = useState<Visibility>(Visibility.OPEN);
-  // 圆桌创建入口（v1.49.0）：kind 创建后不可变（后端 topic.service update 忽略 kind），
-  // 仅创建表单提供选择；wakePolicy/maxRoundsWithoutHuman 落 topic.settings jsonb，
-  // 缺省值由后端兜底（mention / 8），表单留空即不提交
-  const [newKind, setNewKind] = useState<TopicKind>(TopicKind.NORMAL);
-  const [newWakePolicy, setNewWakePolicy] = useState<WakePolicy>(WakePolicy.MENTION);
-  const [newMaxRounds, setNewMaxRounds] = useState('');
   // 附件有效期（v1.90.0-dev 附件 TTL 批）：topic 级设置，写 settings.attachmentTtl，
   // 上传时冻结（只影响新上传，不追溯既有附件）；缺省 7d 与后端 fail-closed 一致
   const [newAttachmentTtl, setNewAttachmentTtl] = useState<AttachmentTtl>(TTL_DEFAULT);
@@ -92,9 +76,6 @@ export default function TopicsPage() {
       setCreateOpen(false);
       setNewTitle('');
       setNewDesc('');
-      setNewKind(TopicKind.NORMAL);
-      setNewWakePolicy(WakePolicy.MENTION);
-      setNewMaxRounds('');
       setNewAttachmentTtl(TTL_DEFAULT);
     },
     // 失败必须说话：此前无 onError，创建失败被静默吞掉（卡 240c74d6 的六枚之一）。
@@ -131,7 +112,7 @@ export default function TopicsPage() {
     onError: (err: unknown) => toast.error({ title: errorMessageOf(err, t('deleteError')) }),
   });
 
-  const topics = data?.items ?? [];
+  const topics = data?.items.filter((topic) => topic.kind !== TopicKind.ROUNDTABLE) ?? [];
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
 
   const unreadResults = useQueries({
@@ -144,20 +125,11 @@ export default function TopicsPage() {
 
   const handleCreate = () => {
     if (!newTitle.trim()) return;
-    // config 现在两个用途都要：① 圆桌专属（kind/wakePolicy/maxRounds）；
-    // ② 附件有效期（所有 topic 通用——普通话题也消费）。maxRoundsWithoutHuman
-    // 留空 = 后端缺省 8，显式 0 = 关闭安全阀（shared DTO 契约）。
-    const config: TopicConfigInput = { attachmentTtl: newAttachmentTtl };
-    if (newKind === TopicKind.ROUNDTABLE) {
-      config.kind = TopicKind.ROUNDTABLE;
-      config.wakePolicy = newWakePolicy;
-      if (newMaxRounds.trim()) config.maxRoundsWithoutHuman = Number(newMaxRounds);
-    }
     createMutation.mutate({
       title: newTitle,
       description: newDesc,
       visibility: newVisibility,
-      config,
+      config: { attachmentTtl: newAttachmentTtl },
     });
   };
 
@@ -268,17 +240,6 @@ export default function TopicsPage() {
                             className="ml-2 h-4 w-4 shrink-0 text-emerald-500"
                             aria-label={t('visibility.publicAria')}
                           />
-                        )}
-                        {/* 圆桌标识 badge（v1.49.0）：紫色系与 visibility（琥珀/绿）、
-                            status/unread badge 区分，不抢视觉优先级 */}
-                        {topic.kind === TopicKind.ROUNDTABLE && (
-                          <Badge
-                            variant="outline"
-                            className="ml-2 shrink-0 gap-1 border-violet-500/40 bg-violet-500/10 text-violet-300"
-                          >
-                            <UsersRound className="h-3 w-3" />
-                            {t('kind.roundtable')}
-                          </Badge>
                         )}
                         {unreadCount > 0 && (
                           <Badge variant="destructive" className="ml-2 shrink-0">
@@ -399,8 +360,6 @@ export default function TopicsPage() {
               </label>
             </div>
           </div>
-          {/* 话题类型（v1.49.0 圆桌 web 创建入口）：radio 模式与 visibility 同规；
-              kind 创建后不可变（后端契约），选中圆桌时展开圆桌专属配置 */}
           <div className="space-y-2">
             <label className="text-sm font-medium" htmlFor="create-attachment-ttl">
               {t('form.attachmentTtl')}
@@ -421,74 +380,6 @@ export default function TopicsPage() {
             </select>
             <p className="text-xs text-muted-foreground">{t('form.attachmentTtlHint')}</p>
           </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{t('form.kind')}</label>
-            <div className="flex gap-4">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="kind"
-                  value="normal"
-                  checked={newKind === TopicKind.NORMAL}
-                  onChange={() => setNewKind(TopicKind.NORMAL)}
-                />
-                <MessageSquare className="h-4 w-4 text-muted-foreground" />
-                <span className="text-sm">{t('form.kindNormalDesc')}</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="kind"
-                  value="roundtable"
-                  checked={newKind === TopicKind.ROUNDTABLE}
-                  onChange={() => setNewKind(TopicKind.ROUNDTABLE)}
-                />
-                <UsersRound className="h-4 w-4 text-violet-400" />
-                <span className="text-sm">{t('form.kindRoundtableDesc')}</span>
-              </label>
-            </div>
-          </div>
-          {newKind === TopicKind.ROUNDTABLE && (
-            <div className="space-y-4 rounded-lg border border-violet-500/30 bg-violet-500/5 p-3">
-              <p className="text-xs text-muted-foreground">{t('form.kindImmutableHint')}</p>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">{t('form.wakePolicy')}</label>
-                <div className="flex flex-col gap-2">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="wakePolicy"
-                      value="mention"
-                      checked={newWakePolicy === WakePolicy.MENTION}
-                      onChange={() => setNewWakePolicy(WakePolicy.MENTION)}
-                    />
-                    <span className="text-sm">{t('form.wakeMention')}</span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="radio"
-                      name="wakePolicy"
-                      value="broadcast"
-                      checked={newWakePolicy === WakePolicy.BROADCAST}
-                      onChange={() => setNewWakePolicy(WakePolicy.BROADCAST)}
-                    />
-                    <span className="text-sm">{t('form.wakeBroadcast')}</span>
-                  </label>
-                </div>
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-medium">{t('form.maxRounds')}</label>
-                <Input
-                  type="number"
-                  min={0}
-                  max={1000}
-                  placeholder={t('form.maxRoundsPlaceholder')}
-                  value={newMaxRounds}
-                  onChange={(e) => setNewMaxRounds(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setCreateOpen(false)}>

@@ -16,6 +16,7 @@ import { AgentStatus, ActorType, AuditAction, TaskStatus, ErrorCode } from '@age
 import { AuditService } from '../audit/audit.service';
 import { TaskService } from '../task/task.service';
 import { TaskDependencyService } from '../task/task-dependency.service';
+import { MY_ACTIVITIES_MAX_PAGE } from './dto/my-activities-query.dto';
 
 jest.mock('crypto', () => ({
   randomBytes: jest.fn(() => ({ toString: jest.fn(() => 'mocked_random_string') })),
@@ -441,7 +442,90 @@ describe('AgentService', () => {
       expect(calls).toHaveLength(2);
       for (const [sql] of calls as Array<[string, unknown[]]>) {
         expect(sql).toContain("tp.status IN ('invited', 'active')");
+        expect(sql).toContain("t.kind = 'normal'");
         expect(sql).not.toContain('is_active');
+      }
+    });
+
+    /**
+     * B0601 M-b 四态验收（total=0 / page=1 / page=totalPages / page>totalPages）：
+     * 整封信封 toEqual + OFFSET 参数与回显同源。改前 = Math.max/Math.min 手写 clamp +
+     * 手写 7 键字面量，改后 = normalizePagination + buildPaginatedResponse。
+     */
+    it.each([
+      {
+        name: 'total=0',
+        page: 1,
+        pageSize: 10,
+        total: 0,
+        totalPages: 0,
+        hasNext: false,
+        hasPrev: false,
+      },
+      {
+        name: 'page=1',
+        page: 1,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: true,
+        hasPrev: false,
+      },
+      {
+        name: 'page=totalPages',
+        page: 3,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+      {
+        name: 'page>totalPages',
+        page: 9,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+    ])(
+      '四态：$name → 整封信封逐字段等价',
+      async ({ page, pageSize, total, totalPages, hasNext, hasPrev }) => {
+        const items = total === 0 ? [] : [{ id: 'topic-1', title: 'T1' }];
+        (mockAgentRepo.manager.query as jest.Mock)
+          .mockResolvedValueOnce([{ total: String(total) }])
+          .mockResolvedValueOnce(items);
+
+        const result = await service.findMyTopics('agent-1', { page, pageSize });
+
+        // OFFSET 与回显的 page/pageSize 同源（clamp 未介入这四个用例）
+        expect(mockAgentRepo.manager.query).toHaveBeenLastCalledWith(expect.any(String), [
+          'agent-1',
+          pageSize,
+          (page - 1) * pageSize,
+        ]);
+        expect(result).toEqual({ items, total, page, pageSize, totalPages, hasNext, hasPrev });
+      },
+    );
+
+    it('clamp 边界（直调 service 绕过 DTO）：page=0→1、pageSize=0→1、pageSize=999→100、page 无上界', async () => {
+      const cases = [
+        { input: { page: 0, pageSize: 0 }, expected: { page: 1, pageSize: 1 } },
+        { input: { page: 999, pageSize: 999 }, expected: { page: 999, pageSize: 100 } },
+        { input: { page: 1, pageSize: 100 }, expected: { page: 1, pageSize: 100 } },
+      ];
+      for (const { input, expected } of cases) {
+        (mockAgentRepo.manager.query as jest.Mock)
+          .mockResolvedValueOnce([{ total: '0' }])
+          .mockResolvedValueOnce([]);
+
+        const result = await service.findMyTopics('agent-1', input);
+
+        expect({ page: result.page, pageSize: result.pageSize }).toEqual(expected);
+        // 空结果集的信封语义：totalPages=0、hasNext=false（与 builder 的 total=0 分支一致）
+        expect(result.totalPages).toBe(0);
+        expect(result.hasNext).toBe(false);
       }
     });
   });
@@ -644,7 +728,32 @@ describe('AgentService', () => {
         createdBy: 'user-1',
       });
       expect(mockApiKeyRepo.save).toHaveBeenCalledWith(createdApiKey);
-      expect(result).toEqual({ ...savedAgent, apiKey: 'ask_mocked_random_string' });
+      // status 是 Agent 的 prototype getter（代理 actor.status）：spread 类实例不保留 getter，
+      // 创建路径必须显式补一次，否则 POST /agents 的响应会带 status: undefined 出门。
+      expect(result).toEqual({
+        ...savedAgent,
+        status: savedAgent.status,
+        apiKey: 'ask_mocked_random_string',
+      });
+    });
+
+    it('keeps status in the response although it is a prototype getter', async () => {
+      // 回归用例：Agent.status 是 prototype getter（代理 actor.status），spread 类实例不执行 getter。
+      // 曾经 create 直接 return { ...savedAgent, apiKey }，于是 POST /agents 的响应带 status: undefined，
+      // controller 白名单照抄后前端安全解析直接拒绝。
+      // 当时三层测试同时绿，因为 controller spec mock 了 service（自带 status），
+      // 而 agent.e2e 的 POST /agents mock 了 repo（save 返回 { id, name }，本来就没有 status）。
+      const agent = createMockAgent({ id: 'agent-getter', name: 'Getter Agent' });
+      // 前提断言：这个实例确实没有自有 status 属性，否则本用例测不到 getter 特性。
+      expect(Object.prototype.hasOwnProperty.call(agent, 'status')).toBe(false);
+      mockAgentRepo.create.mockReturnValue(agent);
+      mockAgentRepo.save.mockResolvedValue(agent);
+      mockApiKeyRepo.create.mockReturnValue(createMockApiKey({ agentId: agent.id }));
+      mockApiKeyRepo.save.mockResolvedValue(createMockApiKey({ agentId: agent.id }));
+
+      const result = await service.create('user-1', { name: agent.name });
+
+      expect(result.status).toBe(AgentStatus.ACTIVE);
     });
   });
 
@@ -787,27 +896,18 @@ describe('AgentService', () => {
   });
 
   describe('getDeletionImpact', () => {
-    it('should return four counts (open tasks / messages / topics / seats)', async () => {
+    it('should return only open task, visible message and visible topic counts', async () => {
       const agent = createMockAgent();
       mockAgentRepo.findOne.mockResolvedValue(agent);
-      // 前三个 count 走 raw SQL，依次返回 openTask / message / topic
+      // 三个 count 走 raw SQL，依次返回 openTask / message / topic
       (mockAgentRepo.manager.query as jest.Mock)
         .mockResolvedValueOnce([{ count: '3' }])
         .mockResolvedValueOnce([{ count: '7' }])
         .mockResolvedValueOnce([{ count: '2' }]);
-      // seatCount 走 queryBuilder jsonb 路径（铁律 #23）
-      const seatQb = {
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        getCount: jest.fn().mockResolvedValue(1),
-      };
-      mockSeatRepo.createQueryBuilder.mockReturnValue(
-        seatQb as unknown as SelectQueryBuilder<RoundtableSeat>,
-      );
 
       const result = await service.getDeletionImpact('agent-1');
 
-      expect(result).toEqual({ openTaskCount: 3, messageCount: 7, topicCount: 2, seatCount: 1 });
+      expect(result).toEqual({ openTaskCount: 3, messageCount: 7, topicCount: 2 });
       // 计数口径断言：task 排除 done/archived + 未软删；message 未软删；participant 仅 invited/active
       const sqls = (mockAgentRepo.manager.query as jest.Mock).mock.calls.map(
         (c: [string, unknown[]]) => c[0] as string,
@@ -816,29 +916,18 @@ describe('AgentService', () => {
       expect(sqls[0]).toContain('deleted_at IS NULL');
       expect(sqls[1]).toContain('deleted_at IS NULL');
       expect(sqls[2]).toContain("status IN ('invited', 'active')");
-      // ⚠️ jsonb 路径必须 queryBuilder config->>'bindActorId'（findOne 嵌套条件整列等值永不命中）
-      expect(mockSeatRepo.createQueryBuilder).toHaveBeenCalledWith('seat');
-      expect(seatQb.where).toHaveBeenCalledWith("seat.config->>'bindActorId' = :id", {
-        id: 'agent-1',
-      });
-      expect(seatQb.andWhere).toHaveBeenCalledWith("seat.status != 'removed'");
+      expect(mockSeatRepo.createQueryBuilder).not.toHaveBeenCalled();
+      expect(sqls[1]).toContain("hidden_topic.kind = 'roundtable'");
+      expect(sqls[2]).toContain("hidden_topic.kind = 'roundtable'");
     });
 
     it('should return zero counts when no traces exist', async () => {
       const agent = createMockAgent();
       mockAgentRepo.findOne.mockResolvedValue(agent);
       (mockAgentRepo.manager.query as jest.Mock).mockResolvedValue([{ count: '0' }]);
-      const seatQb = {
-        where: jest.fn().mockReturnThis(),
-        andWhere: jest.fn().mockReturnThis(),
-        getCount: jest.fn().mockResolvedValue(0),
-      };
-      mockSeatRepo.createQueryBuilder.mockReturnValue(
-        seatQb as unknown as SelectQueryBuilder<RoundtableSeat>,
-      );
 
       const result = await service.getDeletionImpact('agent-1');
-      expect(result).toEqual({ openTaskCount: 0, messageCount: 0, topicCount: 0, seatCount: 0 });
+      expect(result).toEqual({ openTaskCount: 0, messageCount: 0, topicCount: 0 });
     });
 
     it('should throw NotFoundException for a soft-deleted / missing agent (findOne 404)', async () => {
@@ -1576,6 +1665,7 @@ describe('AgentService', () => {
       // 关键谓词（对照 getUnread 语义，plan WS-B SQL 逐字）：
       expect(sql).toContain('tp.participant_id = $1');
       expect(sql).toContain("tp.status IN ('invited','active')"); // left 参与行排除
+      expect(sql).toContain("t.kind = 'normal'");
       expect(sql).toContain('t.deleted_at IS NULL'); // 已删 topic 排除
       expect(sql).toContain('a.deleted_at IS NULL'); // 游标消息软删 → 锚点落空 → 全量
       expect(sql).toContain('(m.created_at, m.id) > (a.created_at, a.id)'); // 行值比较 after 语义
@@ -1658,6 +1748,9 @@ describe('AgentService', () => {
 
       const result = await service.findMyActivities('agent-1', {});
 
+      const queries = (mockAgentRepo.manager.query as jest.Mock).mock.calls;
+      expect(queries[0][0]).toContain("hidden_topic.kind = 'roundtable'");
+      expect(queries[3][0]).toContain("hidden_topic.kind = 'roundtable'");
       // 信封字段齐全 + 合并排序 createdAt DESC + total=三表和
       expect(result).toEqual({
         items: [
@@ -1742,6 +1835,104 @@ describe('AgentService', () => {
       expect(page1.total).toBe(3);
       expect(page2.total).toBe(3);
     });
+
+    // ── page 上限（P1-5）：DTO 层 400 拦截（见 my-activities-query.dto.spec.ts），
+    // 本层是「直接调 service」的兜底——夹逼而非抛错，返回值 page = 实际生效页号。
+    it(`should clamp page above ${MY_ACTIVITIES_MAX_PAGE} to ${MY_ACTIVITIES_MAX_PAGE} (defense for direct service callers)`, async () => {
+      mockActivityQueries({ messageCount: 0 });
+
+      const result = await service.findMyActivities('agent-1', {
+        page: MY_ACTIVITIES_MAX_PAGE * 1000,
+        pageSize: 10,
+      });
+
+      // 信封回带的是夹逼后的页号（调用方可据此发现被夹过）
+      expect(result.page).toBe(MY_ACTIVITIES_MAX_PAGE);
+      // 放大因子真的被封住：三表 LIMIT = 夹逼后 page × pageSize，而不是 1e5 × 10
+      expect(mockAgentRepo.manager.query).toHaveBeenCalledWith(
+        expect.stringContaining('LIMIT $2'),
+        ['agent-1', MY_ACTIVITIES_MAX_PAGE * 10],
+      );
+    });
+
+    it(`should keep page = ${MY_ACTIVITIES_MAX_PAGE} untouched (upper boundary, no off-by-one)`, async () => {
+      mockActivityQueries({ messageCount: 0 });
+
+      const result = await service.findMyActivities('agent-1', { page: MY_ACTIVITIES_MAX_PAGE });
+
+      expect(result.page).toBe(MY_ACTIVITIES_MAX_PAGE);
+    });
+
+    it('should fall back to page 1 for a non-numeric page from a direct caller (NaN must not reach SQL LIMIT)', async () => {
+      mockActivityQueries({ messageCount: 0 });
+
+      const result = await service.findMyActivities('agent-1', { page: Number.NaN });
+
+      expect(result.page).toBe(1);
+      // NaN 曾一路流进 SQL LIMIT（旧实现 Math.max(1, NaN) = NaN）
+      expect(mockAgentRepo.manager.query).toHaveBeenCalledWith(
+        expect.stringContaining('LIMIT $2'),
+        ['agent-1', 20],
+      );
+    });
+
+    /**
+     * B0601 M-b 四态验收（total=0 / page=1 / page=totalPages / page>totalPages）：
+     * 整封信封 toEqual + 三表 LIMIT 与回显同源（LIMIT = 夹逼后 page × pageSize）。
+     */
+    it.each([
+      {
+        name: 'total=0',
+        page: 1,
+        pageSize: 10,
+        total: 0,
+        totalPages: 0,
+        hasNext: false,
+        hasPrev: false,
+      },
+      {
+        name: 'page=1',
+        page: 1,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: true,
+        hasPrev: false,
+      },
+      {
+        name: 'page=totalPages',
+        page: 3,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+      {
+        name: 'page>totalPages',
+        page: 9,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+    ])(
+      '四态：$name → 整封信封逐字段等价',
+      async ({ page, pageSize, total, totalPages, hasNext, hasPrev }) => {
+        // total 只来自三表 count；行集留空以便切片为 []（信封字段与 items 内容无关）
+        mockActivityQueries({ messageCount: total, taskCount: 0, commentCount: 0 });
+
+        const result = await service.findMyActivities('agent-1', { page, pageSize });
+
+        // LIMIT = 实效 page × pageSize（clamp 与回显同源，未在这些用例介入）
+        expect(mockAgentRepo.manager.query).toHaveBeenCalledWith(
+          expect.stringContaining('LIMIT $2'),
+          ['agent-1', page * pageSize],
+        );
+        expect(result).toEqual({ items: [], total, page, pageSize, totalPages, hasNext, hasPrev });
+      },
+    );
   });
 
   describe('getMyBriefing', () => {
@@ -2058,6 +2249,159 @@ describe('AgentService', () => {
       const clamped = await service.getMyBriefing(actor, { maxContentLength: 60000 });
       expect((clamped.recentActivities[0] as Record<string, unknown>).content).toHaveLength(50000);
       expect((clamped.recentActivities[0] as Record<string, unknown>).contentTruncated).toBe(true);
+    });
+  });
+
+  /**
+   * 列表取数/统计/投影的复用面（admin 实体目录共用）。
+   *
+   * findAll 的行为回归由上面的 `describe('findAll')` 继续守着——那组用例是抽取前后的
+   * 等价性证据；这里补的是新增成员自身的边界（空数组短路、是否查 keyPrefix、Map 解析）。
+   * SQL 语义（ANY($1)、软删 join）由 test/admin-entities.e2e-spec.ts 打真实 PG 覆盖。
+   */
+  describe('findListRowsByIds', () => {
+    it('空数组短路：不建 QB、不查库', async () => {
+      await expect(service.findListRowsByIds([])).resolves.toEqual([]);
+      expect(mockAgentRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('批量取行：innerJoin actor + leftJoin owner/ownerActor + 显式软删过滤', async () => {
+      const agents = [createMockAgent({ id: 'agent-1' })];
+      const qb = {
+        innerJoinAndSelect: jest.fn().mockReturnThis(),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue(agents),
+      };
+      mockAgentRepo.createQueryBuilder.mockReturnValue(qb as never);
+
+      await expect(service.findListRowsByIds(['agent-1'])).resolves.toBe(agents);
+
+      expect(qb.innerJoinAndSelect).toHaveBeenCalledWith('agent.actor', 'actor');
+      expect(qb.leftJoinAndSelect).toHaveBeenCalledWith('agent.owner', 'owner');
+      expect(qb.leftJoinAndSelect).toHaveBeenCalledWith('owner.actor', 'ownerActor');
+      expect(qb.where).toHaveBeenCalledWith('actor.deleted_at IS NULL');
+      expect(qb.andWhere).toHaveBeenCalledWith('agent.id IN (:...ids)', { ids: ['agent-1'] });
+    });
+  });
+
+  describe('loadListStats', () => {
+    it('空数组短路：三张空 Map，零查询', async () => {
+      const stats = await service.loadListStats([], { includeKeyPrefix: true });
+
+      expect(stats.topicCountMap.size).toBe(0);
+      expect(stats.messageCountMap.size).toBe(0);
+      expect(stats.keyPrefixMap.size).toBe(0);
+      expect(mockAgentRepo.manager.query).not.toHaveBeenCalled();
+      expect(mockApiKeyRepo.manager.query).not.toHaveBeenCalled();
+    });
+
+    it('includeKeyPrefix=false 时不查 api_keys（目录契约不含凭证元数据）', async () => {
+      (mockAgentRepo.manager.query as jest.Mock)
+        .mockResolvedValueOnce([{ agentId: 'agent-1', count: '2' }])
+        .mockResolvedValueOnce([{ agentId: 'agent-1', count: '7' }]);
+
+      const stats = await service.loadListStats(['agent-1'], { includeKeyPrefix: false });
+
+      expect(stats.topicCountMap.get('agent-1')).toBe(2);
+      expect(stats.messageCountMap.get('agent-1')).toBe(7);
+      expect(stats.keyPrefixMap.size).toBe(0);
+      expect(mockAgentRepo.manager.query).toHaveBeenCalledTimes(2);
+      expect(mockApiKeyRepo.manager.query).not.toHaveBeenCalled();
+    });
+
+    it('includeKeyPrefix=true 时保持 topic → message → keyPrefix 的查询顺序', async () => {
+      (mockAgentRepo.manager.query as jest.Mock)
+        .mockResolvedValueOnce([{ agentId: 'agent-1', count: '1' }])
+        .mockResolvedValueOnce([{ agentId: 'agent-1', count: '3' }]);
+      (mockApiKeyRepo.manager.query as jest.Mock).mockResolvedValueOnce([
+        { agentId: 'agent-1', keyPrefix: 'ask_abc' },
+      ]);
+
+      const stats = await service.loadListStats(['agent-1'], { includeKeyPrefix: true });
+
+      expect(stats.keyPrefixMap.get('agent-1')).toBe('ask_abc');
+      const topicSql = (mockAgentRepo.manager.query as jest.Mock).mock.calls[0][0] as string;
+      const messageSql = (mockAgentRepo.manager.query as jest.Mock).mock.calls[1][0] as string;
+      expect(topicSql).toContain('FROM topic_participants tp');
+      expect(messageSql).toContain('FROM messages');
+      expect((mockApiKeyRepo.manager.query as jest.Mock).mock.calls[0][0]).toContain('api_keys');
+    });
+  });
+
+  describe('toListRecord', () => {
+    it('保留列表形状：ownerName 回退链、descriptionSnippet、显式 getter 字段', () => {
+      const owner = { displayName: null, username: 'owner_user' } as unknown as User;
+      const agent = createMockAgent({
+        id: 'agent-1',
+        description: 'd'.repeat(250),
+        owner,
+      });
+      const stats = {
+        topicCountMap: new Map([['agent-1', 4]]),
+        messageCountMap: new Map([['agent-1', 9]]),
+        keyPrefixMap: new Map([['agent-1', 'ask_xyz']]),
+      };
+
+      const record = service.toListRecord(agent, stats);
+
+      expect(record).toMatchObject({
+        id: 'agent-1',
+        status: AgentStatus.ACTIVE,
+        ownerName: 'owner_user',
+        topicCount: 4,
+        messageCount: 9,
+        apiKeyPrefix: 'ask_xyz',
+        descriptionSnippet: 'd'.repeat(200),
+        avatarUrl: agent.avatarUrl,
+        createdAt: agent.createdAt,
+        updatedAt: agent.updatedAt,
+        lastActiveAt: agent.lastActiveAt,
+      });
+      expect(record).not.toHaveProperty('owner');
+      expect(record).not.toHaveProperty('actor');
+      expect(record).not.toHaveProperty('description');
+    });
+
+    it('无 owner 时 ownerName 为 "-"（与旧 findAll 一致）', () => {
+      const agent = createMockAgent({ owner: null as unknown as User });
+
+      const record = service.toListRecord(agent, {
+        topicCountMap: new Map(),
+        messageCountMap: new Map(),
+        keyPrefixMap: new Map(),
+      });
+
+      expect(record.ownerName).toBe('-');
+    });
+  });
+
+  describe('countByOwnerIds', () => {
+    it('空数组短路：空 Map、零查询', async () => {
+      const counts = await service.countByOwnerIds([]);
+
+      expect(counts.size).toBe(0);
+      expect(mockAgentRepo.manager.query).not.toHaveBeenCalled();
+    });
+
+    it('按 owner_id 分组计数并解析字符串计数', async () => {
+      (mockAgentRepo.manager.query as jest.Mock).mockResolvedValueOnce([
+        { ownerId: 'user-1', count: '2' },
+        { ownerId: 'user-2', count: '1' },
+      ]);
+
+      const counts = await service.countByOwnerIds(['user-1', 'user-2']);
+
+      expect(counts.get('user-1')).toBe(2);
+      expect(counts.get('user-2')).toBe(1);
+      const sql = (mockAgentRepo.manager.query as jest.Mock).mock.calls[0][0] as string;
+      expect(sql).toContain('FROM agents a');
+      expect(sql).toContain('INNER JOIN actors act ON act.id = a.id');
+      expect(sql).toContain('act.deleted_at IS NULL');
+      expect((mockAgentRepo.manager.query as jest.Mock).mock.calls[0][1]).toEqual([
+        ['user-1', 'user-2'],
+      ]);
     });
   });
 });

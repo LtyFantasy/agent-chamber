@@ -2,8 +2,9 @@
  * task 纪律族常量 ↔ 平台 hint 注册表 **同源守卫**（阶段三，决策 12）
  *
  * 覆盖：`TASK_HINT` 的每个码值都能在 `hints/hint-registry.ts` 的
- * `TASK_HYGIENE_DEFINITIONS` 里查到；反向，注册表里 `family='board'` 的条目 = 本文件码表
- * 之并（无幽灵码、数量相等）；元数据（family / ownerSurface / 优先级不参与 / 文案指针）
+ * `TASK_HYGIENE_DEFINITIONS` 里查到；反向，注册表里 `ownerSurface='task_hygiene'` 的条目 =
+ * 本文件码表之并（无幽灵码、数量相等；B1101 起按产出面而非 family 比较——family 'board'
+ * 还有别的域在用）；元数据（family / ownerSurface / 优先级不参与 / 文案指针）
  * 与注册表一致；文案单源齐备且自带「可忽略」出口。
  *
  * 为什么必须有：注册表侧的 task 元数据是**字面量内联**的（依赖方向纪律禁止
@@ -36,14 +37,19 @@ describe('TASK_HINT ↔ hint-registry 同源守卫', () => {
     }
   });
 
-  it("注册表 family='board' 条目 = TASK_HINT 码表之并（无幽灵码、无遗漏）", () => {
+  it("注册表 ownerSurface='task_hygiene' 条目 = TASK_HINT 码表之并（无幽灵码、无遗漏）", () => {
     const declared = new Set<string>(TASK_HINT_CODES);
-    const registryCodes = listHintDefinitions({ family: 'board' }).map((d) => d.code);
+    const registryCodes = listHintDefinitions({ ownerSurface: TASK_HINT_SURFACE }).map(
+      (d) => d.code,
+    );
 
-    // ⚠️ **已知代价**：这里按 `family='board'` **全集**比较——将来若有别的域也声明
-    // `family: 'board'` 的码（如 board 自身新增纪律族），本断言会**假红**。届时的处置 =
-    // 把比较面收窄到 `ownerSurface: TASK_HINT_SURFACE`（本文件码表的真实归属键），
-    // 而不是把别人的码塞进 TASK_HINT_CODES。
+    // ⚠️ **已发生并按预案收窄（B1101）**：本断言原先按 `family='board'` **全集**比较——
+    // 当时就写明「将来若有别的域也声明 `family: 'board'` 的码，本断言会假红；届时的处置 =
+    // 把比较面收窄到 `ownerSurface: TASK_HINT_SURFACE`」。B1101 的 `board_task_stale`
+    // （family 'board' / ownerSurface 'board_digest'）落地时正是这个场景，故现在按
+    // **本文件码表的真实归属键**比较，而不是按族比。
+    // 收窄后守卫价值不变：注册表有而码表无 = 幽灵码（第二条断言抓），码表有而注册表无 =
+    // 遗漏码（第一条断言 + 本条的 length 比较共同抓）。
     expect(registryCodes.length).toBe(declared.size);
     for (const code of registryCodes) expect(declared.has(code)).toBe(true);
   });

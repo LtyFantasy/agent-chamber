@@ -10,7 +10,7 @@
  * 出口用内存 fake（**不联网**）：`NOTIFY_PROVIDER_LIST` 整体替换，记录出境面并返回可控终态。
  * 真实飞书叶子的 HTTP 行为由 `feishu.notify-provider.spec.ts` 用 mock fetch 覆盖。
  *
- * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整套降级跳过；本运行写入的行一律带
+ * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整支套件在收集期报 skipped；本运行写入的行一律带
  * RUN 后缀文本，afterAll 按文本硬删（投递表无 FK，可独立清理）。
  *
  * ⚠️ **一个 agent 一个入口窗口**：测试配置把 `NOTIFY_DIRECT_RATE_LIMIT_PER_WINDOW` 收到 1
@@ -58,15 +58,8 @@ import {
   type NotifySendOptions,
   type RenderedNotification,
 } from '../src/modules/notifications/notify-provider.interface';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其他套件） */
 const JWT_SECRET = 'notifications-e2e-secret';
@@ -219,12 +212,11 @@ class NotificationsE2eModule {}
 /** 本套件领用的 agent（每个自带一个独立的直发入口窗口；见文件头说明） */
 type AgentKey = 'main' | 'idem' | 'throttle' | 'failed' | 'list' | 'gate' | 'unbound';
 
-describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', () => {
+describeDb('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwtService: JwtService;
   let orchestrator: NotifyOrchestrator;
-  let dbAvailable = false;
 
   let adminToken: string;
   let editorToken: string;
@@ -252,12 +244,7 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
       logging: false,
       namingStrategy: new SnakeNamingStrategy(),
     });
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[notifications e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
 
     // 表必须在（S2 迁移链产物）——缺表即环境未跑迁移，显式失败而非静默跳过
     const tables = (await ds.query(
@@ -319,8 +306,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
     unboundOwnerId = unboundOwner.id;
     agentKeys.set('unbound', await createAgent('unbound', unboundOwner.id));
 
-    dbAvailable = true;
-
     const moduleRef = await Test.createTestingModule({ imports: [NotificationsE2eModule] })
       // 出口整体换成内存 fake（**不联网**）——事件链路与直发链路共用这个 token
       .overrideProvider(NOTIFY_PROVIDER_LIST)
@@ -364,7 +349,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   }, 120000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (app) await app.close();
     // 投递表无 FK：按本运行的正文特征删（直发行的 body 就是调用方传的 RUN 文本）
     await ds.query(`DELETE FROM notification_deliveries WHERE body LIKE $1`, [`%${RUN}%`]);
@@ -533,13 +517,11 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   // ─── POST /notifications/messages（直发） ─────────────────────────
 
   it('401：无任何凭证（真 JwtOrApiKeyGuard 拦下）', async () => {
-    if (!dbAvailable) return;
     await post({ text: `no-auth ${RUN}` }, null).expect(401);
     expect(fakeProvider.sent).toHaveLength(0);
   });
 
   it('200（**不是 201**）：直发成功 + delivered=1 + 落库一行 direct/event_id NULL', async () => {
-    if (!dbAvailable) return;
     const text = `e2e direct ok ${RUN}`;
 
     const res = await post(
@@ -572,7 +554,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('400：link 是绝对 URL（DTO 层拦下，出口一次都没被调用）', async () => {
-    if (!dbAvailable) return;
     await post({ text: `bad link ${RUN}`, link: 'https://evil.example/tasks/1' }, 'main').expect(
       400,
     );
@@ -580,7 +561,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('429 三件套：Retry-After 头 + code 429 + data.retryAfterSeconds（专用 agent）', async () => {
-    if (!dbAvailable) return;
     await post({ text: `throttle first ${RUN}` }, 'throttle').expect(200);
 
     const res = await post({ text: `throttle second ${RUN}` }, 'throttle').expect(429);
@@ -598,7 +578,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('幂等：同 key 同载荷重放返回首信封；同 key 异载荷 ⇒ 409/9002', async () => {
-    if (!dbAvailable) return;
     const text = `idem ${RUN}`;
     const key = `e2e-${RUN}-k1`;
 
@@ -619,7 +598,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('自回声：**人类**调用者（给自己发）⇒ 200 + delivered=0 + reason=self_echo', async () => {
-    if (!dbAvailable) return;
     const text = `self echo ${RUN}`;
 
     const res = await post({ text }, ownerToken).expect(200);
@@ -643,7 +621,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('升级门（回归）：D4 播种出来的 `env_seed` 绑定 ⇒ 直发**立即投递** delivered=1', async () => {
-    if (!dbAvailable) return;
     // 播种行必须真的在库里、且满足 deliveryEligible（这就是升级日的生产路径：存量用户
     // 从"部署级单 Owner"迁到多用户模型时，靠这一行不至于静默断流）
     const rows = (await ds.query(
@@ -674,7 +651,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('recipient_not_bound：creator 没绑渠道 ⇒ 200 降级；**不进幂等缓存**（绑好后同键重发能成功）', async () => {
-    if (!dbAvailable) return;
     const text = `unbound creator ${RUN}`;
     const key = `e2e-${RUN}-unbound`;
 
@@ -720,7 +696,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('admin `recipientUserId` 过滤：归属列端到端贯通（按人筛得出，别人的归属筛不出）', async () => {
-    if (!dbAvailable) return;
     const listFor = async (recipientUserId: string) => {
       const res = await request(app.getHttpServer())
         .get(`${API_PREFIX}/notifications/deliveries`)
@@ -745,7 +720,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('投递失败：出口返回 failed ⇒ delivered=0 + reason=delivery_failed，且落一行 failed 终态', async () => {
-    if (!dbAvailable) return;
     fakeProvider.outcome = FAILED_OUTCOME;
     const text = `delivery failed ${RUN}`;
 
@@ -761,12 +735,10 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   // ─── GET /notifications/deliveries（admin 只读） ───────────────────
 
   it('401：无凭证（真 JwtAuthGuard）', async () => {
-    if (!dbAvailable) return;
     await request(app.getHttpServer()).get(`${API_PREFIX}/notifications/deliveries`).expect(401);
   });
 
   it('403：非 admin 人类（@Roles(ADMIN) + 真 RolesGuard）', async () => {
-    if (!dbAvailable) return;
     const res = await request(app.getHttpServer())
       .get(`${API_PREFIX}/notifications/deliveries`)
       .set('Authorization', `Bearer ${editorToken}`)
@@ -775,7 +747,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('admin：200 + 分页信封 + category 过滤命中本运行的直发行 + createdAt DESC 全序', async () => {
-    if (!dbAvailable) return;
     const text = `list me ${RUN}`;
     await post({ text }, 'list').expect(200);
 
@@ -827,7 +798,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('admin：`status` 过滤（failed 只回失败行）', async () => {
-    if (!dbAvailable) return;
     // 直接播种一行失败行（**不经过直发端点**）：本用例的主语是"读侧的 status 过滤"，
     // 让它依赖写路径只会把两个失败面搅在一起（且写路径的入口窗口在本套件里只有 1 条额度）
     const text = `seeded failed ${RUN}`;
@@ -850,7 +820,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('admin：`digest` 是合法的 category 过滤值（L2 摘要行可达——它不在 NOTIFY_CATEGORIES 里）', async () => {
-    if (!dbAvailable) return;
     await request(app.getHttpServer())
       .get(`${API_PREFIX}/notifications/deliveries`)
       .query({ category: 'digest' })
@@ -859,7 +828,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('admin：`system_alert` 是合法的 category 过滤值（运维类别，同样不在 NOTIFY_CATEGORIES 里）', async () => {
-    if (!dbAvailable) return;
     // 与 `digest` 行**对称**：运维必须能查"告警到底投递出去过没有"（plan D6 的告警历史两面）。
     // 直接播种一行（不经过 sendSystemAlert）：本用例的主语是读侧的值域与过滤，写路径由
     // pipeline e2e 的 ⑰ 覆盖。
@@ -883,7 +851,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('admin：400 校验（pageSize > 100 / 未知 category）', async () => {
-    if (!dbAvailable) return;
     await request(app.getHttpServer())
       .get(`${API_PREFIX}/notifications/deliveries`)
       .query({ pageSize: 101 })
@@ -897,7 +864,6 @@ describe('Notifications 两端点 — 真实 PG + 真实守卫 + 真实 HTTP', (
   });
 
   it('终态不变量：本运行写下的每一行 status ∈ {success, failed} 且 attempts ≥ 1', async () => {
-    if (!dbAvailable) return;
     const rows = (await ds.query(
       `SELECT status, attempts FROM notification_deliveries WHERE body LIKE $1`,
       [`%${RUN}%`],

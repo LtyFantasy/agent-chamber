@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { useQuery } from '@tanstack/react-query';
-import { Api, RUNNER_STATUS } from '@/lib/api';
+import { Api } from '@/lib/api';
 import { QueryFeedback } from '@/components/ui/query-feedback';
 import { errorMessageOf } from '@/lib/error-message';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -28,7 +28,6 @@ import {
   ChevronRight,
   Server,
   Radio,
-  Armchair,
   Zap,
   Webhook,
   ShieldCheck,
@@ -54,15 +53,13 @@ function formatUptime(seconds: number) {
 }
 
 /**
- * 「需要关注」汇总带：离线 runner / 有积压座位 / webhook 失败+重试中。
+ * 「需要关注」汇总带：webhook 失败与重试中。
  * 全零时显示「一切正常」中性绿色态；有异常时红色计数。3 秒可读优先。
  */
 function AttentionStrip({ overview }: { overview: SystemOverview }) {
   const t = useTranslations('monitoring.attention');
-  const offlineRunners = overview.runners.offline;
-  const backlogSeats = overview.seats.items.filter((s) => (s.backlogEstimate ?? 0) > 0).length;
   const webhookIssues = overview.webhooks.failed + overview.webhooks.retrying;
-  const allClear = offlineRunners === 0 && backlogSeats === 0 && webhookIssues === 0;
+  const allClear = webhookIssues === 0;
 
   if (allClear) {
     return (
@@ -78,9 +75,7 @@ function AttentionStrip({ overview }: { overview: SystemOverview }) {
         <AlertTriangle className="h-4 w-4" />
         {t('needsAttention')}
       </div>
-      {offlineRunners > 0 && <span>{t('runnersOffline', { count: offlineRunners })}</span>}
-      {backlogSeats > 0 && <span>{t('seatsBacklog', { count: backlogSeats })}</span>}
-      {webhookIssues > 0 && <span>{t('webhookIssues', { count: webhookIssues })}</span>}
+      <span>{t('webhookIssues', { count: webhookIssues })}</span>
     </div>
   );
 }
@@ -133,148 +128,6 @@ function SystemInfoRow({ generatedAt }: { generatedAt?: string }) {
   );
 }
 
-/** 圆桌健康：runner 在线状态 + 座位占用/未消费水位 + 注入管线埋点 */
-function RoundtableSection({ overview }: { overview: SystemOverview }) {
-  const t = useTranslations('monitoring.roundtable');
-  const locale = useLocale();
-  const { runners, seats, injection } = overview;
-  return (
-    <div className="grid gap-4 md:grid-cols-2">
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">{t('runners')}</CardTitle>
-          <Radio className="h-4 w-4 text-muted-foreground" />
-        </CardHeader>
-        <CardContent>
-          <div className="text-2xl font-bold">
-            {runners.online}
-            <span className="text-base font-normal text-muted-foreground">
-              {' '}
-              / {runners.total} {t('online')}
-            </span>
-          </div>
-          <div className="mt-3 space-y-2">
-            {runners.items.length === 0 && (
-              <p className="text-sm text-muted-foreground">{t('noRunners')}</p>
-            )}
-            {runners.items.map((r) => (
-              <div key={r.id} className="flex items-center justify-between text-sm">
-                <div className="flex items-center gap-2">
-                  <Badge variant={r.status === RUNNER_STATUS.ONLINE ? 'success' : 'destructive'}>
-                    {r.status}
-                  </Badge>
-                  <span className="font-medium">{r.name}</span>
-                  {r.version && (
-                    <span className="font-mono text-xs text-muted-foreground">v{r.version}</span>
-                  )}
-                </div>
-                <span className="text-xs text-muted-foreground">
-                  {t('seatCount', { count: r.seatCount })}
-                  {' · '}
-                  {r.lastSeenAt ? formatRelativeTime(r.lastSeenAt, locale) : t('neverSeen')}
-                </span>
-              </div>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">{t('seats')}</CardTitle>
-          <Armchair className="h-4 w-4 text-muted-foreground" />
-        </CardHeader>
-        <CardContent>
-          <div className="text-2xl font-bold">
-            {seats.total}
-            {seats.unbound > 0 && (
-              <span className="text-base font-normal text-muted-foreground">
-                {' '}
-                / {t('unbound', { count: seats.unbound })}
-              </span>
-            )}
-          </div>
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {Object.entries(seats.byStatus).map(([status, count]) => (
-              <Badge key={status} variant="secondary">
-                {status} {count}
-              </Badge>
-            ))}
-          </div>
-          <div className="mt-3 space-y-2">
-            {seats.items.length === 0 && (
-              <p className="text-sm text-muted-foreground">{t('noSeats')}</p>
-            )}
-            {seats.items.map((s) => (
-              <div key={s.id} className="flex items-center justify-between text-sm">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium">{s.label}</span>
-                  <span className="text-xs text-muted-foreground">{s.vendor}</span>
-                  {!s.runnerId && <Badge variant="outline">{t('unboundBadge')}</Badge>}
-                </div>
-                {/* backlogEstimate = 未消费水位（中性色，随攒批窗口抖动属正常）；
-                    null = 从未派发，无法估计，不得显示为 0 */}
-                <span className="text-xs text-muted-foreground">
-                  {s.backlogEstimate === null
-                    ? t('backlogUnknown')
-                    : t('backlog', { count: s.backlogEstimate })}
-                </span>
-              </div>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* 注入管线（1.54.0 埋点批）：延迟样本为滑动窗口（ring ≤100/座位），
-          非全量统计；samples=0 显示空态，避免 0ms 误读 */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <CardTitle className="text-sm font-medium">{t('injection')}</CardTitle>
-          <Zap className="h-4 w-4 text-muted-foreground" />
-        </CardHeader>
-        <CardContent>
-          {injection.latencySamples === 0 ? (
-            <p className="text-sm text-muted-foreground">{t('noSamples')}</p>
-          ) : (
-            <>
-              <div className="text-2xl font-bold">{injection.latencyAvgMs}ms</div>
-              <p className="text-xs text-muted-foreground">{t('latencyAvg')}</p>
-            </>
-          )}
-          <div className="mt-3 space-y-1.5 text-sm">
-            {injection.latencySamples > 0 && (
-              <>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">{t('latencyMax')}</span>
-                  <span>{injection.latencyMaxMs}ms</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">
-                    {t('latencySamples', { count: injection.latencySamples })}
-                  </span>
-                </div>
-              </>
-            )}
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t('retryCount')}</span>
-              <span
-                className={injection.retryCount > 0 ? 'text-amber-600 dark:text-amber-400' : ''}
-              >
-                {injection.retryCount}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t('failCount')}</span>
-              <span className={injection.failCount > 0 ? 'text-destructive' : ''}>
-                {injection.failCount}
-              </span>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
 /** 事件总线活跃度 + Webhook 投递健康 + SSE 推送连接 */
 function PipelineSection({ overview }: { overview: SystemOverview }) {
   const t = useTranslations('monitoring.pipeline');
@@ -465,7 +318,6 @@ export default function MonitoringPage() {
 
       {overview && (
         <>
-          <RoundtableSection overview={overview} />
           <PipelineSection overview={overview} />
         </>
       )}

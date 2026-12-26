@@ -1,0 +1,2 @@
+/** Check-only rules for the independent app; do not inherit old Web path bindings. */
+module.exports = { root: true, parser: '@typescript-eslint/parser', plugins: ['@typescript-eslint','react-hooks'], extends: ['eslint:recommended','plugin:@typescript-eslint/recommended'], env: { browser: true, node: true, es2022: true }, parserOptions: { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true } }, rules: { 'react-hooks/rules-of-hooks': 'error', '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }] } };

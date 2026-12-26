@@ -5,6 +5,7 @@
  * 0 候选/多候选 space 解析失败、doc 未找到、上游错误透传（404/409）、list_doc_spaces 失败。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { patchDocTool } from './patch-doc';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -32,9 +33,7 @@ beforeEach(() => {
 describe('patch_doc', () => {
   it('happy path：space 三层匹配 → path 定位 docId → PATCH section（body 只带 content）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockResolvedValueOnce({
       id: 'doc-1',
@@ -81,9 +80,7 @@ describe('patch_doc', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await patchDocTool.handler(
       { spaceName: 'Ghost', path: 'a.md', position: 0, content: 'x' },
@@ -98,12 +95,12 @@ describe('patch_doc', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Docs A', slug: 'docs-a' },
         { id: 'sp-2', name: 'Docs B', slug: 'docs-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await patchDocTool.handler(
       { spaceName: 'Docs', path: 'a.md', position: 0, content: 'x' },
@@ -119,9 +116,7 @@ describe('patch_doc', () => {
 
   it('path 未找到文档 → isError locate_doc', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await patchDocTool.handler(
@@ -137,9 +132,7 @@ describe('patch_doc', () => {
 
   it('上游 404（position 越界）结构化透传（铁律 #9 不包装）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockRejectedValueOnce(
       new PlatformApiError({
@@ -164,9 +157,7 @@ describe('patch_doc', () => {
 
   it('上游 409 DOC_SOURCE_MISMATCH 结构化透传', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockRejectedValueOnce(
       new PlatformApiError({ status: 409, code: 10003, message: 'source conflict' }),
@@ -200,7 +191,7 @@ describe('patch_doc', () => {
 
   it('section 模式 + expectedSectionHash → body 透传（fail-closed 前提校验）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockResolvedValueOnce({
       id: 'doc-1',
@@ -231,7 +222,7 @@ describe('patch_doc', () => {
 
   it('match 模式 happy → PATCH /docs/:id/content（body 只带 oldString/newString）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockResolvedValueOnce({
       id: 'doc-1',
@@ -309,7 +300,7 @@ describe('patch_doc', () => {
 
   it('match 模式上游 409 多命中（matchCount）结构化透传（铁律 #9 不包装）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockRejectedValueOnce(
       new PlatformApiError({ status: 409, code: 9001, message: 'oldString matches 3 locations' }),

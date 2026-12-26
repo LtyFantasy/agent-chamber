@@ -1,7 +1,11 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
+ * [功能概念] DocSpace资源业务与持久传输内部写面。
+ * [代码职责] 保留普通API，transfer内部入口使用同一fenced manager。
+ * [权威文档]
+ *   - 线上 Agent Chamber docs/modules/docspace-transfer.md；plans/docspace-unified-zip.md v1.1。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2 (DocSpace 模块)
  *   - 补充: docs/api-definition.md §16 (doc_routes 段), plan §4-B5 (意图路由结构化)
@@ -16,13 +20,17 @@
  *   □ 如需修复 bug，先执行完整的根因分析流程（影响面评估 → 测试覆盖 → 验证）
  * =============================================================================
  */
+import { assertTransferAccess } from './transfer/transfer-persistence.service';
+import { DocSection } from '../../database/entities/doc-section.entity';
+
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, SelectQueryBuilder } from 'typeorm';
+import { EntityManager, Repository, SelectQueryBuilder } from 'typeorm';
 import { DocRoute } from '../../database/entities/doc-route.entity';
 import { Doc } from '../../database/entities/doc.entity';
 import { DocService } from './doc.service';
 import { UnifiedActor } from '../../common/types/actor.types';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 import { CreateDocRouteDto, UpdateDocRouteDto } from './dto';
 import { CODE_ENTRY_TYPE } from './doc-constants';
 import { AuditService } from '../audit/audit.service';
@@ -155,16 +163,8 @@ export class DocRouteService {
       .take(pageSize)
       .getManyAndCount();
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items,
-      total,
-      page,
-      pageSize,
-      totalPages,
-      hasNext: page < totalPages,
-      hasPrev: page > 1,
-    };
+    // 信封构造单源（B0801 契约收口：7 键统一由 builder 产出，本节不再手抄字面量）
+    return buildPaginatedResponse(items, total, page, pageSize);
   }
 
   /**
@@ -191,6 +191,49 @@ export class DocRouteService {
       qb.andWhere('r.category = :category', { category: filters.category });
     }
     return qb;
+  }
+
+  /** Restore one portable route using the existing reference validator on the same fenced connection. */
+  async restoreForTransfer(
+    manager: EntityManager,
+    spaceId: string,
+    actorId: string,
+    input: {
+      intent: string;
+      category: string | null;
+      primaryDocId: string;
+      primaryHeadingPath: string | null;
+      secondaryDocId: string | null;
+      secondaryHeadingPath: string | null;
+      codeEntry: string | null;
+      codeEntryType: DocRouteCodeEntryType;
+      codeEntryNote: string | null;
+      sortOrder: number;
+    },
+  ): Promise<{ id: string }> {
+    if (!manager.queryRunner?.isTransactionActive)
+      throw new Error('Transfer route requires a fenced transaction');
+    await assertTransferAccess(manager, spaceId, actorId, 'write');
+    await this.validateRouteRefs(spaceId, input, manager);
+    const repo = manager.getRepository(DocRoute);
+    const row = await repo
+      .createQueryBuilder('r')
+      .setLock('pessimistic_write')
+      .where('r.space_id=:spaceId AND r.intent=:intent AND r.primary_doc_id=:docId', {
+        spaceId,
+        intent: input.intent,
+        docId: input.primaryDocId,
+      })
+      .orderBy('r.created_at', 'ASC')
+      .addOrderBy('r.id', 'ASC')
+      .getOne();
+    const { codeEntryNote, ...fields } = input;
+    const saved = await repo.save(
+      Object.assign(row ?? repo.create({ spaceId, createdBy: actorId }), fields, {
+        health: codeEntryNote ? { codeEntryNote } : null,
+      }),
+    );
+    return { id: saved.id };
   }
 
   /** 创建路由：写时校验通过后落库，createdBy=actor.id。 */
@@ -407,19 +450,24 @@ export class DocRouteService {
       codeEntry?: string | null;
       codeEntryType?: DocRouteCodeEntryType;
     },
+    manager?: EntityManager,
   ): Promise<void> {
     // ① doc 存在性 + 空间归属（findOne 经 TypeORM 软删过滤，软删文档视同不存在）
-    await this.ensureSpaceDoc(spaceId, refs.primaryDocId);
+    await this.ensureSpaceDoc(spaceId, refs.primaryDocId, manager);
     if (refs.secondaryDocId) {
-      await this.ensureSpaceDoc(spaceId, refs.secondaryDocId);
+      await this.ensureSpaceDoc(spaceId, refs.secondaryDocId, manager);
     }
 
     // ② headingPath 精确命中（仅非空时校验；null = 文档级跳转，放行）
     if (refs.primaryHeadingPath) {
-      const hit = await this.docService.sectionExistsByHeadingPath(
-        refs.primaryDocId,
-        refs.primaryHeadingPath,
-      );
+      const hit = manager
+        ? await manager
+            .getRepository(DocSection)
+            .exists({ where: { docId: refs.primaryDocId, headingPath: refs.primaryHeadingPath } })
+        : await this.docService.sectionExistsByHeadingPath(
+            refs.primaryDocId,
+            refs.primaryHeadingPath,
+          );
       if (!hit) {
         throw new BadRequestException({
           message: `headingPath '${refs.primaryHeadingPath}' does not resolve in primary doc`,
@@ -428,10 +476,14 @@ export class DocRouteService {
       }
     }
     if (refs.secondaryDocId && refs.secondaryHeadingPath) {
-      const hit = await this.docService.sectionExistsByHeadingPath(
-        refs.secondaryDocId,
-        refs.secondaryHeadingPath,
-      );
+      const hit = manager
+        ? await manager.getRepository(DocSection).exists({
+            where: { docId: refs.secondaryDocId, headingPath: refs.secondaryHeadingPath },
+          })
+        : await this.docService.sectionExistsByHeadingPath(
+            refs.secondaryDocId,
+            refs.secondaryHeadingPath,
+          );
       if (!hit) {
         throw new BadRequestException({
           message: `headingPath '${refs.secondaryHeadingPath}' does not resolve in secondary doc`,
@@ -456,8 +508,14 @@ export class DocRouteService {
   }
 
   /** doc 存在（未软删）且属于 spaceId；否则 400 DOC_ROUTE_DOC_NOT_FOUND。 */
-  private async ensureSpaceDoc(spaceId: string, docId: string): Promise<void> {
-    const doc = await this.docRepo.findOne({ where: { id: docId } });
+  private async ensureSpaceDoc(
+    spaceId: string,
+    docId: string,
+    manager?: EntityManager,
+  ): Promise<void> {
+    const doc = await (manager?.getRepository(Doc) ?? this.docRepo).findOne({
+      where: { id: docId },
+    });
     if (!doc || doc.spaceId !== spaceId) {
       throw new BadRequestException({
         message: `Document '${docId}' does not exist or does not belong to this space`,

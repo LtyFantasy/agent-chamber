@@ -38,8 +38,12 @@ function engineOf(overrides: Partial<MemoryEngine> = {}): MemoryEngine {
   const same = jest.fn().mockResolvedValue(ok);
   return {
     name: 'fake',
+    namespace: 'fake:controlled',
+    reformNomination: same,
+    inspectFormation: same,
     nominate: same,
     inspectNomination: same,
+    inspectStoredAdmission: same,
     recall: same,
     correct: same,
     inspectCorrection: same,
@@ -67,15 +71,18 @@ describe('InstrumentedMemoryEngine', () => {
 
   it('`name` 透传（配置值域一致性靠它）', () => {
     expect(wrap(engineOf()).name).toBe('fake');
+    expect(wrap(engineOf()).namespace).toBe('fake:controlled');
   });
 
-  it('十一个业务动词：委托内层 + 上报一次（**只传 workspaceId**，凭据引用不外传）', async () => {
+  it('业务动词：委托内层 + 上报一次（**只传 workspaceId**，凭据引用不外传）', async () => {
     const engine = engineOf();
     const wrapped = wrap(engine);
 
     const calls: Array<() => Promise<MemoryEngineResult<unknown>>> = [
       () => wrapped.nominate(TARGET, {} as never),
       () => wrapped.inspectNomination(TARGET, {} as never),
+      () => wrapped.reformNomination(TARGET, { nominationId: 'parent', operationKey: 'saved-key' }),
+      () => wrapped.inspectFormation(TARGET, 'parent-job'),
       () => wrapped.recall(TARGET, {} as never),
       () => wrapped.correct(TARGET, {} as never),
       () => wrapped.inspectCorrection(TARGET, {} as never),
@@ -101,6 +108,37 @@ describe('InstrumentedMemoryEngine', () => {
       expect(context).toEqual({ workspaceId: 'ws-1' });
       expect(JSON.stringify(context)).not.toContain('ref-secret-should-never-leak');
     }
+  });
+
+  it('群目录和群详情各自委托，并沿用每次读取的健康上报', async () => {
+    const directoryResult = { ok: true, value: { groups: [], group_page: { next_cursor: '' } } };
+    const detailResult = { ok: true, value: { group_id: 'group-1', members: [] } };
+    const engine = engineOf({
+      getGroupDirectory: jest.fn().mockResolvedValue(directoryResult),
+      getGroupView: jest.fn().mockResolvedValue(detailResult),
+    });
+    const wrapped = wrap(engine);
+    const directoryQuery = { group_limit: 32, cursor: 'directory-page' };
+    const detailQuery = { member_limit: 32, member_cursor: 'member-page' };
+
+    expect(await wrapped.getGroupDirectory(TARGET, directoryQuery)).toBe(directoryResult);
+    expect(await wrapped.getGroupView(TARGET, 'group-1', detailQuery)).toBe(detailResult);
+    expect(engine.getGroupDirectory).toHaveBeenCalledWith(TARGET, directoryQuery);
+    expect(engine.getGroupView).toHaveBeenCalledWith(TARGET, 'group-1', detailQuery);
+    expect(tracker.noteCallOutcome).toHaveBeenCalledTimes(2);
+    expect(tracker.noteCallOutcome).toHaveBeenNthCalledWith(1, directoryResult, { workspaceId: 'ws-1' });
+    expect(tracker.noteCallOutcome).toHaveBeenNthCalledWith(2, detailResult, { workspaceId: 'ws-1' });
+  });
+
+  it('stored-proof wrapper forwards the independent port but reports no key/body/proof to health telemetry', async()=>{
+    const proof={ok:true,value:{original:'private-proof'}};
+    const inner=jest.fn().mockResolvedValue(proof);
+    const wrapped=wrap(engineOf({inspectStoredAdmission:inner}));
+    const input={ledgerId:'sensitive-key',content:'private body'};
+    expect(await wrapped.inspectStoredAdmission(TARGET,input as never)).toBe(proof);
+    expect(inner).toHaveBeenCalledWith(TARGET,input);
+    expect(tracker.noteCallOutcome).toHaveBeenCalledWith({ok:true,value:undefined},{workspaceId:'ws-1'});
+    expect(JSON.stringify(tracker.noteCallOutcome.mock.calls)).not.toMatch(/sensitive-key|private body|private-proof|ref-secret/);
   });
 
   it('失败面原样上报（503 / 401 / 409 / invalid_response 一律不改写，分类归 tracker）', async () => {

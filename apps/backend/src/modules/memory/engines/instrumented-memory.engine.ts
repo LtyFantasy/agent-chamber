@@ -8,7 +8,7 @@
  *     不可用无近实时告警」的检测点就在这一层）
  *
  * [代码职责]
- *   - **十三个业务动词全量委托**（零改写：入参、返回、异常面逐字透传）+ 逐次上报
+ *   - **业务动词全量委托**（零改写：入参、返回、异常面逐字透传）+ 逐次上报
  *     `tracker.noteCallOutcome(result, { workspaceId: target.workspaceId })`
  *   - `healthCheck()` **直接透传、不上报**（防双计：探针结果有独立的 probe 路）
  *   - `name` 透传（`hument` / `fake`；配置值域一致性靠它）
@@ -56,6 +56,10 @@ import type {
   CorrectMemoryInput,
   HumentMemoryGraphView,
   HumentMemoryGraphViewQuery,
+  HumentMemoryGroupDirectory,
+  HumentMemoryGroupDirectoryQuery,
+  HumentMemoryGroupView,
+  HumentMemoryGroupViewQuery,
   HumentMemoryRelations,
   HumentMemoryViewDetail,
   HumentMemoryViewHistory,
@@ -76,6 +80,8 @@ import type {
   MemoryReadResult,
   MemoryRecallResult,
   NominateMemoryInput,
+  StoredAdmissionInput,
+  MemoryStoredAdmission,
   RecallMemoryInput,
 } from './memory-engine.interface';
 import type { MemoryEngineName } from '../../../config/memory.config';
@@ -100,6 +106,45 @@ export class InstrumentedMemoryEngine implements MemoryEngine {
     return this.inner.name;
   }
 
+  /** Forward the deployment identity without adding credentials. */
+  get namespace(): string | undefined {
+    return this.inner.namespace;
+  }
+
+  /** Explicit reformation retains the same health observation contract as ordinary submit. */
+  async reformNomination(
+    target: MemoryEngineTarget,
+    input: { nominationId: string; operationKey: string },
+  ): Promise<MemoryEngineResult<MemoryNominationResult>> {
+    if (!this.inner.reformNomination)
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalid_response',
+          message: 'Explicit reformation is unsupported by this engine.',
+          latencyMs: 0,
+        },
+      };
+    return this.observe(target, await this.inner.reformNomination(target, input));
+  }
+
+  /** Read-only formation inspection never acknowledges unknown on behalf of a caller. */
+  async inspectFormation(
+    target: MemoryEngineTarget,
+    jobId: string,
+  ): Promise<MemoryEngineResult<Record<string, unknown>>> {
+    if (!this.inner.inspectFormation)
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalid_response',
+          message: 'Explicit reformation is unsupported by this engine.',
+          latencyMs: 0,
+        },
+      };
+    return this.observe(target, await this.inner.inspectFormation(target, jobId));
+  }
+
   /** 提交提名（委托 + 上报） */
   async nominate(
     target: MemoryEngineTarget,
@@ -114,6 +159,17 @@ export class InstrumentedMemoryEngine implements MemoryEngine {
     input: InspectNominationInput,
   ): Promise<MemoryEngineResult<MemoryNominationResult>> {
     return this.observe(target, await this.inner.inspectNomination(target, input));
+  }
+
+  /** Observe only safe outcome/workspace; original keys, bodies and proofs never enter telemetry. */
+  async inspectStoredAdmission(
+    target: MemoryEngineTarget,
+    input: StoredAdmissionInput,
+  ): Promise<MemoryEngineResult<MemoryStoredAdmission>> {
+    const result = await this.inner.inspectStoredAdmission(target, input);
+    // Health needs only success/failure; the immutable proof never crosses the telemetry boundary.
+    this.observe(target, result.ok ? { ok: true, value: undefined } : result);
+    return result;
   }
 
   /** 召回（委托 + 上报） */
@@ -154,6 +210,23 @@ export class InstrumentedMemoryEngine implements MemoryEngine {
     query: HumentMemoryGraphViewQuery,
   ): Promise<MemoryEngineResult<HumentMemoryGraphView>> {
     return this.observe(target, await this.inner.getGraphView(target, query));
+  }
+
+  /** 私有群目录（委托 + 上报）。 */
+  async getGroupDirectory(
+    target: MemoryEngineTarget,
+    query: HumentMemoryGroupDirectoryQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupDirectory>> {
+    return this.observe(target, await this.inner.getGroupDirectory(target, query));
+  }
+
+  /** 私有群详情（委托 + 上报）。 */
+  async getGroupView(
+    target: MemoryEngineTarget,
+    groupId: string,
+    query: HumentMemoryGroupViewQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupView>> {
+    return this.observe(target, await this.inner.getGroupView(target, groupId, query));
   }
 
   /** 单条记忆的分节详情 + 五档分辨率阶梯（委托 + 上报） */

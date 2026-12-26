@@ -59,21 +59,55 @@ services:
         APK_MIRROR: ${APK_MIRROR:-}
         NPM_REGISTRY: ${NPM_REGISTRY:-}
     container_name: chamber-backend
-    # migration 失败等启动即 crash 时最多重启 5 次后停止（on-failure:5），
-    # 避免 DB 配置错误导致的无休止 crash 循环刷日志
-    restart: on-failure:5
+    # 恢复引擎重启前运行的服务。启动失败最多重试 5 次，耗尽后保持 unhealthy。
+    command: ["node", "compose-start.mjs", "backend", "apps/backend/dist/apps/backend/src/main"]
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:8743/api/v1/health"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 20s
     environment:
       NODE_ENV: production
+      # The published socket and the gateway trust check must use the same bind address.
+      CHAMBER_REMOTE_COMPOSE_BIND: ${CHAMBER_API_BIND_IP:-127.0.0.1}
+      # RH-32: monitor the same read-only publication roots as Web Next.
+      CHAMBER_CONNECTOR_DIR: /srv/chamber/connector
+      CHAMBER_LINUX_CONNECTOR_DIR: /srv/chamber/linux-x64
+      CHAMBER_MACOS_CONNECTOR_DIR: /srv/chamber/macos-arm64
+      # Named private state survives image/container replacement; never store transfer files in dist.
+      DOC_TRANSFER_DIR: /var/lib/agent-chamber/doc-transfers
+      DOC_TRANSFER_STORAGE_OWNER: ${DOC_TRANSFER_STORAGE_OWNER:-}
+      DOC_TRANSFER_PUBLIC_ORIGIN: ${DOC_TRANSFER_PUBLIC_ORIGIN:-http://localhost:8742}
+      DOC_TRANSFER_PUBLIC_API_BASE_URL: ${DOC_TRANSFER_PUBLIC_API_BASE_URL:-${NEXT_PUBLIC_API_URL:-http://localhost:8743/api/v1}}
+      DOC_TRANSFER_WORKER_ENABLED: ${DOC_TRANSFER_WORKER_ENABLED:-true}
+      DOC_TRANSFER_RETENTION_SECONDS: ${DOC_TRANSFER_RETENTION_SECONDS:-86400}
+      DOC_TRANSFER_MAX_ARCHIVE_BYTES: ${DOC_TRANSFER_MAX_ARCHIVE_BYTES:-268435456}
+      DOC_TRANSFER_MAX_EXPANDED_BYTES: ${DOC_TRANSFER_MAX_EXPANDED_BYTES:-536870912}
+      DOC_TRANSFER_MAX_ENTRY_BYTES: ${DOC_TRANSFER_MAX_ENTRY_BYTES:-33554432}
+      DOC_TRANSFER_MAX_MANIFEST_BYTES: ${DOC_TRANSFER_MAX_MANIFEST_BYTES:-16777216}
+      DOC_TRANSFER_MAX_ENTRIES: ${DOC_TRANSFER_MAX_ENTRIES:-10000}
+      DOC_TRANSFER_MAX_PART_BYTES: ${DOC_TRANSFER_MAX_PART_BYTES:-5242880}
       DB_HOST: postgres
       DB_PORT: 5432
       # DB_* 插值自 .env（默认值与原硬编码值一致，无 .env 时行为不变）
       DB_USERNAME: ${DB_USERNAME:-chamber}
       DB_PASSWORD: ${DB_PASSWORD:-chamber_password}
       DB_NAME: ${DB_DATABASE:-agent_chamber}
+      # 仅透传已配置的运行池超时，默认值和 0 的语义由 pg-session-defaults.ts 维护。
+      PG_STATEMENT_TIMEOUT_MS:
+      PG_IDLE_IN_TRANSACTION_TIMEOUT_MS:
+      PG_CONNECT_TIMEOUT_MS:
+      PG_POOL_IDLE_TIMEOUT_MS:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      # 旧模板的宿主 JWT_EXPIRES_IN=7d 从未传给容器，升级时仍默认 2h。
+      JWT_EXPIRES_IN: ${CHAMBER_COMPOSE_JWT_EXPIRES_IN:-2h}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-me-in-production-refresh}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
       # 附件签名 URL 密钥（v1.75 起后端 fail-fast 必填且须异于 JWT_SECRET；setup.sh 对
       # fresh install 自动换成强随机——v1.83.0 冒烟抓获：本键缺传 + 未生成 = 全新安装必崩）
       ATTACHMENT_URL_SECRET: ${ATTACHMENT_URL_SECRET:-change-me-to-a-random-32-char-string-attachment-url}
@@ -90,6 +124,10 @@ services:
       # 空串由代码回落缺省（model 键尤其依赖 `?.trim() ||`：空串当请求 model 会 422）。
       # ⚠️ 逐键显式透传：往代码加键却漏加这里的行 = 容器里该键**永远不存在**（.env 设了也没用，
       # 静默吃缺省）——v1.83.0 的 ATTACHMENT_URL_SECRET 漏透传即此坑同族。
+      # Diagram startup caps must enter the container before Node imports the constants.
+      DIAGRAM_VALIDATE_IP_LIMIT: ${DIAGRAM_VALIDATE_IP_LIMIT:-120}
+      DIAGRAM_VALIDATE_ACTOR_LIMIT: ${DIAGRAM_VALIDATE_ACTOR_LIMIT:-30}
+      DIAGRAM_RENDER_MAX_CONCURRENCY: ${DIAGRAM_RENDER_MAX_CONCURRENCY:-2}
       JUDGMENT_PROVIDER: ${JUDGMENT_PROVIDER:-}
       TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
       TYPESAFE_BASE_URL: ${TYPESAFE_BASE_URL:-}
@@ -123,6 +161,9 @@ services:
       # （告警推送 = notify `system_alert` 类别，治理面是 NOTIFY_ENABLED，无独立键）。
       # ⚠️ 逐键显式透传（理由同上：加键漏行 = 容器里该键永远不存在，.env 设了也没用）
       MEMORY_HEALTH_PROBE_ENABLED: ${MEMORY_HEALTH_PROBE_ENABLED:-}
+      # Only automatic bootstrap recovery. Preserve explicit empty values so strict configuration rejects them.
+      # Re-enabling at the next startup requires original-business authorization; engine reads/explicit verbs remain configured.
+      MEMORY_STARTUP_RECOVERY_ENABLED: ${MEMORY_STARTUP_RECOVERY_ENABLED-true}
       # 通知出口（一期；**可选出口，缺省关闭**）。⚠️ 逐键显式透传（理由同上：加键漏行 =
       # 容器里该键永远不存在，.env 设了也没用）。空串由代码回落缺省 / 视为关闭；
       # 但 production + NOTIFY_ENABLED=true 缺飞书四键或 owner 名单会 fail-fast（见 .env.example）。
@@ -147,8 +188,13 @@ services:
       NOTIFY_PLATFORM_RATE_WINDOW_SECONDS: ${NOTIFY_PLATFORM_RATE_WINDOW_SECONDS:-}
       NOTIFY_HTTP_TIMEOUT_MS: ${NOTIFY_HTTP_TIMEOUT_MS:-}
       NOTIFY_SYSTEM_ALERT_MAX_PER_HOUR: ${NOTIFY_SYSTEM_ALERT_MAX_PER_HOUR:-}
+    volumes:
+      - doc_transfer_data:/var/lib/agent-chamber/doc-transfers
+      - "${CHAMBER_CONNECTOR_DIR:-connector_releases}:/srv/chamber/connector:ro"
+      - "${CHAMBER_LINUX_CONNECTOR_DIR:-connector_linux_releases}:/srv/chamber/linux-x64:ro"
+      - "${CHAMBER_MACOS_CONNECTOR_DIR:-connector_macos_releases}:/srv/chamber/macos-arm64:ro"
     ports:
-      - "8743:8743"
+      - "${CHAMBER_API_BIND_IP:-127.0.0.1}:8743:8743"
     depends_on:
       postgres:
         condition: service_healthy
@@ -169,13 +215,22 @@ services:
         NPM_REGISTRY: ${NPM_REGISTRY:-}
     container_name: chamber-web
     restart: unless-stopped
+    # RH-05a · 发布包独立于 Web 镜像。未指定宿主目录时空卷返回 404，旧版配对仍可用。
+    environment:
+      CHAMBER_CONNECTOR_DIR: /srv/chamber/connector
+      CHAMBER_LINUX_CONNECTOR_DIR: /srv/chamber/linux-x64
+      CHAMBER_MACOS_CONNECTOR_DIR: /srv/chamber/macos-arm64
+    volumes:
+      - "${CHAMBER_CONNECTOR_DIR:-connector_releases}:/srv/chamber/connector:ro"
+      - "${CHAMBER_LINUX_CONNECTOR_DIR:-connector_linux_releases}:/srv/chamber/linux-x64:ro"
+      - "${CHAMBER_MACOS_CONNECTOR_DIR:-connector_macos_releases}:/srv/chamber/macos-arm64:ro"
     ports:
       - "8742:8742"
     depends_on:
       - backend
 
   # MCP 入口（agent 直连）：从 backend Swagger 动态生成 80+ tools（当前实测 82）
-  # backend 未就绪时启动会失败，由 restart 策略自动重试
+  # 引擎重启不会重新评估 depends_on。等 API 就绪后再加载工具清单。
   mcp:
     build:
       context: .
@@ -184,12 +239,23 @@ services:
         APK_MIRROR: ${APK_MIRROR:-}
         NPM_REGISTRY: ${NPM_REGISTRY:-}
     container_name: chamber-mcp
+    init: true
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:8745/health"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 20s
     ports:
       - "8745:8745"
     depends_on:
       - backend
 
 volumes:
+  connector_linux_releases:
+  connector_macos_releases:
+  connector_releases:
+  doc_transfer_data:
   postgres_data:
   minio_data:

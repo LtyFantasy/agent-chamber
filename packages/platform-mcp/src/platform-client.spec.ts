@@ -1,9 +1,15 @@
 /**
  * PlatformApiClient 单元测试
  *
- * 覆盖：信封剥壳、4xx 归一化、网络错误、三种 auth header 构造、默认 timeout。
+ * 覆盖：信封剥壳、4xx 归一化、网络错误、三种 auth header 构造、默认 timeout、
+ * MCP 流量标识两头注入（含 V8「automcp 单实例」证据组）。
+ *
+ * 注：`@agent-chamber/automcp` / `@agent-chamber/shared` 在测试期解析到各自的 src 入口
+ * （不依赖 `dist/` 构建产物，理由与两处映射见 jest.config.js）；V8 组因此改为用
+ * 包链接 realpath + manifest 入口字段取证「生产仍加载同一份 automcp dist」。
  */
 
+import fs from 'fs';
 import path from 'path';
 import { PlatformApiClient, PlatformApiError } from './platform-client';
 import axios from 'axios';
@@ -388,11 +394,45 @@ describe('V8：automcp ALS 实例同一性（跨包）', () => {
   });
 
   it('运行时依赖解析到 automcp 包本体（而非第二份副本）', () => {
-    // 生产中 automcp 与 platform-mcp 由 node_modules 同一 realpath 加载同一模块实例，
-    // ALS 才成立；解析到别的路径（如另装的副本）就等于第二份 ALS
-    expect(require.resolve('@agent-chamber/automcp')).toContain(
-      path.join('packages', 'automcp', 'dist', 'index.js'),
+    // 原断言（B0506 之前）= `require.resolve('@agent-chamber/automcp')` 必须包含
+    // `packages/automcp/dist/index.js`。它要证明的是「platform-mcp 与 automcp 解析到
+    // 同一份 automcp，不存在第二份副本（第二份 ALS）」，而字面上的 `dist` 只是当时的
+    // 取证形态：靠 dist 存在才成立，于是整包 54 个 spec 在无构建的新 clone 上加载期全灭。
+    // 现在把同一性质拆成**不依赖构建产物**的两条（合起来 ⇒ 旧断言的同值结论）：
+    //   ① pnpm 为 platform-mcp 建立的包链接 realpath = 工作区 automcp 包目录
+    //      —— 这正是 Node 生产解析的起点，也是「第二份副本」唯一能藏身的地方；
+    //      它直接读文件系统，不受本包 jest 的 moduleNameMapper 影响（映射改不动它）；
+    //   ② 测试期 specifier 的 realpath 落在同一个包目录内
+    //      —— 被测 src（映射目标）与生产 dist 属于同一个包，不是两份。
+    const platformMcpDir = path.join(__dirname, '..');
+    const workspaceAutomcpRealpath = fs.realpathSync(path.join(platformMcpDir, '..', 'automcp'));
+
+    // ① 包链接（生产解析的起点）指向工作区包本体
+    expect(
+      fs.realpathSync(path.join(platformMcpDir, 'node_modules', '@agent-chamber', 'automcp')),
+    ).toBe(workspaceAutomcpRealpath);
+
+    // ② 测试期解析到的入口在同一包目录内
+    expect(fs.realpathSync(require.resolve('@agent-chamber/automcp'))).toContain(
+      workspaceAutomcpRealpath + path.sep,
     );
+  });
+
+  it('生产入口仍是 automcp 的 dist（测试期源码映射没有改动生产解析）', () => {
+    // 接上一条 ①②：包本体已锁定，剩下的唯一分叉是「该包的入口字段指向哪里」。
+    // Node 生产解析 = package.json#main（无 exports 时）；把这两项钉死，
+    // ①+②+本条 ⇒ `require.resolve('@agent-chamber/automcp')` 在生产进程里仍等于
+    // `<workspace>/packages/automcp/dist/index.js`，与旧断言同值。
+    // 用未被 moduleNameMapper 匹配的子路径取证，读到的就是 Node 实际会读的那份 manifest。
+    const manifestPath = require.resolve('@agent-chamber/automcp/package.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      main?: string;
+      exports?: unknown;
+    };
+
+    expect(manifest.main).toBe('dist/index.js');
+    // `exports` 一旦出现就会接管入口解析、令 main 失效；出现时必须重新取证而非沿用本条
+    expect(manifest.exports).toBeUndefined();
   });
 
   it('包入口建立的上下文，platform-client 能读到（同一实例的行为证据）', async () => {

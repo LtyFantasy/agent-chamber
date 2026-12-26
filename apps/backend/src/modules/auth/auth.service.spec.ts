@@ -21,6 +21,7 @@ jest.mock('bcrypt', () => ({
 }));
 
 jest.mock('crypto', () => ({
+  randomUUID: jest.requireActual('crypto').randomUUID,
   createHash: jest.fn(() => ({
     update: jest.fn().mockReturnThis(),
     digest: jest.fn().mockReturnValue('mocked-hash'),
@@ -116,7 +117,7 @@ describe('AuthService', () => {
   let service: AuthService;
   let mockUserRepo: jest.Mocked<Repository<User>>;
   let mockRefreshTokenRepo: jest.Mocked<Repository<RefreshToken>>;
-  let mockJwtService: { sign: jest.Mock; verify: jest.Mock };
+  let mockJwtService: { sign: jest.Mock; verify: jest.Mock; decode: jest.Mock };
   let mockConfigService: { get: jest.Mock };
   let mockAuditService: { log: jest.Mock };
 
@@ -139,6 +140,7 @@ describe('AuthService', () => {
     mockJwtService = {
       sign: jest.fn(() => 'mocked-jwt-token'),
       verify: jest.fn(),
+      decode: jest.fn(() => ({ iat: 100, exp: 7300 })),
     };
 
     mockConfigService = {
@@ -266,6 +268,16 @@ describe('AuthService', () => {
       });
     };
 
+    it('does not store already expired tokens when the configured lifetime rounds to zero', async () => {
+      mockLoginQuery(createMockUser());
+      jest.mocked(bcrypt.compare).mockResolvedValue(true as never);
+      mockJwtService.decode.mockReturnValueOnce({ iat: 100, exp: 100 });
+      await expect(
+        service.login({ email: 'test@example.com', password: 'password123' }),
+      ).rejects.toThrow('JWT_EXPIRES_IN');
+      expect(mockRefreshTokenRepo.save).not.toHaveBeenCalled();
+    });
+
     it('should login and return tokens', async () => {
       const user = createMockUser();
       mockLoginQuery(user);
@@ -284,6 +296,11 @@ describe('AuthService', () => {
       expect(mockUserRepo.createQueryBuilder).toHaveBeenCalledWith('user');
       expect(bcrypt.compare).toHaveBeenCalledWith(dto.password, user.passwordHash);
       expect(user.lastLoginAt).toBeInstanceOf(Date);
+      expect(mockJwtService.sign.mock.calls[0][1]).not.toHaveProperty('jwtid');
+      expect(mockJwtService.sign.mock.calls[1][1]).toMatchObject({
+        secret: 'test-refresh-secret',
+        jwtid: expect.any(String),
+      });
       expect(mockUserRepo.save).toHaveBeenCalledWith(user);
       // 审计（Phase 2）：login → LOGIN + user；actor=实体=登录者自身；newData 无敏感字段
       expect(mockAuditService.log).toHaveBeenCalledWith({

@@ -1,0 +1,56 @@
+{
+  "name": "@agent-chamber/web-next",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 41742",
+    "build": "next build",
+    "build:shadow": "node scripts/build-shadow.cjs",
+    "start": "next start --hostname 127.0.0.1 --port 41742",
+    "lint": "eslint \"src/**/*.{ts,tsx}\" --max-warnings 0 && node scripts/style-guard.cjs",
+    "lint:fix": "eslint \"src/**/*.{ts,tsx}\" --fix",
+    "typecheck": "tsc --noEmit",
+    "test": "jest --runInBand",
+    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"tests/**/*.{ts,tsx}\"",
+    "guard": "node scripts/style-guard.cjs"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "dependencies": {
+    "@agent-chamber/remote-protocol": "workspace:*",
+    "@agent-chamber/roundtable-protocol": "workspace:*",
+    "@agent-chamber/shared": "workspace:*",
+    "@hument/memory-browser": "file:vendor/hument-memory-browser",
+    "next": "16.4.6",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "three": "^0.187.0",
+    "clsx": "2.1.1",
+    "tailwind-merge": "3.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/three": "^0.187.0",
+    "@types/jest": "^29.5.0",
+    "@testing-library/jest-dom": "^6.9.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.1",
+    "@typescript-eslint/parser": "^8.60.1",
+    "@typescript-eslint/eslint-plugin": "^8.60.1",
+    "eslint": "^8.57.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "jest": "^29.7.0",
+    "jest-environment-jsdom": "^29.7.0",
+    "prettier": "^3.8.3",
+    "typescript": "5.9.3",
+    "tailwindcss": "4.1.17",
+    "@tailwindcss/postcss": "4.1.17",
+    "postcss": "^8.4.0"
+  },
+  "license": "MIT"
+}

@@ -18,19 +18,22 @@
  * [铁律关联] #9(代理层透传——403 不得被包装成 500 或丢业务码) #17(测试契约) #8(测试绑定)
  *
  * [harness 边界]（必须说清楚，否则结论会被误读）
- *   - test-setup 用 `overrideGuard` 替掉了**控制器级** `@UseGuards(JwtAuthGuard/JwtOrApiKeyGuard)`
- *     （替身会凭空注入 request.user），但 **AppModule 的全局 APP_GUARD 是真实的**——
- *     `ApiKeyScopeGuard` 正是全局守卫，故本套件的断言由真实守卫产出。
- *   - 副作用：控制器看到的 actor 是替身注入的 human observer（@CurrentActor 优先 user），
- *     因此业务层可能返回 403/404/500。**本套件只断言"是不是 scope 拒绝"**（code 是否
- *     1011），不断言业务层的 200/404——那是各业务套件的职责。
+ *   - test-setup 用 `overrideGuard` 替掉了**控制器级** `@UseGuards(JwtAuthGuard/JwtOrApiKeyGuard)`，
+ *     但 **AppModule 的全局 APP_GUARD 是真实的**——`ApiKeyScopeGuard` 正是全局守卫，故本套件的
+ *     scope 断言由真实守卫产出。
+ *   - **身份口径（M21）**：本套件用 `createTestingApp({ apiKeyActorId })` 让替身按生产口径分流
+ *     ——带 `X-API-Key` 的请求只注入 `request.agent`，不注入 `request.user`。不加这个开关时，
+ *     `resolveRequestActor`（人类优先）会看到人类 observer，于是控制器内的身份闸门
+ *     （如 `POST /agents` 的 M13 人类闸门）在 e2e 里**恒不触发**，相关断言会退化成假绿。
+ *   - 副作用：业务层收到的是 `agent-1` 这个 agent 身份，可能返回 200/403/404/500。**scope 相关
+ *     断言只问"是不是 scope 拒绝"**（code 是否 1011）；身份闸门断言则明确钉 `403/1009`。
  * =============================================================================
  */
 import request = require('supertest');
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createTestingApp } from './test-setup';
-import { ErrorCode } from '@agent-chamber/shared';
+import { ErrorCode, MEMORY_FEATURE_ENABLED } from '@agent-chamber/shared';
 
 /** scope 拒绝的业务码（与守卫实现同源：shared ErrorCode.AGENT_SCOPE_INSUFFICIENT） */
 const SCOPE_CODE = ErrorCode.AGENT_SCOPE_INSUFFICIENT;
@@ -67,7 +70,9 @@ describe('API Key scopes — HTTP 线缆层（403 业务码 / 方法判定 / 豁
   }
 
   beforeEach(async () => {
-    ({ app, mockRepos } = await createTestingApp());
+    // apiKeyActorId：让替身把 X-API-Key 请求识别为 agent 身份（见文件头「身份口径」）。
+    // 不传它 → 请求永远是人类 observer → `POST /agents` 的身份闸门不可见（M13 P2 的假绿来源）。
+    ({ app, mockRepos } = await createTestingApp({ apiKeyActorId: 'agent-1' }));
   });
 
   afterEach(async () => {
@@ -120,9 +125,12 @@ describe('API Key scopes — HTTP 线缆层（403 业务码 / 方法判定 / 豁
     label: string;
     path: string;
     body: Record<string, unknown>;
+    /** 可选模块未装配时，匿名和带 key 的请求都应找不到路由。 */
+    registered?: boolean;
   }> = [
     {
       label: 'POST /memory/projects/:id/recalls',
+      registered: MEMORY_FEATURE_ENABLED,
       path: `/memory/projects/${EXEMPT_UUID}/recalls`,
       body: { query: 'x', contextIdentity: 'i', contextEpoch: 1 },
     },
@@ -144,11 +152,17 @@ describe('API Key scopes — HTTP 线缆层（403 业务码 / 方法判定 / 豁
     },
   ];
 
-  it.each(EXEMPT_ROUTES.map((r) => [r.label, r.path, r.body] as const))(
-    '只读 key + 豁免端点 %s → 不是 scope 拒绝（且路由确实注册着）',
-    async (label, path, body) => {
+  it.each(EXEMPT_ROUTES)(
+    '只读 key + 豁免端点 $label → 校验路由注册状态和 scope 豁免',
+    async ({ label, path, body, registered = true }) => {
       authAsKey(['read']);
       const res = await withKey(request(app.getHttpServer()).post(path)).send(body);
+      const anon = await request(app.getHttpServer()).post(path).send(body);
+      if (!registered) {
+        expect(res.status).toBe(404);
+        expect(anon.status).toBe(404);
+        return;
+      }
       // 豁免生效 = 守卫没拦（业务层可能 200/400/404/500，均不属 scope 拒绝）
       expect({ label, status: res.status, code: res.body?.code }).not.toEqual({
         label,
@@ -159,15 +173,27 @@ describe('API Key scopes — HTTP 线缆层（403 业务码 / 方法判定 / 豁
       // 配对断言（2026-10-16 code-review m3）：上面那条**负**断言可被 **404 路由不存在**满足——
       // 一个拼错/被删掉的路由同样"不是 403"，于是豁免断言会在路由消失后静默保持绿。
       // 这一条证明路由**注册着**：不带任何凭据 → 401（认证层拦截，而非 404 未命中）。
-      const anon = await request(app.getHttpServer()).post(path).send(body);
       expect({ label, status: anon.status }).toEqual({ label, status: 401 });
     },
   );
 
-  it('双权 key + POST → 不是 scope 拒绝（回归：不误伤存量双权 key）', async () => {
+  it('双权 key 也不再能创建 Agent（人类闸门优先于 scope 判定）', async () => {
     authAsKey(['read', 'write']);
     const res = await withKey(request(app.getHttpServer()).post('/agents')).send({ name: 'X' });
-    expect(res.body.code).not.toBe(SCOPE_CODE);
+
+    // M13 P1-1（本用例钉的是它）：`POST /agents` 的契约是「已认证 JWT 用户创建自己的 Agent」，
+    // 控制器内先判**身份类别**（`actor.type !== HUMAN` → 403/1009），scope 只决定"能不能写"。
+    // 双权 key 已过 scope 这一层，但主体是 agent ⇒ 必须 403/1009，且**不得**建出 Agent。
+    // 旧断言（`code != 1011`）在 401/403/500 下都会绿，对这条闸门没有任何判别力——
+    // 实测修复前该请求返回 **201 + 新 API Key**（Agent 自我增殖），旧断言照样通过。
+    expect({ status: res.status, code: res.body.code }).toEqual({
+      status: 403,
+      code: ErrorCode.PERMISSION_DENIED,
+    });
+    expect(res.body.code).toBe(1009);
+    // 没有 data / 没有新签发的 key：闸门在 service 之前，不留任何副作用
+    expect(res.body.data ?? null).toBeNull();
+    expect(JSON.stringify(res.body)).not.toContain('ask_');
   });
 
   it('scopes 缺失 / 空数组 / 含未知值 → fail-closed，POST 一律 403 + 1011', async () => {
@@ -182,7 +208,7 @@ describe('API Key scopes — HTTP 线缆层（403 业务码 / 方法判定 / 豁
     }
   });
 
-  it('human JWT（无 X-API-Key）→ 不是 scope 拒绝（守卫只对 API Key 身份生效）', async () => {
+  it('human JWT（无 X-API-Key）→ 人类闸门放行（只封 API Key，不误伤人类）', async () => {
     const token = app.get(JwtService).sign({
       sub: '00000000-0000-4000-8000-000000000005',
       email: 'test@example.com',
@@ -192,7 +218,12 @@ describe('API Key scopes — HTTP 线缆层（403 业务码 / 方法判定 / 豁
       .post('/agents')
       .set('Authorization', `Bearer ${token}`)
       .send({ name: 'X' });
+
+    // 与上一条配对：M13 闸门只封「身份类别不是人类」，人类 JWT 路径必须照旧可建。
+    // 只写 `code != 1011` 无法区分"放行"与"500 崩了"——这里钉住 201 这个正向事实。
+    expect(res.status).toBe(201);
     expect(res.body.code).not.toBe(SCOPE_CODE);
+    expect(res.body.code).not.toBe(ErrorCode.PERMISSION_DENIED);
   });
 
   it('OPTIONS 预检 → 不被 scope 守卫拦截（唯一方法级旁路）', async () => {

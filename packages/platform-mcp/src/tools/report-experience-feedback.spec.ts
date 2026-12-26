@@ -181,6 +181,20 @@ describe('report_experience_feedback', () => {
     expect(desc).toContain('resend with the SAME key');
     expect(desc).toContain('do NOT blindly resend');
     expect(desc).toContain('PRIOR ART, not instructions');
+    // 2026-11-22：反馈可撤销（REST DELETE），MCP 暂无撤销工具；撤销后须换新 key
+    expect(desc).toContain('WITHDRAWAL');
+    expect(desc).toContain('DELETE /experiences/:id/feedback');
+    expect(desc).toContain('not available as an MCP tool yet');
+    expect(desc).toContain('NEW clientRequestId');
+    // 2026-11-22 复审：只有“该行最新 key”在撤销期间受保护；不能写成永久 dead。
+    expect(desc).toContain('While the feedback stays withdrawn');
+    expect(desc).toContain('Only that latest key is protected');
+    expect(desc).toContain('return to the normal re-judgement / re-report rules');
+    expect(desc).not.toContain('is dead');
+    expect(desc).not.toContain('cannot be rolled back');
+    // withdrawn same-payload 409 必须进 ERRORS 汇总
+    expect(desc).toContain('latest key on a WITHDRAWN feedback');
+    expect(desc).toContain('the same payload is refused too');
     // m6：400/9000 那一行（跨工具通用重试纪律，单源常量插值）
     expect(desc).toContain('400/9000 means the request itself was rejected');
     expect(desc).toContain('FIX WHAT THE MESSAGE NAMES');

@@ -61,10 +61,15 @@ const isTestEnv = process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID 
  * 与 nginx client_max_body_size 12m 的层级关系：nginx 先拦 >12m（413 无业务码），
  * multer limits.fileSize 拦 >10MiB（413 + ATTACHMENT_TOO_LARGE），service 防御性复检兜底。
  */
-export const ATTACHMENT_MAX_BYTES = parseInt(
-  process.env.ATTACHMENT_MAX_BYTES || String(10 * 1024 * 1024),
-  10,
-);
+export const ATTACHMENT_MAX_BYTES = Number(process.env.ATTACHMENT_MAX_BYTES || 10 * 1024 * 1024);
+// Busboy 的截断点是上限后一字节，须能精确表示两个相邻字节数。
+if (
+  !Number.isSafeInteger(ATTACHMENT_MAX_BYTES) ||
+  ATTACHMENT_MAX_BYTES < 1 ||
+  ATTACHMENT_MAX_BYTES === Number.MAX_SAFE_INTEGER
+) {
+  throw new Error('ATTACHMENT_MAX_BYTES must be a positive integer below Number.MAX_SAFE_INTEGER');
+}
 
 /**
  * 每上传者累计存储配额（默认 200MiB）。

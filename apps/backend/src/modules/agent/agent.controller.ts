@@ -15,7 +15,7 @@
  *
  * [详细踩坑]（最多 5 条）
  *   A3-2: GET /agents/:id/deletion-impact 的权限必须是 ensureCan 'delete'（与 DELETE 同权，
- *       调用者即删除者）——'read' 会向只读协作者泄露聚合计数（openTask/message/topic/seat）。
+ *       调用者即删除者）——'read' 会向只读协作者泄露聚合计数（openTask/message/topic）。
  *       见 plans/rictor-swamp-thing-hulkling.md R13
  *   AGENT-VISIBILITY: 非 admin 用户 ownerId 过滤导致 Board/Task 中看不到其他用户 Agent 名称（显示 ?）。
  *       修复：非 admin 不再强制 ownerId 过滤，改为返回全部 Agent 并在 controller 层 pick 公开字段，
@@ -26,6 +26,14 @@
  *             findOne/update/remove/resetKey/toggle/stats/heartbeat/keys/createKey/revokeKey
  *             全部加 ensureCan(agent, actor, 'write') 检查。
  *       见 memory/2026-06-05.md、memory/2026-06-06.md
+ *       **残余（2026-11-11 P1-1 收口）**：`POST /agents` 一直漏掉身份类别判定——
+ *       JwtAuthGuard 会真实认证 X-API-Key 并挂 request.agent（见 jwt-auth.guard.ts
+ *       关键不变量），所以 Agent 能自我增殖（新建 actors 行 + 签发新 key，且
+ *       ownerId = 自己的 actor id，人类 owner 链被伪造）。现加 HUMAN 闸门：
+ *       `actor.type !== ActorType.HUMAN` → 403 + code 1009（与 findAll 同形，
+ *       不追加 admin 限制以免改变既有 HUMAN 路径）。
+ *       教训：**新增端点时「认证」不等于「授权」**——类级 JwtAuthGuard 只证明
+ *       「你是谁」，human-only 端点必须自己再判一次 actor.type。
  *   AGENT-FIELD-WHITELIST: 新增/重命名响应字段只改 service + DTO，忘同步 pickPublicAgentFields 白名单——
  *       descriptionSnippet（2026-07-25, 339b64d）上线一个月实际不返回。
  *       白名单是响应字段的最后一道裁剪：字段变更必须三处同改（service 产出 + 共享 DTO +
@@ -166,7 +174,30 @@ export class AgentController {
   @Post()
   @ApiOperation({ summary: 'Create agent', description: 'Create a new agent' })
   @ApiResponse({ status: 201, description: 'Agent created successfully' })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Caller identity is not a human user (API Key / agent identity cannot create agents); code 1009 PERMISSION_DENIED',
+  })
   async create(@CurrentActor() actor: UnifiedActor, @Body() dto: CreateAgentDto) {
+    // 人类闸门（P1-1）：本端点契约是「已认证的 JWT 用户创建自己的 Agent」
+    // （线上 docs/api-definition.md §5.2「认证要求 = JWT Bearer」）。JwtAuthGuard
+    // 对 X-API-Key 做**真实**认证并挂 request.agent（见 jwt-auth.guard.ts），所以
+    // API Key 主体也能走到这里——不拦的后果是 Agent 自我增殖：每次调用新建一个
+    // actors 行 + 签发一把新 API Key，且 ownerId = 它自己的 actor id，人类 owner
+    // 链被伪造，越权面随调用次数无限增长。
+    // 判定与 findAll 同形（看身份类型，不读原始 header，语义等价且不依赖 guard
+    // 实现）；错误码复用 1009 —— 其定义就是「你的身份类别本就不该调这个端点」
+    // （packages/shared/src/enums ErrorCode.PERMISSION_DENIED 注释）。
+    // 刻意不追加 admin 限制：既有 HUMAN 路径（任意 JWT 用户可建自己的 Agent）
+    // 保持不变，本批只封身份类别。
+    // `!== HUMAN` 同时兜住 null actor（@CurrentActor 无身份时返回 null）——fail-closed。
+    if (actor?.type !== ActorType.HUMAN) {
+      throw new ForbiddenException({
+        message: 'Permission denied: only human users can create agents',
+        code: ErrorCode.PERMISSION_DENIED,
+      });
+    }
     const { apiKey, ...agent } = await this.agentService.create(actor.id, dto);
     // 审计（Phase 2）：CREATE + agent；newData 白名单 {agentId, name, status}（决策 6）
     // status 是 Agent 的 actor 代理 getter——TS spread 类实例不保留 getter 类型，
@@ -537,7 +568,7 @@ export class AgentController {
   @ApiOperation({
     summary: 'Get agent deletion impact',
     description:
-      'Get deletion impact counts (open tasks, messages, topics, roundtable seats) for the delete-confirmation dialog. ' +
+      'Get deletion impact counts (open tasks, messages, topics) for the delete-confirmation dialog. ' +
       'Permission = same as DELETE (caller is the one who would delete): aggregate counts are not exposed to read-only collaborators.',
   })
   @ApiParam({ name: 'id', description: 'Agent ID (UUID)', type: String })

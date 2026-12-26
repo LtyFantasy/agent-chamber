@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { validateSync } from 'class-validator';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AdminUserController } from './admin-user.controller';
 import { UserService } from './user.service';
@@ -9,6 +11,7 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator';
 
 describe('AdminUserController', () => {
+  let moduleRef: TestingModule;
   let controller: AdminUserController;
   let service: typeof mockService;
 
@@ -20,7 +23,7 @@ describe('AdminUserController', () => {
   };
 
   beforeEach(async () => {
-    const moduleRef: TestingModule = await Test.createTestingModule({
+    moduleRef = await Test.createTestingModule({
       controllers: [AdminUserController],
       providers: [{ provide: UserService, useValue: mockService }],
     })
@@ -95,6 +98,43 @@ describe('AdminUserController', () => {
   });
 
   describe('createByAdmin', () => {
+    it('publishes the same constraints and status codes as POST /admin/users', async () => {
+      const app = moduleRef.createNestApplication();
+      try {
+        const spec = SwaggerModule.createDocument(app, new DocumentBuilder().build());
+        const responses = spec.paths['/admin/users'].post!.responses;
+        expect(Object.keys(responses).sort()).toEqual(['201', '400', '401', '403', '409']);
+        expect(spec.components?.schemas?.CreateUserByAdminDto).toMatchObject({
+          properties: {
+            name: { minLength: 1, maxLength: 100 },
+            password: { minLength: 8, maxLength: 128 },
+            role: { enum: [UserRole.ADMIN, UserRole.EDITOR], default: UserRole.EDITOR },
+          },
+        });
+      } finally {
+        await app.close();
+      }
+    });
+
+    it('accepts both length boundaries and optional editor, rejects obsolete role and overflow', () => {
+      const dto = Object.assign(new CreateUserByAdminDto(), {
+        email: 'newuser@example.com',
+        name: 'N',
+        password: 'x'.repeat(8),
+      });
+      expect(validateSync(dto)).toEqual([]);
+      dto.name = 'N'.repeat(100);
+      dto.password = 'x'.repeat(128);
+      dto.role = UserRole.EDITOR;
+      expect(validateSync(dto)).toEqual([]);
+      Object.assign(dto, { role: 'user', name: 'N'.repeat(101), password: 'x'.repeat(129) });
+      expect(
+        validateSync(dto)
+          .map((error) => error.property)
+          .sort(),
+      ).toEqual(['name', 'password', 'role']);
+    });
+
     it('should create user successfully for admin', async () => {
       const result = {
         id: 'user-new',

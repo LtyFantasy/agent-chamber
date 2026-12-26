@@ -3,5 +3,5 @@ import { UpdateMilestoneInput } from '@agent-chamber/shared';
 import { CreateMilestoneDto } from './create-milestone.dto';
 
 export class UpdateMilestoneDto
-  extends PartialType(CreateMilestoneDto)
+  extends PartialType(CreateMilestoneDto, { skipNullProperties: false })
   implements UpdateMilestoneInput {}

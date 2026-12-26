@@ -47,7 +47,6 @@ import {
   EXPERIENCE_QUERY_MAX_LENGTH,
   EXPERIENCE_SEARCH_DEBOUNCE_MS,
   experienceActorLabel,
-  experiencePagination,
   type ExperienceListFilters,
 } from '@/lib/experience';
 import { parseEnumParam, parseUuidParam } from '@/lib/utils';
@@ -201,11 +200,15 @@ export default function ExperiencesPage() {
     return facets?.byQuality?.[value] ?? 0;
   };
 
-  const pagination = experiencePagination(
-    data?.total ?? 0,
-    page,
-    data?.pageSize ?? EXPERIENCE_DEFAULT_PAGE_SIZE,
-  );
+  /**
+   * 分页派生量**直读服务端**（B0801 契约收口）：`totalPages` / `hasNext` / `hasPrev`
+   * 由后端 `buildPaginatedResponse` 产出，前端不再 `Math.ceil` 二次派生——两处各算
+   * 一份迟早会漂移（尤其 `total=0` 时旧前端口径给 1、服务端给 0）。
+   * `?? 0` / `?? false` 只覆盖首屏 `data === undefined` 的加载态，不是兜底计算。
+   */
+  const totalPages = data?.totalPages ?? 0;
+  const hasPrev = data?.hasPrev ?? false;
+  const hasNext = data?.hasNext ?? false;
   const items = data?.items ?? [];
 
   /** 过滤项变更后统一回第 1 页（分页与过滤联动，避免空页） */
@@ -600,12 +603,12 @@ export default function ExperiencesPage() {
             ))}
           </div>
 
-          {/* 分页：后端只给 items/total/page/pageSize，totalPages/hasNext 由前端派生 */}
+          {/* 分页：totalPages/hasNext/hasPrev 均为服务端字段（B0801 契约收口），前端不派生 */}
           <div className="flex items-center justify-between">
             <span className="text-sm text-muted-foreground" data-testid="experience-pagination">
               {t('pagination', {
                 page,
-                totalPages: pagination.totalPages,
+                totalPages,
                 pageSize: data?.pageSize ?? EXPERIENCE_DEFAULT_PAGE_SIZE,
                 total: data?.total ?? 0,
               })}
@@ -616,7 +619,7 @@ export default function ExperiencesPage() {
                 size="sm"
                 data-testid="experience-prev-page"
                 aria-label={t('paginationPrev')}
-                disabled={!pagination.hasPrev}
+                disabled={!hasPrev}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -626,7 +629,7 @@ export default function ExperiencesPage() {
                 size="sm"
                 data-testid="experience-next-page"
                 aria-label={t('paginationNext')}
-                disabled={!pagination.hasNext}
+                disabled={!hasNext}
                 onClick={() => setPage((p) => p + 1)}
               >
                 <ChevronRight className="h-4 w-4" />

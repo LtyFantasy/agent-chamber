@@ -15,6 +15,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './_temp-db';
@@ -25,13 +26,12 @@ const SPACE_ID = 'e1e1e1e1-0000-4000-8000-0000000000c1';
 const ACTOR_ID = 'e1e1e1e1-0000-4000-8000-0000000000c2';
 const DOC_ID = 'e1e1e1e1-0000-4000-8000-0000000000c3';
 
-describe('元语法字符 + 真实 lexeme 样本端到端（真 PG）', () => {
+describeTempDb('元语法字符 + 真实 lexeme 样本端到端（真 PG）', () => {
   let handle: TempDbHandle;
   jest.setTimeout(300_000);
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('metasyntax');
-    if (!handle.available) return;
     await handle.db?.query(
       `INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`,
       [SPACE_ID, 'metasyntax-pending-fixture', `meta-${process.pid}`, ACTOR_ID],
@@ -93,7 +93,6 @@ describe('元语法字符 + 真实 lexeme 样本端到端（真 PG）', () => {
   ])(
     '① 样本 %s：编译 → @@ 命中（无 42601）',
     async (q: string, content: string, position: number) => {
-      if (!handle.available) return;
       await addSection(position, content);
       await expect(tsHit(position, q)).resolves.toBe(true);
     },
@@ -108,7 +107,6 @@ describe('元语法字符 + 真实 lexeme 样本端到端（真 PG）', () => {
    * - 失败含义: 单引号未双写 ⇒ tsquery 语法错误（42601）或引号截断词项
    */
   it("② 含单引号词项：it's 双写发射命中", async () => {
-    if (!handle.available) return;
     await addSection(2, `it's a lexeme with apostrophe`);
     const compiled = compileQuery(`it's`);
     expect(compiled.tsquery).toBe(`'it''s'`); // 双写形态（契约单测钉死）
@@ -131,7 +129,6 @@ describe('元语法字符 + 真实 lexeme 样本端到端（真 PG）', () => {
     ['/r/machinelearning/)!', 203],
     ['(https://platform.example.com/docs)', 204],
   ])('③ 真实形状 %s：单引号发射路径命中', async (shape: string, position: number) => {
-    if (!handle.available) return;
     await addSection(position, `路径 ${shape} 出现在部署文档`);
     await expect(tsHit(position, shape)).resolves.toBe(true);
   });

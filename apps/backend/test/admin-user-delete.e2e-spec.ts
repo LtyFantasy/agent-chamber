@@ -46,7 +46,7 @@
  *   UserService）——服务回退由 ① 拦截（修复前 afterList.total 为 1 而非 0）。
  *
  * 环境约定（同 task-list-projection / deleted-actor-projection 套件）：本地开发库
- * chamber-postgres（localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，
+ * chamber-postgres（localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，
  * afterAll 按 FK 依赖逆序硬删兜底清理（含本套件写出的 audit_logs 行）。
  * ⚠️ 不 mock bcrypt：createByAdmin 走真实 hash（test-setup.ts 的 jest.mock('bcrypt')
  * 只作用于导入它的文件，本套件不导入 test-setup，故为真实现）。
@@ -63,15 +63,8 @@ import { Actor } from '../src/database/entities/actor.entity';
 import { User } from '../src/database/entities/user.entity';
 import { Agent } from '../src/database/entities/agent.entity';
 import { AuditLog } from '../src/database/entities/audit-log.entity';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `ul-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -85,9 +78,8 @@ const runSuffix = (): string => `ul-${Date.now()}-${Math.random().toString(36).s
  */
 const SENTINEL_ADMIN_ID = '00000000-0000-4000-8000-00000000ad11';
 
-describe('admin 用户列表软删过滤（LEFTJOIN-SOFTDEL）— 真实 PG 集成', () => {
+describeDb('admin 用户列表软删过滤（LEFTJOIN-SOFTDEL）— 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let userService: UserService;
 
   /** 本运行创建的用户 id（afterAll 按 FK 依赖逆序硬删兜底） */
@@ -104,15 +96,7 @@ describe('admin 用户列表软删过滤（LEFTJOIN-SOFTDEL）— 真实 PG 集�
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[admin-user-delete e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 与生产同构直连：UserService 只依赖 (userRepo, auditService)
     const actorProfileService = new ActorProfileService(
@@ -129,7 +113,6 @@ describe('admin 用户列表软删过滤（LEFTJOIN-SOFTDEL）— 真实 PG 集�
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 审计行（本套件写出的：entity_id ∈ 建出的用户 或 actor_id = 哨兵 admin）
     for (const id of createdUserIds) {
       await ds.getRepository(AuditLog).delete({ entityId: id });
@@ -156,7 +139,6 @@ describe('admin 用户列表软删过滤（LEFTJOIN-SOFTDEL）— 真实 PG 集�
   }
 
   it('建号 → 两个列表可见；删除 → 两个列表消失；二次删除 404', async () => {
-    if (!dbAvailable) return;
     const { id, email } = await createUserViaAdminService();
 
     // ① 反证：删之前两个列表都能看到（否则"删后消失"可能只是列表恒空）
@@ -189,7 +171,6 @@ describe('admin 用户列表软删过滤（LEFTJOIN-SOFTDEL）— 真实 PG 集�
   }, 30000);
 
   it('删除只写 actors.deleted_at（软删，行仍在）+ leftJoin 写法的根因复现', async () => {
-    if (!dbAvailable) return;
     const { id } = await createUserViaAdminService();
     await userService.deleteByAdmin(id, SENTINEL_ADMIN_ID);
 

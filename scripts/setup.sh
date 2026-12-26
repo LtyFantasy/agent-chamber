@@ -8,8 +8,10 @@
 #   3. docker compose up -d --build（postgres + backend + web + mcp）
 #   4. 等待 backend 健康检查通过（ migrations 与首个 admin 由 backend 启动时自动完成）
 #   5. 打印访问入口与 admin 凭据
+#   6. 同步本版本的签名 Connector 安装包（自定义目录仍由站点维护）
 #
 # 非交互用法（CI / 自动化）：
+#   ./scripts/setup.sh --cn   # 仅本次构建使用国内镜像；已有自定义源优先
 #   ADMIN_EMAIL=you@example.com ADMIN_PASSWORD=your-password ./scripts/setup.sh
 #   TYPESAFE_API_KEY=<TypeSafe 官方 key> ./scripts/setup.sh   # 顺带启用经验库判别（可选；见下）
 #
@@ -28,6 +30,22 @@ GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 info() { echo -e "${GREEN}[setup]${NC} $*"; }
 warn() { echo -e "${YELLOW}[setup]${NC} $*"; }
 fail() { echo -e "${RED}[setup] ERROR:${NC} $*" >&2; exit 1; }
+
+# Parse options before creating configuration or starting containers.
+# --cn is intentionally per-run; persistent custom build sources belong in .env.
+USE_CN_MIRRORS=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cn) USE_CN_MIRRORS=1; shift ;;
+    -h|--help)
+      echo 'Usage: setup.sh [--cn]'
+      echo '--cn uses CN build mirrors for this run; shell/.env custom values take priority.'
+      echo 'Persistent build sources can be configured in .env.'
+      echo 'Set CHAMBER_CONNECTOR_ASSETS_DIR=/absolute/path for offline assets, or CHAMBER_SKIP_CONNECTORS=1 to skip.'
+      exit 0 ;;
+    *) fail "未知参数: $1（--help 查看用法）" ;;
+  esac
+done
 
 # ---------- 1. 依赖检查 ----------
 command -v docker >/dev/null 2>&1 || fail "未找到 docker，请先安装 Docker"
@@ -51,7 +69,8 @@ set_env() { # set_env KEY VALUE —— 有则替换，无则追加
 }
 
 if [[ ! -f .env ]]; then
-  cp .env.example .env
+  # 写入凭据前就限制新文件的读取权限，保留已有文件权限和调用方的 umask。
+  (umask 077 && cp .env.example .env)
   info "已生成 .env（来自 .env.example）"
 fi
 
@@ -168,32 +187,63 @@ else
 fi
 unset TYPESAFE_KEY KEY_SOURCE PROVIDER_IN_ENV
 
-# ---------- 3.5 构建镜像源自动回落 ----------
-# 官方源（alpine CDN / npmjs）不通或过慢时自动把国内镜像写入 .env（compose 构建经
-# ${APK_MIRROR:-}/${NPM_REGISTRY:-} 插值拾取）。用户显式设置（shell env 或 .env
-# 已有非空值）时绝不覆盖；官方源通畅则保持默认零注入。
-# 背景：2026-08-28 v1.69.0 从零冒烟实测官方源 1-73KB/s 反复超时挂死，
-# aliyun apk 2.5MB/s / npmmirror 可用（详见线上 docs/integrations/oss-dual-repo.md §9.3）
-mirror_probe() { # mirror_probe URL → 0=通畅(≥100KiB/s) 1=不可达或过慢
-  local speed
-  speed="$(curl -sfL -o /dev/null -m 10 -w '%{speed_download}' "$1" 2>/dev/null)" || return 1
-  [[ -n "$speed" && "${speed%.*}" -ge 102400 ]]
+# ---------- 3.5 显式构建镜像源 ----------
+# Default stays on official sources with no speed probe or implicit regional choice.
+# Per-run --cn fills only missing settings; shell > effective target .env > --cn defaults.
+# Ask Compose whether the target's effective values are nonempty. The controlled
+# stdin model renders only two fixed markers, never URLs/credentials or the real stack.
+# config does not contact the daemon/pull scratch, and .env is never sourced/eval'ed.
+build_source_state() { # TARGET_DIR -> APK/NPM nonempty flags (0 or 1)
+  local directory="$1" rendered
+  local -a compose_args=(--project-directory "$directory" -p chamber-build-sources -f -)
+  [[ ! -f "$directory/.env" ]] || compose_args+=(--env-file "$directory/.env")
+  if ! rendered="$(
+    # An empty caller variable must not hide a nonempty .env value from Compose.
+    [[ -n "${APK_MIRROR:-}" ]] || unset APK_MIRROR
+    [[ -n "${NPM_REGISTRY:-}" ]] || unset NPM_REGISTRY
+    docker compose "${compose_args[@]}" config 2>/dev/null <<'YAML'
+services:
+  source_policy:
+    image: scratch
+    environment:
+      APK_CONFIGURED: "${APK_MIRROR:+configured}"
+      NPM_CONFIGURED: "${NPM_REGISTRY:+configured}"
+YAML
+  )"; then
+    fail "无法解析目标 .env 构建源配置（docker compose config 失败；请检查配置）"
+  fi
+  # Only parse our own marker lines, including Compose versions that quote scalars.
+  awk '
+    $1 == "APK_CONFIGURED:" { apk_seen=1; gsub(/["\047]/, "", $2); apk=($2 == "configured") }
+    $1 == "NPM_CONFIGURED:" { npm_seen=1; gsub(/["\047]/, "", $2); npm=($2 == "configured") }
+    END { if (!apk_seen || !npm_seen) exit 1; print apk+0, npm+0 }
+  ' <<< "$rendered" || fail "无法读取 Compose 构建源配置标记"
 }
-if [[ -z "${APK_MIRROR:-}" ]] && ! grep -q '^APK_MIRROR=.' .env; then
-  if mirror_probe "https://dl-cdn.alpinelinux.org/alpine/MIRRORS.txt"; then
-    info "alpine 官方源通畅，构建不注入镜像源"
+
+# Preserve Compose's own .env quoting/interpolation instead of exporting its raw text.
+# Only a caller's nonempty shell value or this run's missing-value default is exported.
+configure_build_source() { # KEY DEFAULT CONFIGURED -> effective value left for Compose
+  local key="$1" fallback="$2" configured="$3"
+  if [[ -n "${!key:-}" ]]; then
+    export "$key"
+  elif [[ "$configured" == 1 ]]; then
+    unset "$key"
   else
-    set_env APK_MIRROR "mirrors.aliyun.com"
-    warn "alpine 官方源不可达/过慢，已回落镜像 mirrors.aliyun.com（写入 .env，手动改值即可覆盖）"
+    printf -v "$key" '%s' "$fallback"
+    export "$key"
   fi
-fi
-if [[ -z "${NPM_REGISTRY:-}" ]] && ! grep -q '^NPM_REGISTRY=.' .env; then
-  if mirror_probe "https://registry.npmjs.org/"; then
-    info "npm 官方源通畅，构建不注入镜像源"
-  else
-    set_env NPM_REGISTRY "https://registry.npmmirror.com"
-    warn "npm 官方源不可达/过慢，已回落镜像 registry.npmmirror.com（写入 .env，手动改值即可覆盖）"
-  fi
+}
+
+SOURCE_STATE="$(build_source_state "$ROOT")"
+read -r APK_CONFIGURED NPM_CONFIGURED <<< "$SOURCE_STATE"
+if [[ "$USE_CN_MIRRORS" == 1 ]]; then
+  configure_build_source APK_MIRROR mirrors.aliyun.com "$APK_CONFIGURED"
+  configure_build_source NPM_REGISTRY https://registry.npmmirror.com "$NPM_CONFIGURED"
+  info "本次构建使用国内镜像缺省；已有自定义源优先，.env 不改写"
+else
+  configure_build_source APK_MIRROR '' "$APK_CONFIGURED"
+  configure_build_source NPM_REGISTRY '' "$NPM_CONFIGURED"
+  info "本次构建沿用自定义源或官方源；.env 不改写"
 fi
 
 # ---------- 4. 构建并启动 ----------
@@ -202,9 +252,16 @@ docker compose up -d --build
 
 # ---------- 5. 等待 backend 就绪 ----------
 info "等待 backend 健康检查（migrations 与 admin 初始化在此期间自动完成）..."
-HEALTH_URL="http://localhost:8743/api/v1/health"
+install_tag="${CHAMBER_INSTALL_TAG:-}"
+# 从当前项目容器内检查，避免宿主绑定地址或其他进程误导首装。
 for i in $(seq 1 100); do
-  if curl -sf "$HEALTH_URL" >/dev/null 2>&1; then
+  if docker compose exec -T backend node -e '
+    fetch("http://127.0.0.1:8743/api/v1/health", { signal: AbortSignal.timeout(3000) })
+      .then(async r => {
+        const { status, version } = await r.json();
+        if (!r.ok || status !== "ok" || (process.argv[1] && version !== process.argv[1])) process.exit(1);
+      }).catch(() => process.exit(1));
+  ' "${install_tag#v}" >/dev/null 2>&1; then
     break
   fi
   if [[ "$i" -eq 100 ]]; then
@@ -241,4 +298,10 @@ else
   echo -e "  经验库判别  : ${YELLOW}可选${NC}（当前关闭，录入/检索/评审不受影响）"
   echo -e "                启用 → 见 ${YELLOW}${ROOT}/.env${NC} 判别块：把 JUDGMENT_PROVIDER=none"
   echo -e "                改成 typesafe 并填 TYPESAFE_API_KEY，再 docker compose up -d backend"
+fi
+
+# Publish only after migration and the first-login instructions. If a release asset is
+# unavailable the site stays up, and the operator can retry without rebuilding it.
+if [[ -e scripts/connector-sync.sh || -e scripts/connector-release.json ]]; then
+  bash scripts/connector-sync.sh "${CHAMBER_INSTALL_TAG:-}"
 fi

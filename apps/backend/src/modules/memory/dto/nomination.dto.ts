@@ -53,6 +53,8 @@ import {
   Min,
   MaxLength,
   ValidateNested,
+  ValidateIf,
+  IsBoolean,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
@@ -249,4 +251,27 @@ export class QueryNominationsDto {
   @IsInt()
   @Min(1)
   pageSize?: number;
+}
+
+/** Existing retry endpoint: empty body continues; explicit reformation alone accepts potential new cost. */
+export class RetryMemoryNominationDto {
+  /** Defaults to continue; parent, producer, source and key are server-derived. */
+  @ApiPropertyOptional({
+    enum: ['continue', 'reform', 'retry_rejected'],
+    description:
+      'Empty/continue resumes existing work. reform requests the sole child of an acknowledged unknown parent; retry_rejected requests the sole child of a settled provider_rejected parent; validation_rejected parents are ineligible. Both explicit modes require confirmPotentialProviderCost=true; the Hub transaction decides final admission eligibility.',
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(['continue', 'reform', 'retry_rejected'])
+  mode?: 'continue' | 'reform' | 'retry_rejected';
+
+  /** Must be literal true for either explicit new-execution mode; forbidden with empty/continue. */
+  @ApiPropertyOptional({
+    type: Boolean,
+    description:
+      'Potential new Provider cost confirmation. Must be true with mode=reform or mode=retry_rejected; never implied by an empty request.',
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsBoolean()
+  confirmPotentialProviderCost?: boolean;
 }

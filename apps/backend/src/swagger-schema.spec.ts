@@ -1,12 +1,16 @@
-import { Controller, Post, Body } from '@nestjs/common';
+import { Controller, Post, Body, Get, Query } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { BatchCreateTasksDto } from './modules/task/dto/batch-create-tasks.dto';
 import { UpdateAgendaDto } from './modules/topic/dto/update-agenda.dto';
+import { FindListTasksQueryDto } from './modules/board/dto/find-list-tasks.dto';
+import { QueryTaskDto } from './modules/task/dto/query-task.dto';
+import { UpdateDocRouteDto } from './modules/docspace/dto/update-doc-route.dto';
 import { UpdateTaskDto } from './modules/task/dto/update-task.dto';
 import { AssignTaskDto } from './modules/task/dto/assign-task.dto';
 import { UpdateBoardListDto } from './modules/board/dto/update-board-list.dto';
 import { CreateTopicDto } from './modules/topic/dto/create-topic.dto';
+import { QueryDocTransferItemsDto } from './modules/docspace/dto/doc-transfer.dto';
 
 /**
  * 轻量 Controller，仅用于触发 Swagger 文档生成并校验 array-of-object DTO 的 schema。
@@ -14,6 +18,21 @@ import { CreateTopicDto } from './modules/topic/dto/create-topic.dto';
  */
 @Controller('swagger-test')
 class SchemaTestController {
+  @Get('tasks')
+  tasks(@Query() query: QueryTaskDto) {
+    return query;
+  }
+
+  @Get('column')
+  column(@Query() query: FindListTasksQueryDto) {
+    return query;
+  }
+
+  @Post('route')
+  route(@Body() dto: UpdateDocRouteDto) {
+    return dto;
+  }
+
   @Post('tasks/batch')
   batchCreate(@Body() dto: BatchCreateTasksDto) {
     return dto;
@@ -43,6 +62,12 @@ class SchemaTestController {
   createTopic(@Body() dto: CreateTopicDto) {
     return dto;
   }
+
+  /** Expose the real pagination DTO through GET query metadata without database dependencies. */
+  @Get('transfers/items')
+  transferItems(@Query() query: QueryDocTransferItemsDto) {
+    return query;
+  }
 }
 
 describe('Swagger Schema — array-of-object DTOs', () => {
@@ -62,6 +87,31 @@ describe('Swagger Schema — array-of-object DTOs', () => {
     await app.close();
     return document;
   }
+
+  it('accepts CSV status filters and explicit route clears for strict clients', async () => {
+    const { paths, components } = await buildDocument();
+    for (const path of ['/swagger-test/tasks', '/swagger-test/column']) {
+      const param = paths[path].get?.parameters?.find((p) => 'name' in p && p.name === 'status');
+      const schema = param && 'schema' in param ? param.schema : undefined;
+      expect(schema).toMatchObject({ type: 'string', pattern: expect.any(String) });
+      expect(schema).not.toHaveProperty('enum');
+      const pattern = new RegExp((schema as { pattern: string }).pattern);
+      for (const value of ['todo', 'all', 'review,done', '']) expect(value).toMatch(pattern);
+      for (const value of ['unknown', 'done,all', 'todo,bad']) expect(value).not.toMatch(pattern);
+    }
+    const route = components?.schemas?.UpdateDocRouteDto;
+    const props = route && 'properties' in route ? route.properties : undefined;
+    for (const field of [
+      'category',
+      'primaryHeadingPath',
+      'secondaryDocId',
+      'secondaryHeadingPath',
+      'codeEntry',
+    ]) {
+      expect(props?.[field]).toMatchObject({ type: 'string', nullable: true });
+    }
+    expect(props?.primaryDocId).not.toHaveProperty('nullable', true);
+  });
 
   it('BatchCreateTasksDto.tasks should be an array of objects (CreateTaskDto)', async () => {
     const document = await buildDocument();
@@ -113,6 +163,49 @@ describe('Swagger Schema — array-of-object DTOs', () => {
     expect(Object.keys(itemProperties ?? {})).toContain('title');
     expect(Object.keys(itemProperties ?? {})).toContain('status');
   });
+});
+
+describe('Swagger Schema — DocSpace transfer pagination query', () => {
+  // Query consumers need scalar numbers and omission defaults, not DTO initializer reflection as Object.
+  it.each([
+    { field: 'page', defaultValue: 1, maximum: undefined },
+    { field: 'pageSize', defaultValue: 50, maximum: 100 },
+  ])(
+    'GET $field is an optional numeric query parameter',
+    async ({ field, defaultValue, maximum }) => {
+      const module = await Test.createTestingModule({
+        controllers: [SchemaTestController],
+      }).compile();
+      const app = module.createNestApplication();
+
+      try {
+        const document = SwaggerModule.createDocument(
+          app,
+          new DocumentBuilder().setTitle('Test').build(),
+        );
+        const parameters = document.paths['/swagger-test/transfers/items'].get?.parameters ?? [];
+        const parameter = parameters.find(
+          (candidate) => 'in' in candidate && candidate.in === 'query' && candidate.name === field,
+        );
+        const expectedSchema = {
+          type: 'number',
+          default: defaultValue,
+          ...(maximum === undefined ? {} : { maximum }),
+        };
+
+        expect(parameter).toEqual(
+          expect.objectContaining({
+            name: field,
+            in: 'query',
+            required: false,
+            schema: expect.objectContaining(expectedSchema),
+          }),
+        );
+      } finally {
+        await app.close();
+      }
+    },
+  );
 });
 
 describe('Swagger Schema — nullable union DTO 字段', () => {

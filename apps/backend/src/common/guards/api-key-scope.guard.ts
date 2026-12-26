@@ -54,6 +54,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ErrorCode, type ApiKeyScope } from '@agent-chamber/shared';
+import { redactUrl } from '../utils/redact-url';
 import { AGENT_SCOPE_KEY } from '../decorators/agent-scope.decorator';
 import { hasScope, requiredScopeForMethod, resolveKeyScopes } from '../utils/api-key-scope';
 
@@ -105,7 +106,7 @@ export class ApiKeyScopeGuard implements CanActivate {
     this.logger.warn(
       `API Key scope 不足拒访：actor=${String(agent.id)} keyPrefix=${String(
         agent.keyPrefix ?? 'n/a',
-      )} method=${String(request.method)} path=${String(request.originalUrl ?? request.url)} required=${required} actual=${
+      )} method=${String(request.method)} path=${redactUrl(request.originalUrl ?? request.url)} required=${required} actual=${
         scopes === null ? '<invalid-or-missing>' : scopes.join('|')
       }`,
     );

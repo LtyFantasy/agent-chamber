@@ -5,6 +5,7 @@
  * （bundle 原样返回）、HTTP 失败透传、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { exportDocSpaceTool } from './export-doc-space';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -32,9 +33,7 @@ beforeEach(() => {
 describe('export_doc_space', () => {
   it('happy path：解析 spaceName 后调用导出端点，bundle 原样透传', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     const bundle = {
       formatVersion: 1,
       exportedAt: '2026-08-16T00:00:00.000Z',
@@ -75,7 +74,7 @@ describe('export_doc_space', () => {
 
   it('0 候选 → isError + availableNames，绝不静默挑选', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Other', slug: 'other' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Other', slug: 'other' }]));
 
     const result = await exportDocSpaceTool.handler({ spaceName: 'NoSuch' }, ctx());
 
@@ -89,12 +88,12 @@ describe('export_doc_space', () => {
 
   it('>1 候选 → isError + candidates（含匹配层），绝不静默挑选', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'My Docs Alpha', slug: 'my-docs-alpha' },
         { id: 'sp-2', name: 'My Docs Beta', slug: 'my-docs-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await exportDocSpaceTool.handler({ spaceName: 'My Docs' }, ctx());
 
@@ -108,9 +107,7 @@ describe('export_doc_space', () => {
 
   it('HTTP 失败（403 等）→ isError 透传 status/code，不包装', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(
       new PlatformApiError({
         status: 403,
@@ -144,9 +141,7 @@ describe('export_doc_space', () => {
     // v1.89.0-dev 批次 A：部分快照入口。透传证据 = request 第三参 params；
     // 缺省证据 = 第三参 undefined（不给后端挂多余的 query 面）
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       formatVersion: 2,
       docs: [],
@@ -170,9 +165,7 @@ describe('export_doc_space', () => {
     });
 
     const plain = mockRequest();
-    plain.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    plain.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     plain.mockResolvedValueOnce({ formatVersion: 2, docs: [] });
     await exportDocSpaceTool.handler({ spaceName: 'My Docs' }, ctx());
     expect(plain.mock.calls[1][2]).toBeUndefined();

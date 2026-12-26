@@ -16,6 +16,7 @@
  *   - 主文档: docs/architecture.md §3.2 (Attachments 模块 / GC)
  *   - 补充: docs/api-definition.md §16a — TTL 过期语义（410 / 扫前扫后 / 无恢复窗口）
  *   - 补充: docs/database.md — attachments 三轨 GC 与 idx_attachments_expires_gc
+ *   - 补充: plans/remote-harness-sessions-prototype.md §5.2 — Remote 独立归属，两类对象均须保护。
  *
  * [关键不变量]
  *   - 软删行查询必须显式取 deleted_at（select:false 列需 addSelect）
@@ -378,7 +379,7 @@ export class AttachmentGcService implements OnApplicationBootstrap {
    * "删除"分支，MinIO 对象时间戳由服务端生成、无法回拨成旧对象）。
    *
    * 判定：桶内对象 key 不在保护集内 **且** 年龄 ≥ graceMs → 删除。
-   * 保护集 = attachments 全表（withDeleted）的 objectKey + thumbKey 双列。
+   * 保护集 = attachments 全表（withDeleted）和 remote_attachments 的原图与缩略图。
    *
    * 竞态说明：保护集是列举前的快照，快照之后才插入的行其对象年龄必然 < grace
    * （对象先于行创建），因此不会被本轮删除——grace 一处同时兜住"在途上传"与
@@ -417,8 +418,21 @@ export class AttachmentGcService implements OnApplicationBootstrap {
     /** 被删 key 抽样（日志前 10 个——运维抽查清扫是否误伤的可见性入口） */
     const sampleKeys: string[] = [];
 
+    let remoteLoaded = false;
     for await (const object of this.storage.listObjects()) {
       scanned += 1;
+      // Same private bucket, independent ownership. Never treat a failed lookup as an empty set.
+      if (!remoteLoaded && object.key.startsWith('remote/')) {
+        const remote: { object_key: string; thumb_key: string | null }[] =
+          await this.attachmentRepo.query(
+            'SELECT object_key,thumb_key FROM remote_attachments WHERE object_key IS NOT NULL',
+          );
+        for (const item of remote) {
+          protectedKeys.add(item.object_key);
+          if (item.thumb_key) protectedKeys.add(item.thumb_key);
+        }
+        remoteLoaded = true;
+      }
       if (protectedKeys.has(object.key)) continue;
       if (!object.lastModified) {
         // 年龄不可证 = 不能删（凭未知年龄删数据是事故方向）

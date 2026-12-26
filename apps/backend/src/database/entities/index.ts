@@ -62,3 +62,25 @@ export { NotificationDelivery } from './notification-delivery.entity';
 // （`unbound_at`，不真删）+ 验证锚点（`last_test_address`）。deliveryEligible 谓词的单源
 // 与两个值域常量都在该实体文件里（`deliveryEligibleWhere()`）。
 export { UserNotificationChannel } from './user-notification-channel.entity';
+
+// Durable DocSpace transfer job and same-transaction phase receipts.
+export { DocSpaceTransfer } from './doc-space-transfer.entity';
+export { DocSpaceTransferItem } from './doc-space-transfer-item.entity';
+
+export { MemoryReformationExecution } from './memory-reformation-execution.entity';
+export {
+  RemotePairing,
+  RemoteAuthorization,
+  RemoteEndpointRecord,
+  RemoteRetiredInstallation,
+  RemoteEndpointCredential,
+} from './remote-endpoint.entity';
+export {
+  RemoteSessionRecord,
+  RemoteTurnRecord,
+  RemoteMessageRecord,
+  RemoteAttachmentRecord,
+  RemoteSessionEvent,
+  RemoteCommandRecord,
+  RemoteApprovalRecord,
+} from './remote-session.entity';

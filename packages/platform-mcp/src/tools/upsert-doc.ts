@@ -3,7 +3,7 @@
  * AGENT-HOOK | 修改本文件前必读
  * =============================================================================
  * [设计文档]
- *   - 主文档: plan §5 W5 (upsert_doc 契约)
+ *   - 主文档: docs/integrations/platform-mcp.md（upsert_doc 与空间解析）
  *   - 补充: plan §4.3 (文档写 API), plan §1.1-13 (source 隔离)
  *   - 本批次（2026-08-18 债 B forceRechunk）: inputSchema + body 透传 forceRechunk——
  *     hash 相同也强制重建 sections（修复 chunk 级元数据损坏），响应带 rechunked:true、
@@ -29,62 +29,10 @@
  */
 
 import type { CustomTool, CustomToolContext, ToolCallResult } from '@agent-chamber/automcp';
-import { DOC_SOURCE_NATIVE } from '@agent-chamber/shared';
+import { DOC_SOURCE_NATIVE, DOC_WRITE_MODES } from '@agent-chamber/shared';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
-
-// ---------------------------------------------------------------------------
-// 类型定义
-// ---------------------------------------------------------------------------
-
-interface DocSpaceListItem {
-  id: string;
-  name: string;
-  slug: string;
-  [key: string]: unknown;
-}
-
-// ---------------------------------------------------------------------------
-// 工具函数（照抄 create-task.ts）
-// ---------------------------------------------------------------------------
-
-function matchByLayers<T>(
-  needle: string,
-  candidates: T[],
-  keyFn: (c: T) => string,
-): { layer: number; matches: T[] } {
-  const lower = needle.toLowerCase();
-
-  const exact = candidates.filter((c) => keyFn(c).toLowerCase() === lower);
-  if (exact.length > 0) return { layer: 1, matches: exact };
-
-  const prefix = candidates.filter((c) => keyFn(c).toLowerCase().startsWith(lower));
-  if (prefix.length > 0) return { layer: 2, matches: prefix };
-
-  const substring = candidates.filter((c) => keyFn(c).toLowerCase().includes(lower));
-  return { layer: 3, matches: substring };
-}
-
-function resolutionFailureBody(err: unknown): Record<string, unknown> {
-  if (!(err instanceof Error)) {
-    return { message: String(err) };
-  }
-  const failure = err as Error & {
-    candidates?: unknown[];
-    options?: unknown[];
-    availableNames?: string[];
-    isAmbiguous?: boolean;
-    layer?: string;
-  };
-  return {
-    message: failure.message,
-    candidates: failure.candidates,
-    options: failure.options,
-    availableNames: failure.availableNames,
-    isAmbiguous: failure.isAmbiguous,
-    layer: failure.layer,
-  };
-}
+import { resolveSpaceId } from './_resolve-space';
 
 // ---------------------------------------------------------------------------
 // 工具定义
@@ -93,7 +41,7 @@ function resolutionFailureBody(err: unknown): Record<string, unknown> {
 /**
  * upsert_doc — 创建或更新文档
  *
- * 解析 spaceName → PUT /doc-spaces/:id/docs。
+ * 优先使用稳定的 spaceId，或解析 spaceName → PUT /doc-spaces/:id/docs。
  * source 固定 native，inputSchema 不暴露 source 参数。
  * 409 DOC_SOURCE_MISMATCH 透传结构化错误。
  */
@@ -101,8 +49,8 @@ export const upsertDocTool: CustomTool = {
   tool: {
     name: 'upsert_doc',
     description:
-      'Upsert a document in a DocSpace by spaceName + path. ' +
-      'Resolves spaceName via three-layer match. ' +
+      'Upsert a document in a DocSpace by spaceId or spaceName plus path. ' +
+      'Prefer a stable spaceId. Otherwise resolve spaceName across all visible pages. ' +
       'Source is fixed to "native" — the tool does not expose a source parameter. ' +
       'Returns {id, path, sectionCount, tokenEstimate, unchanged?, rechunked?, contentHash} — ' +
       'contentHash can be fed back as expectedContentHash on the next write (optimistic lock). ' +
@@ -120,9 +68,14 @@ export const upsertDocTool: CustomTool = {
     inputSchema: {
       type: 'object',
       properties: {
+        spaceId: {
+          type: 'string',
+          format: 'uuid',
+          description: 'DocSpace UUID. Takes precedence over spaceName and skips name lookup.',
+        },
         spaceName: {
           type: 'string',
-          description: 'DocSpace name (resolved via three-layer match)',
+          description: 'DocSpace display name. Required if spaceId is absent.',
         },
         path: {
           type: 'string',
@@ -166,6 +119,12 @@ export const upsertDocTool: CustomTool = {
           items: { type: 'string' },
           description: 'Optional: 3–5 tags, identifiers/technical terms first (search anchors)',
         },
+        writeMode: {
+          type: 'string',
+          enum: [...DOC_WRITE_MODES],
+          description:
+            'Use create for a new path. For a body-only edit, use content with expectedContentHash and omit metadata. Omit writeMode for ordinary upsert.',
+        },
         expectedContentHash: {
           type: 'string',
           description:
@@ -194,7 +153,7 @@ export const upsertDocTool: CustomTool = {
             'no side effects). Same key with a different payload → 409 IDEMPOTENCY_KEY_CONFLICT.',
         },
       },
-      required: ['spaceName', 'path', 'content'],
+      required: ['path', 'content'],
     },
   },
 
@@ -213,63 +172,21 @@ export const upsertDocTool: CustomTool = {
     const client = new PlatformApiClient(ctx.baseUrl, ctx.auth);
 
     // 步骤 1：解析 spaceName
-    let spaces: DocSpaceListItem[];
-    try {
-      const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-        params: { pageSize: 100 }, // 后端上限 100；空间数超 100 时较老空间解析不到（已知取舍，空间量级远低于此）
-      });
-      spaces = resp.items ?? [];
-    } catch (err: unknown) {
-      return handlePlatformError(err, 'list_doc_spaces');
+    // 显式 ID 无效时不能回退到名称通道，避免意外改写近似空间。
+    if (
+      args.spaceId !== undefined &&
+      (typeof args.spaceId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          args.spaceId.trim(),
+        ))
+    ) {
+      return handlePlatformError(new Error('spaceId must be a DocSpace UUID'), 'resolve_space');
     }
-
-    const { layer, matches } = matchByLayers(spaceName, spaces, (s) => s.name);
-
-    if (matches.length === 0) {
-      const names = spaces.map((s) => s.name);
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" did not match any DocSpace. ` +
-            `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-        ),
-        { isAmbiguous: false, availableNames: names },
-      );
-      const body = resolutionFailureBody(err);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    if (matches.length > 1) {
-      const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-      const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-            `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-        ),
-        { candidates, layer: layerLabel, isAmbiguous: true },
-      );
-      const body = resolutionFailureBody(err);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      };
-    }
+    const resolution = await resolveSpaceId(client, spaceName, args.spaceId);
+    if (!resolution.ok) return resolution.result;
+    const { spaceId } = resolution;
 
     // 步骤 2：upsert 文档（source 固定 native）
-    const spaceId = matches[0].id;
     const body: Record<string, unknown> = {
       path,
       content,
@@ -280,6 +197,7 @@ export const upsertDocTool: CustomTool = {
     if (docType !== undefined) body.docType = docType;
     if (category !== undefined) body.category = category;
     if (tags !== undefined) body.tags = tags;
+    if (args.writeMode !== undefined) body.writeMode = args.writeMode;
     if (expectedContentHash !== undefined) body.expectedContentHash = expectedContentHash;
     if (forceRechunk !== undefined) body.forceRechunk = forceRechunk;
     // v1.63.0：幂等键透传——transport error 后同 key 重试返回首次响应快照 + idempotentReplay

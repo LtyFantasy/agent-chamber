@@ -14,6 +14,7 @@ import { Board } from '../../database/entities/board.entity';
 import { Topic } from '../../database/entities/topic.entity';
 import {
   Visibility,
+  TopicKind,
   ErrorCode,
   ActorType,
   UserRole,
@@ -406,6 +407,8 @@ describe('DocSpaceService', () => {
       accessQuery.getAccessibleDocSpaceIds.mockResolvedValue(null);
 
       await service.findAll({ boardId: 'board-1' }, mockActor);
+      expect(qb.orderBy).toHaveBeenCalledWith('ds.createdAt', 'DESC');
+      expect(qb.addOrderBy).toHaveBeenCalledWith('ds.id', 'DESC');
       expect(qb.andWhere).toHaveBeenCalledWith('ds.board_id = :boardId', { boardId: 'board-1' });
     });
 
@@ -417,6 +420,9 @@ describe('DocSpaceService', () => {
 
       await service.findAll({ topicId: 'topic-1' }, mockActor);
       expect(qb.andWhere).toHaveBeenCalledWith('ds.topic_id = :topicId', { topicId: 'topic-1' });
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining('hidden_topic.id = ds.topic_id'),
+      );
     });
   });
 
@@ -580,6 +586,15 @@ describe('DocSpaceService', () => {
   // ─── update (re-bind / unbind) ────────────────────────────
 
   describe('update', () => {
+    it('rejects rebinding to an existing disabled topic without changing the space', async () => {
+      spaceRepo.findOne.mockResolvedValue(makeSpace({ boardId: 'board-1' }));
+      topicRepo.findOne.mockResolvedValue({ id: 'hidden', kind: TopicKind.ROUNDTABLE } as Topic);
+      await expect(service.update('space-1', { topicId: 'hidden' })).rejects.toMatchObject({
+        response: { code: ErrorCode.TOPIC_NOT_FOUND },
+      });
+      expect(spaceRepo.save).not.toHaveBeenCalled();
+    });
+
     it('re-binds board → topic and clears the other side', async () => {
       spaceRepo.findOne.mockResolvedValue(makeSpace({ boardId: 'board-1' }));
       topicRepo.findOne.mockResolvedValue({ id: 'topic-1' } as Topic);
@@ -634,6 +649,7 @@ describe('DocSpaceService', () => {
 
       const saved = await service.update('space-1', { name: 'New Name' });
       expect(saved.description).toBe('Old desc');
+      expect(spaceRepo.save).toHaveBeenCalledWith({ id: 'space-1', name: 'New Name' });
     });
 
     it('persists overviewFilter into settings (v1.38 空间默认过滤)', async () => {
@@ -1256,7 +1272,7 @@ describe('DocSpaceService', () => {
       });
       expect(space.creatorId).toBe(newAgentCreatorId);
       expect(result.creatorId).toBe(newAgentCreatorId);
-      expect(spaceRepo.save).toHaveBeenCalledWith(space);
+      expect(spaceRepo.save).toHaveBeenCalledWith({ id: 'space-1', creatorId: newAgentCreatorId });
     });
 
     it('转让成功（user 目标）：与 agent 目标同路径（actors 表统一，不区分类型）', async () => {
@@ -1614,7 +1630,7 @@ describe('DocSpaceService', () => {
       docRepo.createQueryBuilder.mockReturnValue(docQb);
     };
 
-    it('截断 ∧ 未显式传 maxTokens → 附挂 docs_overview_truncated（data 四字段 + 最便宜下一步）', async () => {
+    it('截断 ∧ 未显式传 maxTokens → 附挂 docs_overview_truncated（领域键 + 动作键）', async () => {
       setupHeavyOverview();
 
       const result = await service.getOverview('space-1', {}, 'agent-1');
@@ -1629,8 +1645,8 @@ describe('DocSpaceService', () => {
           section: 'docs',
           totalCount: 50,
           suggestedTool: 'get_docs_overview',
-          // 最便宜下一步 = catalog 投影（豁免截断，一次拿全目录）
-          suggestedParams: { catalog: true },
+          // 最便宜下一步 = catalog 投影（豁免截断）；spaceId 是确定定位通道（重名安全）
+          suggestedParams: { spaceId: 'space-1', catalog: true },
         },
       });
       expect((hints?.[0].data as { returnedCount: number }).returnedCount).toBe(
@@ -2423,7 +2439,7 @@ describe('DocSpaceService', () => {
       routeRepo.find.mockResolvedValue(routeRows);
     };
 
-    it('routesTruncated=true ⇒ 附挂 docs_overview_routes_truncated（data 五字段 + 分页入口）', async () => {
+    it('routesTruncated=true ⇒ 附挂 docs_overview_routes_truncated（领域键 + 动作键）', async () => {
       setupRoutesOnly(makeRouteRows(51));
 
       const result = await service.getOverview('space-1', {}, 'agent-routes-1');
@@ -2439,7 +2455,7 @@ describe('DocSpaceService', () => {
           returnedCount: 50,
           totalCount: 51,
           suggestedTool: 'list_doc_routes',
-          suggestedParams: { page: 1, pageSize: 100 },
+          suggestedParams: { spaceId: 'space-1', page: 1, pageSize: 100 },
         },
       });
     });

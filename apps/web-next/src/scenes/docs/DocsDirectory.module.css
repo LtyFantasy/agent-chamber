@@ -1,0 +1,41 @@
+.card:is(:focus-visible, :active) {
+  --bc: var(--color-teal);
+  border-color: var(--color-teal-border);
+  box-shadow: var(--shadow-lift);
+}
+
+.card:is(:hover, :focus-visible, :active) .mark {
+  color: var(--color-teal-d);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .card:focus-visible { transform: translateY(-2px); }
+  .card:active { transform: translateY(-1px); }
+
+  .mark {
+    transition: transform var(--duration-enter) var(--ease-animus), color var(--duration-fast);
+  }
+
+  .card:is(:hover, :focus-visible, :active) .mark {
+    transform: rotate(6deg) scale(1.1);
+  }
+
+  .face::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    left: -4rem;
+    width: 4rem;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, var(--color-teal-wash), transparent);
+    transition: left var(--duration-enter) var(--ease-animus);
+  }
+
+  .card:is(:hover, :focus-visible, :active) .face::after {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card:hover { transform: none; }
+}

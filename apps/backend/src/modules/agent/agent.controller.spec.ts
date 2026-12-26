@@ -1,11 +1,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { ForbiddenException } from '@nestjs/common';
 import { AgentController } from './agent.controller';
 import { AgentService } from './agent.service';
 import { PermissionService } from '../../common/services/permission.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
-import { ActorType, UserRole, AuditAction } from '@agent-chamber/shared';
+import { ActorType, UserRole, AuditAction, ErrorCode } from '@agent-chamber/shared';
 import { AuditService } from '../audit/audit.service';
 
 describe('AgentController', () => {
@@ -431,6 +432,52 @@ describe('AgentController', () => {
         source: 'api',
       });
     });
+
+    // ── 人类闸门（P1-1）：拒绝态证明在 controller 层可红，允许态钉住 HUMAN 路径不回归。
+    it('should reject Agent (API Key) identity with 403 + PERMISSION_DENIED before touching the service', async () => {
+      const err = (await controller
+        .create(mockAgentActor, { name: 'Fork Of Me' })
+        .catch((e: unknown) => e)) as ForbiddenException;
+
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(err.getStatus()).toBe(403);
+      expect(err.getResponse()).toEqual({
+        message: 'Permission denied: only human users can create agents',
+        code: ErrorCode.PERMISSION_DENIED,
+      });
+      // 闸门必须在 service 之前：越权调用不得产生任何 actors 行 / api key / 审计记录
+      // （否则「闸门写在 service 之后」这种实现也能让本用例变绿）
+      expect(service.create).not.toHaveBeenCalled();
+      expect(auditService.log).not.toHaveBeenCalled();
+    });
+
+    it('should fail closed when there is no resolvable actor (null identity → 403, not 201)', async () => {
+      const err = (await controller
+        .create(null as unknown as typeof mockActor, { name: 'Ghost' })
+        .catch((e: unknown) => e)) as ForbiddenException;
+
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(service.create).not.toHaveBeenCalled();
+    });
+
+    it('should keep the existing HUMAN path for a non-admin user (no admin gate was added)', async () => {
+      // 刻意不带 role：本批只封身份类别，不改变「任意已认证 JWT 用户可建自己的 Agent」
+      const plainHuman = { id: 'user-2', type: ActorType.HUMAN };
+      const dto = { name: 'Second Agent' };
+      service.create.mockResolvedValue({
+        ...publicAgentFields,
+        name: 'Second Agent',
+        apiKey: 'ask_k2',
+      });
+
+      await controller.create(plainHuman, dto);
+
+      expect(service.create).toHaveBeenCalledWith('user-2', dto);
+      // owner 归属仍是调用者本人（未被闸门改写）
+      expect(auditService.log).toHaveBeenCalledWith(
+        expect.objectContaining({ actorId: 'user-2', action: AuditAction.CREATE }),
+      );
+    });
   });
 
   describe('findOne', () => {
@@ -503,7 +550,7 @@ describe('AgentController', () => {
   describe('getDeletionImpact', () => {
     it('should ensure DELETE-level permission then return impact counts (R13: caller is the deleter)', async () => {
       const agent = { id: 'agent-1' };
-      const impact = { openTaskCount: 3, messageCount: 7, topicCount: 2, seatCount: 1 };
+      const impact = { openTaskCount: 3, messageCount: 7, topicCount: 2 };
       service.findOne.mockResolvedValue(agent);
       service.getDeletionImpact.mockResolvedValue(impact);
 

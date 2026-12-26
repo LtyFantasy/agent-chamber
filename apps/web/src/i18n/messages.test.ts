@@ -5,9 +5,7 @@
  * 编译期真相源（`global.d.ts`），zh-CN 少一个键时**不会报错**——运行期静默回落英文，
  * 用户看到的是夹生界面（一半中文一半英文）。这种缺陷只能在"两份文件互相对齐"的层面拦住。
  *
- * 先例：`src/lib/doc-human-export.test.ts`（单 namespace 的键集断言）。那份只覆盖
- * 导出菜单/README 两个小节，本 spec 用 `src/i18n/locale-parity.ts` 的共用工具做**全量递归**
- * 版本——同一逻辑不写第二遍。
+ * 本 spec 用 `src/i18n/locale-parity.ts` 的共用工具做全量递归验证。
  *
  * 覆盖：
  * ① 键集互含（不多不少）；

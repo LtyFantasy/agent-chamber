@@ -30,7 +30,7 @@
  * [权威文档]
  *   - 主文档: 线上 docs/modules/hint-system.md §4.1（通用触发 / doc 挂面 / 分母边界）、§5（观测）
  *   - 补充: 线上 docs/api-definition.md §2.7「hints 信封（advisory 提示）」；
- *     AGENTS.md §5.3「记忆实验面消费纪律」（memory 分支）
+ *     AGENTS.md §6.3「经验与 Memory」
  *
  * [关键不变量]
  *   - **永不抛**：`build` 的每条事实各自 try/catch（失败 warn 后跳过该事实，继续下一条），
@@ -41,13 +41,13 @@
  *   - **禁正文入日志 / 禁正文入 data**：warn 只落 fact 名 + 错误摘要；正文（任务描述 /
  *     评论 / 消息）是用户数据，日志与 `data` 都不承载它（`data` 里只有 id）。
  *     **通用模式从不读正文**——正文读取只发生在词表精调层命中时（决策 2/8 的成本收敛）。
- *   - **`data` 是结构化出口**（消费方**不要解析 message**），四字段：
+ *   - **`data` 是结构化出口**（消费方**不要解析 message**）= 领域声明键 + 动作键：
  *     ① `projectIds`：命中的全部活跃项目 id（合并后并集，确定序）；
  *     ② `source`：本次写入的来源标识 `{ type, id }`——`type` 从事实名/资源形态推导
  *        （task.status_changed / task.comment_added ⇒ `task`；topic.message_sent ⇒ `topic`；
  *        doc.upserted ⇒ `doc`），`id` = 去重资源键（taskId / topicId / docId）；
  *     ③ `suggestedTool: 'memory_controller_list_nominations'`：查看该资源已提名记录的现成入口；
- *     ④ `suggestedParams`：③ 的可执行示例 `{ id, page, pageSize }`——`id` 取
+ *     ④ `suggestedParams`：③ 的**完整可调用参数** `{ id, page, pageSize }`——`id` 取
  *        `projectIds[0]`（**取舍**：`list_nominations` 一次只查一个项目，而 `projectIds`
  *        是全集；给确定性首项当抓手，消费方可自行换其余 id），path 参数名 `id` 与
  *        controller `@Param('id')` / automcp 工具签名逐字一致。
@@ -120,7 +120,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { MEMORY_PROJECT_STATUS } from '@agent-chamber/shared';
+import { MEMORY_PROJECT_STATUS, type HintActionData } from '@agent-chamber/shared';
 import { MemoryProject } from '../../database/entities/memory-project.entity';
 import { Task } from '../../database/entities/task.entity';
 import { TaskComment } from '../../database/entities/task-comment.entity';
@@ -438,16 +438,20 @@ export class MemoryNominationHintProvider implements HintFactProvider<string> {
 
     return [...hits.entries()].map(([resourceKey, { projectIds, sourceType }]) => {
       const projectIdList = [...projectIds];
+      // ★ 取舍：`list_nominations` 一次只查一个项目，而 `projectIds` 是命中全集
+      // （可能有多个绑定项目）——示例取**确定性首项**（= 事实序 + 每条查询内 id ASC），
+      // 消费方可自行换其余 id 翻页/切换。path 参数名 `id` 与 controller
+      // `@Param('id')` / automcp 工具签名逐字一致（不是 projectId）。
+      // 参数完整（id + 分页），按 suggestedTool + suggestedParams 可直接调用。
+      const action: HintActionData = {
+        suggestedTool: 'memory_controller_list_nominations',
+        suggestedParams: { id: projectIdList[0], page: 1, pageSize: 10 },
+      };
       return makeHintCandidate(MEMORY_NOMINATION_HINT_CODE, 'suggestion', resourceKey, {
         projectIds: projectIdList,
         // 来源标识：让消费方知道「这条提示说的是哪个资源」而不必解析 message
         source: { type: sourceType, id: resourceKey },
-        suggestedTool: 'memory_controller_list_nominations',
-        // ★ 取舍：`list_nominations` 一次只查一个项目，而 `projectIds` 是命中全集
-        // （可能有多个绑定项目）——示例取**确定性首项**（= 事实序 + 每条查询内 id ASC），
-        // 消费方可自行换其余 id 翻页/切换。path 参数名 `id` 与 controller
-        // `@Param('id')` / automcp 工具签名逐字一致（不是 projectId）。
-        suggestedParams: { id: projectIdList[0], page: 1, pageSize: 10 },
+        ...action,
       });
     });
   }

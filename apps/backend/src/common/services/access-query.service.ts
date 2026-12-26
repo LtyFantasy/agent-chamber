@@ -39,7 +39,8 @@ import { BoardMember } from '../../database/entities/board-member.entity';
 import { DocSpaceMember } from '../../database/entities/doc-space-member.entity';
 import { UnifiedActor } from '../types/actor.types';
 import { OwnerProxyService } from './owner-proxy.service';
-import { UserRole, Visibility, ActorType } from '@agent-chamber/shared';
+import { excludesRoundtable } from './access-query-topic';
+import { UserRole, Visibility, ActorType, TopicKind } from '@agent-chamber/shared';
 
 /** AsyncLocalStorage token：请求级白名单缓存 */
 export const ACCESS_QUERY_STORE = Symbol('ACCESS_QUERY_STORE');
@@ -271,6 +272,7 @@ export class AccessQueryService {
       .select('t.id', 'id')
       .where('t.creator_id IN (:...creatorIds)')
       .andWhere('t.deleted_at IS NULL')
+      .andWhere(`t.kind = '${TopicKind.NORMAL}'`)
       .setParameter('creatorIds', creatorIds);
   }
 
@@ -284,6 +286,7 @@ export class AccessQueryService {
       .select('tp.topic_id', 'id')
       .where('tp.participant_id = :actorId')
       .andWhere('tp.status IN (:...accessibleStatuses)')
+      .andWhere(excludesRoundtable('tp.topic_id'))
       .setParameter('actorId', actorId)
       .setParameter('accessibleStatuses', ['invited', 'active']);
   }
@@ -295,6 +298,7 @@ export class AccessQueryService {
       .select('t.id', 'id')
       .where("COALESCE(t.settings->>'visibility', 'open') = :open")
       .andWhere('t.deleted_at IS NULL')
+      .andWhere(`t.kind = '${TopicKind.NORMAL}'`)
       .setParameter('open', Visibility.OPEN);
 
     if (!actor?.id || !actor?.type) {

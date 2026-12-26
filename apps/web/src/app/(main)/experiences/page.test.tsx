@@ -238,6 +238,23 @@ const FACETS: ExperienceFacetsResponse = {
   ],
 };
 
+/**
+ * 列表应答的分页量（mock 侧单源）。
+ *
+ * 服务端 7 键信封由 `buildPaginatedResponse` 产出，`totalPages/hasNext/hasPrev`
+ * 都是**服务端算的**；用例真正想声明的只是「这一页有什么、全集多大」，故此处按同一
+ * 公式生成，避免三十多处用例各抄三行派生量。需要刻意构造「服务端与本地公式不一致」
+ * 的场景时直接写字面量覆盖（见「分页量直读服务端」用例）。
+ *
+ * @param total 过滤后的总条数
+ * @param page 当前页（缺省 1）
+ * @param pageSize 每页条数（缺省 20）
+ */
+function paged(total: number, page = 1, pageSize = 20) {
+  const totalPages = Math.ceil(total / pageSize);
+  return { total, page, pageSize, totalPages, hasNext: page < totalPages, hasPrev: page > 1 };
+}
+
 /** 按 method+url 分派应答（未注册的组合直接抛错——避免"静默空响应"掩盖接线错误） */
 function route(handlers: {
   list?: ExperienceListResponse;
@@ -259,9 +276,7 @@ function route(handlers: {
         // listFor：按请求参数动态出响应（分页/参数相关用例用）
         if (handlers.listFor)
           return Promise.resolve(envelope(handlers.listFor(config.params ?? {})));
-        return Promise.resolve(
-          envelope(handlers.list ?? { items: [], total: 0, page: 1, pageSize: 20 }),
-        );
+        return Promise.resolve(envelope(handlers.list ?? { items: [], ...paged(0) }));
       }
       if (method === 'GET' && config.url === '/experiences/facets') {
         if (handlers.facetsError) {
@@ -290,9 +305,7 @@ function route(handlers: {
         return Promise.resolve(envelope(handlers.members ?? { items: [] }));
       }
       if (method === 'GET' && config.url === '/agents') {
-        return Promise.resolve(
-          envelope({ items: handlers.agents ?? [], total: 0, page: 1, pageSize: 100 }),
-        );
+        return Promise.resolve(envelope({ items: handlers.agents ?? [], ...paged(0, 1, 100) }));
       }
       if (method === 'POST' && config.url === '/experiences/members') {
         return Promise.resolve(
@@ -333,7 +346,7 @@ describe('ExperiencesPage 列表', () => {
   });
 
   it('渲染卡片流：标题 / 摘要 / 类型 / 质量 / 领域 / 信任信号', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     const card = await screen.findByTestId('experience-card');
@@ -351,7 +364,7 @@ describe('ExperiencesPage 列表', () => {
   });
 
   it('搜索防抖：输入后 300ms 才发起带 q 的请求', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
     await screen.findByTestId('experience-card');
 
@@ -365,7 +378,7 @@ describe('ExperiencesPage 列表', () => {
   });
 
   it('intent / quality 过滤：选择后请求携带对应参数并回到第 1 页', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
     await screen.findByTestId('experience-card');
 
@@ -386,7 +399,17 @@ describe('ExperiencesPage 列表', () => {
 
   it('零命中：空态 + 后端 hint 引导，不渲染错误态', async () => {
     route({
-      list: { items: [], total: 0, page: 1, pageSize: 20, hint: 'No prior experience matched.' },
+      // 零命中桩：按契约 `total=0 ⇒ totalPages=0`（不是 1），hasNext/hasPrev 恒 false
+      list: {
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 20,
+        totalPages: 0,
+        hasNext: false,
+        hasPrev: false,
+        hint: 'No prior experience matched.',
+      },
     });
     renderPage();
 
@@ -397,7 +420,7 @@ describe('ExperiencesPage 列表', () => {
 
   it('?quality=unverified 直达：初始化过滤态并随首次请求发出', async () => {
     mockSearchParamsString = 'quality=unverified';
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     await screen.findByTestId('experience-card');
@@ -406,7 +429,7 @@ describe('ExperiencesPage 列表', () => {
   });
 
   it('most_used 排序：展示「自报数据可操纵」警示', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
     await screen.findByTestId('experience-card');
 
@@ -421,7 +444,7 @@ describe('ExperiencesPage 列表', () => {
 
   it('录入 Dialog：提交载荷含 signals 数组与幂等键，成功后回到列表', async () => {
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       create: { id: 'new1', quality: 'unverified' },
     });
     renderPage();
@@ -466,7 +489,7 @@ describe('ExperiencesPage 数组参数 URL 形态（后端契约红线）', () =
   });
 
   it('signals/domains 经 Api 层序列化为重复键（signals=a&signals=b）', async () => {
-    route({ list: { items: [], total: 0, page: 1, pageSize: 20 } });
+    route({ list: { items: [], ...paged(0) } });
 
     await Api.experiences.list({ signals: ['a', 'b'], domains: ['devops'] });
 
@@ -510,7 +533,7 @@ describe('ExperiencesPage 录入收口与失效范围（B2 / M1）', () => {
 
   it('有软提示：结果面板显示 warnings/possibleDuplicates，且此时 list 已重新请求（B2）', async () => {
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       create: {
         id: 'new1',
         quality: 'unverified',
@@ -536,7 +559,7 @@ describe('ExperiencesPage 录入收口与失效范围（B2 / M1）', () => {
 
   it('仅有机器初评（无 warnings/duplicates）：也切结果面板并展示软提示摘要（第二期扩展）', async () => {
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       create: {
         id: 'new1',
         quality: 'unverified',
@@ -581,7 +604,7 @@ describe('ExperiencesPage 录入收口与失效范围（B2 / M1）', () => {
 
   it('机器初评全为 null 维度：结果面板照常切换但不崩（无摘要行）', async () => {
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       create: {
         id: 'new1',
         quality: 'unverified',
@@ -614,7 +637,7 @@ describe('ExperiencesPage 录入收口与失效范围（B2 / M1）', () => {
 
   it('无软提示：直接收口并刷新列表（M1 前缀失效）', async () => {
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       create: { id: 'new1', quality: 'unverified' },
     });
     renderPage();
@@ -655,7 +678,7 @@ describe('ExperiencesPage quality 分面计数（M2）', () => {
       isAuthenticated: true,
     });
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       facets: { ...FACETS, suspectCount: 4 },
     });
     renderPage();
@@ -672,7 +695,7 @@ describe('ExperiencesPage quality 分面计数（M2）', () => {
       user: { id: 'u1', email: 'u@x.io', name: 'U', role: 'editor' },
       isAuthenticated: true,
     });
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     const select = await screen.findByTestId('experience-quality-filter');
@@ -690,7 +713,7 @@ describe('ExperiencesPage searchParams 校验与空页退路（minor 6 / 11）',
 
   it('非法过滤参数回落缺省：不发该参数，下拉停在「全部」', async () => {
     mockSearchParamsString = 'quality=bogus&intent=nope&sort=weird';
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     await screen.findByTestId('experience-card');
@@ -706,9 +729,7 @@ describe('ExperiencesPage searchParams 校验与空页退路（minor 6 / 11）',
   it('第 N 页空掉时提供「回到第 1 页」出口', async () => {
     route({
       listFor: (params) =>
-        params.page === 2
-          ? { items: [], total: 25, page: 2, pageSize: 20 }
-          : { items: [entry()], total: 25, page: 1, pageSize: 20 },
+        params.page === 2 ? { items: [], ...paged(25, 2) } : { items: [entry()], ...paged(25) },
     });
     renderPage();
     await screen.findByTestId('experience-card');
@@ -718,6 +739,31 @@ describe('ExperiencesPage searchParams 校验与空页退路（minor 6 / 11）',
 
     fireEvent.click(back);
     await waitFor(() => expect(listCalls().at(-1)!.params!.page).toBe(1));
+  });
+
+  /**
+   * 分页量直读服务端（B0801 契约收口）。
+   *
+   * 服务端刻意给出**本地公式算不出**的值：25 条 / 20 条每页，本地会算 2 页且
+   * hasNext=true；服务端说 7 页、hasNext=false。UI 必须跟服务端走——若仍在前端
+   * 派生（被删掉的 `experiencePagination`），这条会红。
+   */
+  it('分页量直读服务端 totalPages/hasNext/hasPrev，不按本地公式重算', async () => {
+    route({
+      list: {
+        items: [entry()],
+        ...paged(25, 1, 20),
+        totalPages: 7,
+        hasNext: false,
+        hasPrev: false,
+      },
+    });
+    renderPage();
+    await screen.findByTestId('experience-card');
+
+    expect(screen.getByTestId('experience-pagination')).toHaveTextContent('Page 1 / 7');
+    expect(screen.getByTestId('experience-next-page')).toBeDisabled();
+    expect(screen.getByTestId('experience-prev-page')).toBeDisabled();
   });
 
   /**
@@ -753,7 +799,7 @@ describe('ExperiencesPage searchParams 校验与空页退路（minor 6 / 11）',
 
     it('入口仅 admin 可见；非 admin 不渲染按钮且**不发**成员请求', async () => {
       signIn('editor');
-      route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+      route({ list: { items: [entry()], ...paged(1) } });
       renderPage();
 
       await screen.findByTestId('experience-card');
@@ -765,7 +811,7 @@ describe('ExperiencesPage searchParams 校验与空页退路（minor 6 / 11）',
     it('admin：打开成员 Sheet → 邀请默认 role=reviewer；行内改角色 → PATCH 新角色', async () => {
       signIn('admin');
       route({
-        list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+        list: { items: [entry()], ...paged(1) },
         members: {
           items: [
             {
@@ -821,7 +867,7 @@ describe('ExperiencesPage 卡片归属元信息行（v1.81.0）', () => {
   });
 
   it('活态：名字 + 类型小字 + 带标签时间（datetime / aria-label 双通道）', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     const row = await screen.findByTestId('experience-card-creator');
@@ -838,7 +884,7 @@ describe('ExperiencesPage 卡片归属元信息行（v1.81.0）', () => {
   });
 
   it('元信息行排在信任行**之前**（归属是可信度的上游判据）', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     const card = await screen.findByTestId('experience-card');
@@ -851,9 +897,7 @@ describe('ExperiencesPage 卡片归属元信息行（v1.81.0）', () => {
     route({
       list: {
         items: [entry({ createdByName: 'Bob', createdByDeletedAt: '2026-08-01T00:00:00Z' })],
-        total: 1,
-        page: 1,
-        pageSize: 20,
+        ...paged(1),
       },
     });
     renderPage();
@@ -873,7 +917,7 @@ describe('ExperiencesPage 卡片归属元信息行（v1.81.0）', () => {
 
   it('孤儿态（name null）：显示 id 前 8 位、不加兜底词，title 保留完整 UUID', async () => {
     route({
-      list: { items: [entry({ createdByName: null })], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry({ createdByName: null })], ...paged(1) },
     });
     renderPage();
 
@@ -896,9 +940,7 @@ describe('ExperiencesPage 卡片归属元信息行（v1.81.0）', () => {
         items: [
           entry({ createdById: undefined, createdByName: undefined, createdByType: undefined }),
         ],
-        total: 1,
-        page: 1,
-        pageSize: 20,
+        ...paged(1),
       },
     });
     renderPage();
@@ -921,7 +963,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
   });
 
   it('下拉选项来自 facets.byCreator：名字 + 计数 + 软删标记，且 testid/aria-label 成对', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     const select = await screen.findByTestId('experience-creator-filter');
@@ -932,7 +974,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
   });
 
   it('选中后请求带 createdById 并回到第 1 页', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     const select = await screen.findByTestId('experience-creator-filter');
@@ -949,7 +991,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
   it('已选值强制并入选项：?createdById= 不在 top-20 时也不渲染空选中', async () => {
     const unseen = 'ffffffff-0000-4000-8000-000000000009';
     mockSearchParamsString = `createdById=${unseen}`;
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     const select = await screen.findByTestId('experience-creator-filter');
@@ -964,7 +1006,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
 
   it('非 UUID 的脏 createdById 被白名单拦下：不发参数、下拉停「全部」', async () => {
     mockSearchParamsString = 'createdById=not-a-uuid';
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     await screen.findByTestId('experience-card');
@@ -974,7 +1016,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
 
   it('形状像 UUID 但版本/variant 位不合规（后端 @IsUUID 会 400）同样被拦下', async () => {
     mockSearchParamsString = 'createdById=11111111-1111-1111-1111-111111111111';
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     await screen.findByTestId('experience-card');
@@ -984,7 +1026,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
 
   it('facets 失败：下拉禁用 + title 提示（候选集不可信时不放行）', async () => {
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       facetsError: { status: 500, message: 'facets down' },
     });
     renderPage();
@@ -996,7 +1038,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
 
   it('byCreatorTruncated：展示截断提示（下拉不是全部录入者）', async () => {
     route({
-      list: { items: [entry()], total: 1, page: 1, pageSize: 20 },
+      list: { items: [entry()], ...paged(1) },
       facets: { ...FACETS, byCreatorTruncated: true },
     });
     renderPage();
@@ -1007,7 +1049,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
   });
 
   it('过滤条为 6 列网格，新控件 sm 占满末行 2 格 / xl 与其它控件等宽', async () => {
-    route({ list: { items: [entry()], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry()], ...paged(1) } });
     renderPage();
 
     await screen.findByTestId('experience-card');
@@ -1021,7 +1063,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
 
   it('空态「清除全部筛选」：清空过滤并回第 1 页（sort 不动）', async () => {
     mockSearchParamsString = 'quality=unverified&sort=most_used';
-    route({ list: { items: [], total: 0, page: 1, pageSize: 20 } });
+    route({ list: { items: [], ...paged(0) } });
     renderPage();
 
     fireEvent.click(await screen.findByTestId('experience-clear-filters'));
@@ -1032,7 +1074,7 @@ describe('ExperiencesPage 录入者筛选（v1.81.0）', () => {
   });
 
   it('无过滤时不渲染「清除全部筛选」（点了没反应的按钮是噪音）', async () => {
-    route({ list: { items: [], total: 0, page: 1, pageSize: 20 } });
+    route({ list: { items: [], ...paged(0) } });
     renderPage();
 
     await screen.findByText('No experiences found');
@@ -1054,7 +1096,7 @@ describe('ExperiencesPage 质量徽章释义（v1.81.0 去 admin 化）', () => 
   });
 
   it('卡片徽章 title = 真实语言包的 qualityHint（渲染路径接对了）', async () => {
-    route({ list: { items: [entry({ quality: 'verified' })], total: 1, page: 1, pageSize: 20 } });
+    route({ list: { items: [entry({ quality: 'verified' })], ...paged(1) } });
     renderPage();
 
     const card = await screen.findByTestId('experience-card');

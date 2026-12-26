@@ -317,7 +317,7 @@ export interface DocSpaceExportBundle {
    * 媒体段（formatVersion 2；条目可能是完整项或 `{skipped}` 标记）。
    *
    * 形状刻意保持 `Record<string, unknown>[]`（回导 = 原样回传，web 不解释字段）；
-   * 需要读字段的消费方（人类可读 ZIP 导出）在 `@/lib/doc-human-export` 内自查窄化 + 谓词。
+   * 新 Web 传输入口使用服务端 ZIP 作业；此类型只保留低层旧 JSON API 兼容。
    */
   media?: Record<string, unknown>[];
   /** 正文引用但刻意未打包的附件（informational，回导后为断链） */
@@ -325,9 +325,7 @@ export interface DocSpaceExportBundle {
   /**
    * 导出侧过滤条件回声（v1.89.0-dev 批次 A；只有带 `?pathPrefix=` 导出时才出现）。
    *
-   * web **行为零改动**：`doc-human-export.ts` 逐字段访问、`parseBundlePreview` 无未知键
-   * 白名单，且回导时整个对象原样透传（import DTO 已声明该键，不会被 400）。类型补上只为
-   * 让类型面与后端 `DocSpaceExportBundle` 对齐。
+   * 此旧 API 类型与后端 `DocSpaceExportBundle` 保持兼容；新 Web 入口使用轻量 transfer summary。
    */
   appliedFilters?: {
     /** 生效的字面前缀（原样回声，未转义） */

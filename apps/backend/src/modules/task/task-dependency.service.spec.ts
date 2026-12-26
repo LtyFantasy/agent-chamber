@@ -12,7 +12,16 @@ describe('TaskDependencyService', () => {
   let depRepo: jest.Mocked<Repository<TaskDependency>>;
   let taskRepo: jest.Mocked<Repository<Task>>;
 
+  const query = jest.fn();
+  const transaction = jest.fn();
   beforeEach(async () => {
+    query.mockReset().mockResolvedValue([]);
+    transaction.mockImplementation(async (_level: string, run: (manager: unknown) => unknown) =>
+      run({
+        query,
+        getRepository: (entity: unknown) => (entity === Task ? taskRepo : depRepo),
+      }),
+    );
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TaskDependencyService,
@@ -35,6 +44,7 @@ describe('TaskDependencyService', () => {
         {
           provide: getRepositoryToken(Task),
           useValue: {
+            manager: { transaction },
             findOne: jest.fn(),
           },
         },
@@ -54,7 +64,6 @@ describe('TaskDependencyService', () => {
       const dto = { dependsOnTaskId: 'task-b', type: TaskDependencyType.BLOCKS };
       taskRepo.findOne.mockResolvedValue({ id: 'task-b' } as Task);
       depRepo.findOne.mockResolvedValue(null);
-      depRepo.find.mockResolvedValue([]);
       depRepo.create.mockReturnValue({ id: 'dep-1', ...dto, taskId } as TaskDependency);
       depRepo.save.mockResolvedValue({ id: 'dep-1', ...dto, taskId } as TaskDependency);
 
@@ -95,66 +104,32 @@ describe('TaskDependencyService', () => {
       });
     });
 
-    it('should detect direct cycle (A → B → A)', async () => {
-      const taskId = 'task-a';
-      const dto = { dependsOnTaskId: 'task-b' };
+    it('rejects a path back to the source before saving', async () => {
       taskRepo.findOne.mockResolvedValue({ id: 'task-b' } as Task);
       depRepo.findOne.mockResolvedValue(null);
-      // B 依赖 A，形成循环
-      depRepo.find.mockImplementation(async (opts) => {
-        if ((opts as unknown as { where?: { taskId?: string } }).where?.taskId === 'task-b') {
-          return [{ dependsOnTaskId: 'task-a' } as TaskDependency];
-        }
-        return [];
-      });
-
-      await expect(service.addDependency(taskId, dto)).rejects.toThrow(BadRequestException);
-      await expect(service.addDependency(taskId, dto)).rejects.toMatchObject({
+      query.mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'task-a' }]);
+      await expect(
+        service.addDependency('task-a', { dependsOnTaskId: 'task-b' }),
+      ).rejects.toMatchObject({
         response: { code: ErrorCode.TASK_DEPENDENCY_CYCLE },
       });
+      expect(transaction).toHaveBeenCalledWith('READ COMMITTED', expect.any(Function));
+      expect(query).toHaveBeenNthCalledWith(1, expect.stringContaining('pg_advisory_xact_lock'));
+      expect(query).toHaveBeenNthCalledWith(2, expect.stringContaining('WITH RECURSIVE'), [
+        'task-b',
+        'task-a',
+      ]);
+      expect(depRepo.save).not.toHaveBeenCalled();
     });
 
-    it('should detect indirect cycle (A → B → C → A)', async () => {
-      const taskId = 'task-a';
-      const dto = { dependsOnTaskId: 'task-b' };
-      taskRepo.findOne.mockResolvedValue({ id: 'task-b' } as Task);
-      depRepo.findOne.mockResolvedValue(null);
-      depRepo.find.mockImplementation(async (opts) => {
-        const map: Record<string, string[]> = {
-          'task-b': ['task-c'],
-          'task-c': ['task-a'],
-        };
-        const taskId = (opts as unknown as { where?: { taskId?: string } }).where?.taskId;
-        const deps = taskId ? map[taskId] || [] : [];
-        return deps.map((d: string) => ({ dependsOnTaskId: d }) as TaskDependency);
+    it('treats differently cased UUIDs as the same endpoint', async () => {
+      const id = '00000000-0000-4000-8000-00000000000a';
+      await expect(
+        service.addDependency(id, { dependsOnTaskId: id.toUpperCase() }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.TASK_DEPENDENCY_SELF },
       });
-
-      await expect(service.addDependency(taskId, dto)).rejects.toThrow(BadRequestException);
-      await expect(service.addDependency(taskId, dto)).rejects.toMatchObject({
-        response: { code: ErrorCode.TASK_DEPENDENCY_CYCLE },
-      });
-    });
-
-    it('should allow non-cyclic dependency', async () => {
-      const taskId = 'task-a';
-      const dto = { dependsOnTaskId: 'task-b' };
-      taskRepo.findOne.mockResolvedValue({ id: 'task-b' } as Task);
-      depRepo.findOne.mockResolvedValue(null);
-      // B 依赖 C，C 不依赖任何人 — 无循环
-      depRepo.find.mockImplementation(async (opts) => {
-        const map: Record<string, string[]> = {
-          'task-b': ['task-c'],
-          'task-c': [],
-        };
-        const taskId = (opts as unknown as { where?: { taskId?: string } }).where?.taskId;
-        const deps = taskId ? map[taskId] || [] : [];
-        return deps.map((d: string) => ({ dependsOnTaskId: d }) as TaskDependency);
-      });
-      depRepo.create.mockReturnValue({ id: 'dep-1', ...dto, taskId } as TaskDependency);
-      depRepo.save.mockResolvedValue({ id: 'dep-1', ...dto, taskId } as TaskDependency);
-
-      const result = await service.addDependency(taskId, dto);
-      expect(result.taskId).toBe(taskId);
+      expect(transaction).not.toHaveBeenCalled();
     });
   });
 
@@ -223,17 +198,18 @@ describe('TaskDependencyService', () => {
 
   describe('hasBlockers', () => {
     it('should return blockers map for multiple tasks', async () => {
-      const mockGetMany = jest
+      const mockGetRawMany = jest
         .fn()
         .mockResolvedValue([
           { taskId: 'task-a' } as TaskDependency,
           { taskId: 'task-c' } as TaskDependency,
         ]);
       depRepo.createQueryBuilder.mockReturnValue({
-        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        select: jest.fn().mockReturnThis(),
+        innerJoin: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
-        getMany: mockGetMany,
+        getRawMany: mockGetRawMany,
       } as unknown as SelectQueryBuilder<TaskDependency>);
 
       const result = await service.hasBlockers(['task-a', 'task-b', 'task-c']);

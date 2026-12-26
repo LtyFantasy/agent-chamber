@@ -1,6 +1,5 @@
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { createElement } from 'react';
-import { unzipSync } from 'fflate';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import DocSpaceDetailPage from './page';
 import { Api } from '@/lib/api';
@@ -57,31 +56,11 @@ const messages: Record<string, string> = {
   'docs.detail.copyMarkdown': 'Copy Markdown',
   'docs.detail.copied': 'Copied',
   'docs.detail.copyMarkdownError': 'Copy failed, please retry',
-  // 空间级 bundle 导出/导入入口（导出 = 双格式菜单）
-  'docs.bundle.export.title': 'Export the current space snapshot (JSON)',
+  'docs.bundle.export.button': 'Export ZIP',
+  'docs.bundle.export.title': 'Export a readable, restorable ZIP',
   'docs.bundle.export.editingTitle': 'Exports the server-side version, excluding unsaved edits',
-  'docs.bundle.export.zipFailed': 'Failed to build the human-readable export, please retry',
-  'docs.bundle.export.menu.trigger': 'Export',
-  'docs.bundle.export.menu.jsonLabel': 'Export bundle (JSON)',
-  'docs.bundle.export.menu.jsonDesc':
-    'Full snapshot: all documents + attachment bytes, restorable into the platform',
-  'docs.bundle.export.menu.zipLabel': 'Export human-readable (ZIP)',
-  'docs.bundle.export.menu.zipDesc':
-    'docs directory tree + original attachment files, open directly',
-  // ZIP 内 README 文案（真实链路走 lib 注入，这里给英文快照）
-  'docs.bundle.export.readme.title': '{space} (human-readable export)',
-  'docs.bundle.export.readme.exportedAt': 'Exported at: {time}',
-  'docs.bundle.export.readme.docs': 'Documents: {count}',
-  'docs.bundle.export.readme.attachments': 'Original attachment files: {count}',
-  'docs.bundle.export.readme.unpacked': 'Attachments referenced but not packed: {count}',
-  'docs.bundle.export.readme.linksRewritten': 'Attachment links were rewritten to relative paths',
-  'docs.bundle.export.readme.invalidTitle': 'Documents with invalid paths',
-  'docs.bundle.export.readme.invalidHint': 'These documents had illegal paths',
-  'docs.bundle.export.readme.invalidItem': '`{from}` → `{to}`',
-  'docs.bundle.export.readme.restoreHint':
-    'This ZIP cannot be imported back; to restore, use "Export bundle (JSON)".',
-  'docs.bundle.import.button': 'Import bundle',
-  'docs.bundle.import.title': 'Restore documents from an export file',
+  'docs.bundle.import.button': 'Import backup',
+  'docs.bundle.import.title': 'Restore from ZIP or a historical JSON backup',
   'docs.bundle.import.disabledEditing': 'Finish or cancel editing before import',
 };
 
@@ -184,13 +163,19 @@ jest.mock('@/components/docs/import-bundle-dialog', () => ({
     open,
     onOpenChange,
     onImported,
+    initialKind,
+    canImport,
   }: {
+    initialKind: string;
+    canImport: boolean;
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onImported: () => void;
   }) =>
     open ? (
       <>
+        <span data-testid="transfer-kind">{initialKind}</span>
+        <span data-testid="transfer-can-import">{String(canImport)}</span>
         <button onClick={onImported}>mock-bundle-imported</button>
         <button onClick={() => onOpenChange(false)}>mock-bundle-close</button>
       </>
@@ -1366,222 +1351,57 @@ describe('DocSpaceDetailPage 分类模式选中同步（activeCategorySlug gate 
  * 空间级 bundle 导出/导入入口（页头按钮 + 导出下载链路）。
  * 对话框内部链路（五态机/预检/结果面板）见 import-bundle-dialog.test.tsx。
  */
-describe('DocSpaceDetailPage 空间级 bundle 导出/导入入口', () => {
-  /** 导出端点返回的 bundle（apiRequest 已解包 → 返回的就是 bundle 本体） */
-  const bundleFixture = {
-    formatVersion: 2,
-    exportedAt: '2026-09-15T00:00:00Z',
-    space: { name: 'Test Space', visibility: 'open' },
-    docs: [{ path: 'a.md' }],
-  };
-
-  /** 用 FileReader 读 Blob 文本（jsdom 的 Blob 未实现 text()） */
-  const readBlob = (blob: Blob) =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsText(blob);
-    });
-
-  /** 用 FileReader 读 Blob 字节（ZIP 断言用；jsdom 的 Blob 未实现 arrayBuffer()） */
-  const readBlobBytes = (blob: Blob) =>
-    new Promise<Uint8Array>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-      reader.onerror = () => reject(reader.error);
-      reader.readAsArrayBuffer(blob);
-    });
-
-  /** 最近一次锚点点击的 download 属性（click 被 stub，改在 stub 内记录） */
-  let clickedDownload = '';
-  const anchorDownloadName = () => clickedDownload;
-
-  /** ZIP 根目录名（lib 用 now 生成，测试内按当天 UTC 复算，避免硬编码日期） */
-  const zipRoot = `docspace-test-space-${new Date().toISOString().slice(0, 10)}`;
-
-  let createObjectURL: jest.Mock;
-
+describe('DocSpaceDetailPage durable transfer toolbar', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockBase();
     mockUserRole = 'admin';
-    mockApi.exportSpaceBundle.mockResolvedValue(bundleFixture);
-    createObjectURL = jest.fn(() => 'blob:test');
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      writable: true,
-      value: createObjectURL,
-    });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      writable: true,
-      value: jest.fn(),
-    });
-    // 锚点点击在 jsdom 会触发未实现的导航，桩掉（顺带记录 download 名）
-    clickedDownload = '';
-    jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      clickedDownload = this.download;
-    });
   });
-
   afterEach(() => {
     mockUserRole = 'admin';
     jest.restoreAllMocks();
   });
 
-  it('导出菜单对全读者可见；导入按钮仅 canManage 可见（非作者非编辑者无导入入口）', async () => {
+  it('readers can export; import requires current manage permission', async () => {
     mockUserRole = 'user';
     mockApi.getSpace.mockResolvedValue({ ...spaceFixture, creatorId: 'other' });
-
     renderPage();
-    await screen.findByText('Test Space');
-
-    expect(await screen.findByRole('button', { name: 'Export' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Import bundle' })).not.toBeInTheDocument();
+    const button = await screen.findByRole('button', { name: 'Export ZIP' });
+    expect(screen.queryByRole('button', { name: 'Import backup' })).not.toBeInTheDocument();
+    fireEvent.click(button);
+    expect(screen.getByTestId('transfer-kind')).toHaveTextContent('export');
+    expect(screen.getByTestId('transfer-can-import')).toHaveTextContent('false');
   });
 
-  it('canManage 时导入按钮可见且带 title', async () => {
+  it('write users open the shared panel in import mode', async () => {
     renderPage();
-    await screen.findByText('Test Space');
-
-    const importButton = await screen.findByRole('button', { name: 'Import bundle' });
-    expect(importButton).toBeEnabled();
-    expect(importButton).toHaveAttribute('title', 'Restore documents from an export file');
+    const button = await screen.findByRole('button', { name: 'Import backup' });
+    expect(button).toHaveAttribute('title', 'Restore from ZIP or a historical JSON backup');
+    fireEvent.click(button);
+    expect(screen.getByTestId('transfer-kind')).toHaveTextContent('import');
+    expect(screen.getByTestId('transfer-can-import')).toHaveTextContent('true');
   });
 
-  it('点触发钮 → 浮层两选项各带一行说明（认知差异写在选项旁）', async () => {
-    renderPage();
-    await screen.findByText('Test Space');
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
-
-    const jsonItem = await screen.findByTestId('export-menu-json');
-    const zipItem = screen.getByTestId('export-menu-zip');
-    expect(within(jsonItem).getByText('Export bundle (JSON)')).toBeInTheDocument();
-    expect(
-      within(jsonItem).getByText(
-        'Full snapshot: all documents + attachment bytes, restorable into the platform',
-      ),
-    ).toBeInTheDocument();
-    expect(within(zipItem).getByText('Export human-readable (ZIP)')).toBeInTheDocument();
-    expect(
-      within(zipItem).getByText('docs directory tree + original attachment files, open directly'),
-    ).toBeInTheDocument();
-  });
-
-  it('选 JSON 项 → 拉取 bundle 并下载 pretty JSON（Blob type + createObjectURL + 延时 revoke）', async () => {
-    jest.useFakeTimers();
-    const revokeSpy = URL.revokeObjectURL as jest.Mock;
-    renderPage();
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
-    fireEvent.click(screen.getByTestId('export-menu-json'));
-
-    await waitFor(() => expect(mockApi.exportSpaceBundle).toHaveBeenCalledWith('space-1'));
-    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
-
-    const blob = createObjectURL.mock.calls[0][0] as Blob;
-    expect(blob.type).toBe('application/json');
-    const text = await readBlob(blob);
-    expect(JSON.parse(text)).toEqual(bundleFixture);
-    expect(text).toContain('\n  '); // pretty 打印（后端用途 = 落 git diff / 离线备份）
-    // 导出后自检未超限 → 不弹警告
-    expect(mockToastWarning).not.toHaveBeenCalled();
-    // 选项点击后浮层关闭（动作与关闭链路解耦，但不留悬挂浮层）
-    expect(screen.queryByTestId('export-menu-panel')).not.toBeInTheDocument();
-
-    // revoke 延时 1s（数 MB 下载防中断）
-    expect(revokeSpy).not.toHaveBeenCalled();
-    act(() => {
-      jest.advanceTimersByTime(1000);
-    });
-    expect(revokeSpy).toHaveBeenCalledWith('blob:test');
-    jest.useRealTimers();
-  });
-
-  it('选 ZIP 项 → 同一 endpoint 拉 bundle，下载 application/zip（内容可解出 README + docs 条目）', async () => {
-    renderPage();
-    await screen.findByText('Test Space');
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
-    fireEvent.click(screen.getByTestId('export-menu-zip'));
-
-    await waitFor(() => expect(mockApi.exportSpaceBundle).toHaveBeenCalledWith('space-1'));
-    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
-
-    const blob = createObjectURL.mock.calls[0][0] as Blob;
-    expect(blob.type).toBe('application/zip');
-    // ZIP 条目表由 lib 单测覆盖，这里只验页面接线产出的是**可解压的合法 zip** 且根目录就位
-    const bytes = await readBlobBytes(blob);
-    const unzipped = unzipSync(bytes);
-    const entries = Object.keys(unzipped).sort();
-    expect(entries).toContain(`${zipRoot}/README.md`);
-    expect(entries).toContain(`${zipRoot}/a.md`);
-    // jsdom 无 TextDecoder，解码走 Node Buffer（与 lib 手写 UTF-8 逐字节可比）
-    expect(Buffer.from(unzipped[`${zipRoot}/README.md`]).toString('utf8')).toContain(
-      'cannot be imported back',
-    );
-    // 下载名 = 根目录名 + .zip（由锚点 download 属性决定）
-    expect(anchorDownloadName()).toBe(`${zipRoot}.zip`);
-    expect(mockToastError).not.toHaveBeenCalled();
-  });
-
-  it('ZIP 生成失败 → zip 专属失败 toast（与 JSON 失败文案区分）', async () => {
-    mockApi.exportSpaceBundle.mockRejectedValueOnce(new Error('boom'));
-    renderPage();
-    await screen.findByText('Test Space');
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Export' }));
-    fireEvent.click(screen.getByTestId('export-menu-zip'));
-
-    await waitFor(() =>
-      // 断网 / 无 response 的失败按**通道分级**（卡 240c74d6）落本路径的兜底文案：旧断言写的是
-      // `{ title: 'boom' }`——即把 `err.message` 原样上屏，那正是本批要根治的形态（真实场景里
-      // 那是 axios 的 'Network Error' 英文原文）。本条真正要守的是「ZIP 路径用自己的文案、
-      // 不与 JSON 失败串台」，故改断言为 zip 专属兜底文案（比原来更强的路径判别）。
-      expect(mockToastError).toHaveBeenCalledWith({
-        title: 'Failed to build the human-readable export, please retry',
-      }),
-    );
-  });
-
-  it('编辑中：导入按钮禁用并给出原因；导出触发钮不禁用，仅 title 提示不含未保存编辑（R4）', async () => {
+  it('editing permits export of saved facts and disables every import action', async () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
-
-    const importButton = await screen.findByRole('button', { name: 'Import bundle' });
-    expect(importButton).toBeDisabled();
-    expect(importButton).toHaveAttribute('title', 'Finish or cancel editing before import');
-
-    const exportButton = screen.getByRole('button', { name: 'Export' });
-    expect(exportButton).toBeEnabled();
-    expect(exportButton).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Import backup' })).toBeDisabled();
+    const button = screen.getByRole('button', { name: 'Export ZIP' });
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute(
       'title',
       'Exports the server-side version, excluding unsaved edits',
     );
+    fireEvent.click(button);
+    expect(screen.getByTestId('transfer-can-import')).toHaveTextContent('false');
   });
 
-  it('页头按钮组 flex-wrap justify-end；三栏定高改 xl 限定（去掉行内 style）', async () => {
+  it('toolbar wraps and the three-column height is limited to xl screens', async () => {
     renderPage();
-    await screen.findByText('Test Space');
-
-    const exportTrigger = await screen.findByRole('button', { name: 'Export' });
-    // 菜单根容器（relative）在页头按钮组内 —— 触发钮多了一层菜单包裹，故取祖父节点
-    expect(exportTrigger.closest('[data-testid="export-menu"]')?.parentElement).toHaveClass(
-      'flex-wrap',
-      'justify-end',
-    );
-
-    const firstAside = document.querySelector('aside') as HTMLElement;
-    const columns = firstAside.parentElement as HTMLElement;
+    const button = await screen.findByRole('button', { name: 'Export ZIP' });
+    expect(button.parentElement).toHaveClass('flex-wrap', 'justify-end');
+    const columns = document.querySelector('aside')!.parentElement;
     expect(columns).toHaveClass('xl:h-[calc(100vh-9rem)]');
-    // 行内定高已移除：<xl 时三栏自然流式滚动，按钮换行不再把底边顶出视口
     expect(columns).not.toHaveAttribute('style');
   });
 });
@@ -1612,7 +1432,7 @@ describe('DocSpaceDetailPage 回导成功后查询失效清单（D5）', () => {
     // 对话框受控：未开始时 mock 不渲染任何内容
     expect(screen.queryByRole('button', { name: 'mock-bundle-imported' })).not.toBeInTheDocument();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Import bundle' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Import backup' }));
     fireEvent.click(screen.getByRole('button', { name: 'mock-bundle-imported' }));
 
     await waitFor(() => {
@@ -1643,7 +1463,7 @@ describe('DocSpaceDetailPage 回导成功后查询失效清单（D5）', () => {
     renderPage();
     await screen.findByText('Test Space');
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Import bundle' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Import backup' }));
     expect(screen.getByRole('button', { name: 'mock-bundle-imported' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'mock-bundle-close' }));

@@ -1,6 +1,7 @@
 // next-intl 插件：声明请求配置文件位置（默认即 ./src/i18n/request.ts），
 // 缺少它服务端渲染 NextIntlClientProvider 会报 "Couldn't find next-intl config file"
 const createNextIntlPlugin = require('next-intl/plugin');
+const path = require('path');
 
 const withNextIntl = createNextIntlPlugin();
 
@@ -12,12 +13,19 @@ const withNextIntl = createNextIntlPlugin();
 // 本地开发 / 常规构建行为完全不变（pnpm build、next dev 均走默认值）。
 const distDir = (process.env.DIST_DIR || '').trim() || '.next';
 
+// Only Docker explicitly opts in. Keep the host deploy/start and shadow output contract.
+const standalone = process.env.NEXT_OUTPUT_STANDALONE === '1';
+
 const nextConfig = {
   reactStrictMode: true,
   env: {
     PORT: '8742',
   },
   distDir,
+  // Trace workspace runtime files from the monorepo root, retaining apps/web/server.js.
+  ...(standalone
+    ? { output: 'standalone', outputFileTracingRoot: path.resolve(__dirname, '../..') }
+    : {}),
 };
 
 module.exports = withNextIntl(nextConfig);

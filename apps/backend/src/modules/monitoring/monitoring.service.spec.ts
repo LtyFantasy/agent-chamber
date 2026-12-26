@@ -1,3 +1,4 @@
+import * as availability from '../../common/roundtable-availability';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Repository, ObjectLiteral } from 'typeorm';
@@ -202,6 +203,33 @@ describe('MonitoringService', () => {
       });
     });
 
+    it('page > totalPages：hasNext=false / hasPrev=true，整封信封与改前字面量逐字段相等', async () => {
+      // B0601 M-b 四态验收的第 4 态：page 越界时不得被拉回末页（page 原样回显），
+      // 且 extras（todayCount/uniqueActors）仍由调用点 spread 追加在 7 键之后。
+      mockRepo.findAndCount.mockResolvedValue([[{ id: 'log-9' }] as AuditLog[], 25]);
+      mockAuditAggregates(0, 0);
+
+      const result = await service.getApiLogs({ page: 9, pageSize: 10 });
+
+      expect(mockRepo.findAndCount).toHaveBeenCalledWith({
+        where: {},
+        skip: 80,
+        take: 10,
+        order: { createdAt: 'DESC' },
+      });
+      expect(result).toEqual({
+        items: [{ id: 'log-9' }],
+        total: 25,
+        page: 9,
+        pageSize: 10,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+        todayCount: 0,
+        uniqueActors: 0,
+      });
+    });
+
     it('should apply startDate/endDate time filter when provided', async () => {
       mockRepo.findAndCount.mockResolvedValue([[], 0]);
       mockAuditAggregates(2, 4);
@@ -281,7 +309,11 @@ describe('MonitoringService', () => {
     });
   });
 
-  describe('getOverview', () => {
+  describe('getOverview（保留历史圆桌指标算法的独立测试）', () => {
+    beforeEach(() => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
+    });
+    afterEach(() => jest.restoreAllMocks());
     /** 配置 webhook count 按 where 条件分流（total/pending/success/failed/retrying） */
     function mockWebhookCounts(map: {
       total: number;
@@ -420,10 +452,10 @@ describe('MonitoringService', () => {
 
       const result = await service.getOverview();
 
-      expect(result.runners.total).toBe(2);
-      expect(result.runners.online).toBe(1);
-      expect(result.runners.offline).toBe(1);
-      expect(result.runners.items[0]).toEqual({
+      expect(result.runners!.total).toBe(2);
+      expect(result.runners!.online).toBe(1);
+      expect(result.runners!.offline).toBe(1);
+      expect(result.runners!.items[0]).toEqual({
         id: 'r1',
         name: 'prod-kimi',
         status: 'online',
@@ -431,12 +463,12 @@ describe('MonitoringService', () => {
         lastSeenAt: seenAt.toISOString(),
         seatCount: 2,
       });
-      expect(result.runners.items[1].seatCount).toBe(0);
+      expect(result.runners!.items[1].seatCount).toBe(0);
 
-      expect(result.seats.total).toBe(3);
-      expect(result.seats.unbound).toBe(1);
-      expect(result.seats.byStatus).toEqual({ active: 1, offline: 1, paused: 1 });
-      const seatById = new Map(result.seats.items.map((s) => [s.id, s]));
+      expect(result.seats!.total).toBe(3);
+      expect(result.seats!.unbound).toBe(1);
+      expect(result.seats!.byStatus).toEqual({ active: 1, offline: 1, paused: 1 });
+      const seatById = new Map(result.seats!.items.map((s) => [s.id, s]));
       expect(seatById.get('s1')?.backlogEstimate).toBe(2);
       expect(seatById.get('s2')?.backlogEstimate).toBeNull();
       expect(seatById.get('s3')?.backlogEstimate).toBeNull();

@@ -33,10 +33,10 @@
  * mock 单测只能验证拼接逻辑，测不出 ORM SQL 生成与 chunk 往返（铁律 #23 教训）。
  *
  * DB 目标 = 本地开发库 chamber-postgres（docker-compose 默认参数，env 可覆盖）。
- * PG 不可达时本套件绝大多数用例降级跳过（warn 提示），保持 test:e2e 在无库环境仍可全绿。
- * **例外：凭证型用例不静默跳过**——v1.93.0 批 2 的 outline sectionHash 用例自带
- * `expect(dbAvailable).toBe(true)` 硬断言：静默跳过的凭证不可能红、没有判别力，故 PG
- * 不可达时该用例直接红（与 docspace-hints.e2e-spec.ts「写侧 hint 作用域收窄」节同款）。
+ * PG 不可达时整支套件在收集期报 skipped（test:e2e 在无库环境仍 exit 0，但报告里计为 skipped 而非 passed）。
+ * **库在时凭证用例必须真跑**——v1.93.0 批 2 的 outline sectionHash 用例自带
+ * `expect(dbAvailable).toBe(true)` 硬断言：连接没建起来就红，不会「跑完全绿」
+ * （与 docspace-hints.e2e-spec.ts「写侧 hint 作用域收窄」节同款）。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -56,15 +56,8 @@ import { AuditLog } from '../src/database/entities/audit-log.entity';
 import type { EventService } from '../src/modules/event/event.service';
 import type { RouteHealthService } from '../src/modules/docspace/route-health.service';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `patch-e2e-${Date.now()}`;
@@ -76,7 +69,7 @@ const RUN = `patch-e2e-${Date.now()}`;
  */
 const testActor = { id: '00000000-0000-4000-8000-0000000000a1', type: ActorType.HUMAN };
 
-describe('DocService.patchSection — 真实 PG 集成（section 重建管线）', () => {
+describeDb('DocService.patchSection — 真实 PG 集成（section 重建管线）', () => {
   let ds: DataSource;
   let service: DocService;
   let dbAvailable = false;
@@ -88,6 +81,7 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   let docD: Doc; // linkHealth 被链目标
   let docE: Doc; // 长节文档（Hument 场景复现：chunk 漂移 + stale hash）
   let docF: Doc; // 字节一致性文档（首 H1==title + 长节 + 空分组，v1.57.1 MATCH 面字节一致性验收）
+  let docFMatch: Doc; // match 面用例自持的同形态文档（独立 path，`-t` 单跑时不依赖 docF）
   let docG: Doc; // 同名 sibling 标题文档（v1.57.3 run-dedup 回归）
   let docH: Doc; // 债 B forceRechunk 修复对象（heading_path/is_continuation 直改损坏）
   let docI: string; // v1.62.0 contentHash 读路径透传 + 乐观锁链路用例（docId）
@@ -104,18 +98,16 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      // PG 不可达 → 整套降级跳过（本套件是环境依赖型集成测试）
-      console.warn(`[docspace-patch e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
     dbAvailable = true;
 
     // EventService / RouteHealthService 打桩：本套件只测 section 重建管线，
     // 事件/路由重检的行为由各自单测覆盖
-    const eventStub = { create: jest.fn().mockResolvedValue({}) } as unknown as EventService;
+    const eventStub = {
+      create: jest.fn().mockResolvedValue({}),
+      persist: jest.fn(async () => ({})),
+      publish: jest.fn(),
+    } as unknown as EventService;
     const routeHealthStub = {
       recheckSpace: jest.fn().mockResolvedValue({ rechecked: 0, broken: 0 }),
     } as unknown as RouteHealthService;
@@ -178,10 +170,8 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
-
     // 硬删兜底清理（sections 走 CASCADE，显式删更直白）
-    for (const doc of [docA, docB, docC, docD, docE, docF, docG, docH]) {
+    for (const doc of [docA, docB, docC, docD, docE, docF, docFMatch, docG, docH]) {
       if (doc?.id) {
         await ds.getRepository(DocSection).delete({ docId: doc.id });
         await ds.getRepository(Doc).delete({ id: doc.id });
@@ -199,8 +189,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('happy：整节替换后 outline/position/派生数据全部一致', async () => {
-    if (!dbAvailable) return;
-
     const beforeHash = docA.contentHash;
     const result = await service.patchSection(
       docA.id,
@@ -243,8 +231,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('幂等：以现存渲染片段原样 patch → unchanged:true（hash 短路）', async () => {
-    if (!dbAvailable) return;
-
     // 读出现存节的渲染片段（标题行 + 正文，与 patch content 契约同形）
     const section = await service.getSection(docB.id, 1);
     const headingLine = '#'.repeat(Math.min(section.headingLevel, 6));
@@ -262,8 +248,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('结构变更：新 content 引入新标题 → sectionCount 增长（position 漂移是调用方责任）', async () => {
-    if (!dbAvailable) return;
-
     const result = await service.patchSection(
       docB.id,
       1,
@@ -283,8 +267,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('空 content = 删除该节', async () => {
-    if (!dbAvailable) return;
-
     const result = await service.patchSection(docC.id, 1, '', 'native', testActor);
     await flushImmediates();
 
@@ -298,8 +280,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('linkHealth 一致：patch 引入的链接按空间候选重算（健康 + 断链两向）', async () => {
-    if (!dbAvailable) return;
-
     // 健康链接：指向同空间 docD 的根绝对 .md 路径（v1.61.0 严格源目录解析——
     // 跨目录引用必须 / 前缀根绝对，旧「./tmp/xxx.md 剥前缀命中」写法在严格语义下
     // 是 tmp/tmp/xxx.md 断链，测试即文档——改用严格语义的正确写法）
@@ -333,8 +313,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('position 越界 → 404 DOC_NOT_FOUND（业务存在性层）', async () => {
-    if (!dbAvailable) return;
-
     await expect(service.patchSection(docA.id, 99, 'x', 'native', testActor)).rejects.toMatchObject(
       {
         response: { code: ErrorCode.DOC_NOT_FOUND },
@@ -349,8 +327,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('文档不存在 → 404 DOC_NOT_FOUND（findById 判空，铁律 #22）', async () => {
-    if (!dbAvailable) return;
-
     await expect(
       service.patchSection('00000000-0000-4000-8000-0000000000ff', 0, 'x', 'native', testActor),
     ).rejects.toMatchObject({
@@ -359,8 +335,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('source 隔离：非 native 文档携带不匹配 source → 409 DOC_SOURCE_MISMATCH', async () => {
-    if (!dbAvailable) return;
-
     // 造一个 source='git:test' 的文档（直接走 upsert 携带 source）
     const ingest = await service.upsert(
       spaceId,
@@ -402,8 +376,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   // 本段打真实 PG 验证——与 patchSection 同款「ORM 集成覆盖」动机。
 
   it('getSections：批量读节去重 + position ASC + 越界进 missing（真实 PG 排序语义）', async () => {
-    if (!dbAvailable) return;
-
     // docA 结构（前序用例链之后）：position 0=H1 引言、1=第一节、2=第二节
     const result = await service.getSections(docA.id, [2, 0, 2, 99]);
 
@@ -417,8 +389,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('getSections：文档不存在 → 404 DOC_NOT_FOUND（findById 判空，铁律 #22）', async () => {
-    if (!dbAvailable) return;
-
     await expect(
       service.getSections('00000000-0000-4000-8000-0000000000ff', [0]),
     ).rejects.toMatchObject({
@@ -427,8 +397,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('getSectionByHeadingQuery：唯一命中（ILIKE 子串匹配真实 SQL）', async () => {
-    if (!dbAvailable) return;
-
     const section = await service.getSectionByHeadingQuery(docA.id, '第一节');
 
     expect(section.position).toBe(1);
@@ -437,8 +405,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('getSectionByHeadingQuery：多命中 → 409 RESOURCE_CONFLICT + candidates 按 position ASC（绝不静默挑选）', async () => {
-    if (!dbAvailable) return;
-
     // '节' 子串命中「第一节」与「第二节」两个 headingPath → 歧义
     await expect(service.getSectionByHeadingQuery(docA.id, '节')).rejects.toMatchObject({
       response: {
@@ -454,8 +420,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('getSectionByHeadingQuery：零命中 → 404 DOC_NOT_FOUND（提示走 outline 核对）', async () => {
-    if (!dbAvailable) return;
-
     await expect(
       service.getSectionByHeadingQuery(docA.id, '不存在的标题xyz'),
     ).rejects.toMatchObject({
@@ -464,8 +428,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('getSectionByHeadingQuery：LIKE 通配符 % 按字面量转义（不膨胀命中）', async () => {
-    if (!dbAvailable) return;
-
     // 若 % 未转义：pattern %%% 会匹配所有非空 headingPath → 409 膨胀；转义后匹配
     // 字面 % → 0 命中 → 404。404 即证明转义生效（真实 PG ILIKE 语义）
     await expect(service.getSectionByHeadingQuery(docA.id, '%')).rejects.toMatchObject({
@@ -478,8 +440,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   // mock 单测测不出，必须打真实 PG。
 
   it('读通道三态都带 sectionHash（真实 PG 派生可复算）', async () => {
-    if (!dbAvailable) return;
-
     const single = await service.getSection(docD.id, 0);
     expect(single.sectionHash).toMatch(/^[0-9a-f]{64}$/);
 
@@ -491,8 +451,9 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('v1.93.0 批 2：outline 每节 sectionHash 与 positions[] 逐项相等（同口径派生，真实 PG）', async () => {
-    // 本用例**不写 `if (!dbAvailable) return;`**：静默跳过的用例不可能红，凭证没有判别力
-    // （批 1 惯例，见 docspace-hints.e2e-spec.ts「写侧 hint 作用域收窄」节）——PG 不可达时直接红
+    // 本用例不设「库不在就 return」的守卫：静默跳过的用例不可能红，凭证没有判别力
+    // （批 1 惯例，见 docspace-hints.e2e-spec.ts「写侧 hint 作用域收窄」节）——库不在时
+    // 整支套件已由 describeDb 报 skipped；库在时这条硬断言保证套件真连上了库
     // （本机 chamber-postgres 在 8744，正常可用）。
     expect(dbAvailable).toBe(true);
 
@@ -583,8 +544,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('match 模式端到端：唯一命中替换生效，响应 contentHash 与落库一致', async () => {
-    if (!dbAvailable) return;
-
     const result = await service.patchByMatch(
       docD.id,
       '被链目标。',
@@ -606,8 +565,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('match 模式：0 命中 → 404 / 多命中 → 409 + matchCount（真实全文计数）', async () => {
-    if (!dbAvailable) return;
-
     const r = await service.upsert(
       spaceId,
       {
@@ -637,8 +594,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('Hument 场景复现：长节 chunk 漂移后旧 position + 错 hash → 409 写不进去；重拉后正确 hash → 放行', async () => {
-    if (!dbAvailable) return;
-
     // ① 漂移前：定位「尾部节」（长节被 step 4 切成若干兄弟 chunk，尾部节在末尾）
     const outlineBefore = await service.findOne(docE.id, 0);
     const sectionsBefore = outlineBefore.sections ?? [];
@@ -698,8 +653,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('upsert 乐观锁：stale expectedContentHash → 409；正确 → 放行；doc 不存在 → 409', async () => {
-    if (!dbAvailable) return;
-
     // 正确 hash → 放行，响应带新 contentHash
     const before = await service.findById(docD.id);
     const ok = await service.upsert(
@@ -757,11 +710,15 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   // renderSectionPart 口径的字节级子串。本节打真实 PG 验证字节一致性——chunk 往返的真实
   // 渲染序 mock 测不出（铁律 #23），必须真实 PG。
 
-  it('字节一致性：findOne(full) content === getContent(full=true) content（首 H1 保留）+ 每节 markdown 是 full 全文的字节级子串', async () => {
-    if (!dbAvailable) return;
-
-    // 构造 docF：首 H1 == title + 长逻辑节（>4000 字符触发 chunker step 4 段落二次切分，
-    // 兄弟 chunk 共用同一 headingPath）+ 空 H2 分组标题——三种字节形态一次覆盖
+  /**
+   * 造「字节一致性」种子文档：首 H1 == title + 长逻辑节（>4000 字符触发 chunker step 4
+   * 段落二次切分，兄弟 chunk 共用同一 headingPath）+ 空 H2 分组标题——三种字节形态一次覆盖。
+   *
+   * 为什么抽成函数：本节两个用例都要求同一形态，且**各自 upsert 独立 path**。此前第二个
+   * 用例靠 `if (!docF) return` 依赖前一个用例先执行——`-t` 单跑时 docF 为 undefined，
+   * 整例零断言记 passed（假绿）。自持 seed 后单跑任一用例都真跑断言。
+   */
+  const seedByteIdentityDoc = async (pathSegment: string): Promise<Doc> => {
     const longBody = Array.from(
       { length: 60 },
       (_, i) => `字节段落 ${i}：` + '一致性验证正文内容。'.repeat(10),
@@ -769,13 +726,17 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
     const upserted = await service.upsert(
       spaceId,
       {
-        path: `tmp/${RUN}-byteidentity.md`,
+        path: `tmp/${RUN}-${pathSegment}.md`,
         title: '字节一致性文档', // 显式 title = 首 H1 → 验证 skipDuplicateTitle=false 保真语义
         content: `# 字节一致性文档\n\n## 长节\n\n${longBody}\n\n## 空分组\n\n## 尾部节\n\n尾部正文。`,
       },
       testActor,
     );
-    docF = await service.findById(upserted.id); // upsert 返回 UpsertDocResult，重取 Doc 实体
+    return service.findById(upserted.id); // upsert 返回 UpsertDocResult，重取 Doc 实体
+  };
+
+  it('字节一致性：findOne(full) content === getContent(full=true) content（首 H1 保留）+ 每节 markdown 是 full 全文的字节级子串', async () => {
+    docF = await seedByteIdentityDoc('byteidentity');
     await flushImmediates();
 
     // ── 断言 1：findOne full 模式（maxFullTokens=50000 覆盖阈值，文档 tokenEstimate 超 2000
@@ -815,15 +776,16 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
     expect(secondChunk.markdown).toBe(secondChunk.content);
 
     // 空分组节：仅标题行、不带尾部空行（renderSectionPart 空 content 分支）
-    const emptyPosition = outline.find((s) => s.headingPath?.endsWith('空分组'))?.position!;
-    const emptySection = await service.getSection(docF.id, emptyPosition);
+    // 夹具缺节时先由 expect 明确报错：直接 `?.position!` 会把 undefined 当 position 传下去，
+    // 失败点会挪到「查不到节」而不是「outline 里没有这一节」。
+    const emptyGroup = outline.find((s) => s.headingPath?.endsWith('空分组'));
+    expect(emptyGroup).toBeDefined();
+    const emptySection = await service.getSection(docF.id, emptyGroup?.position);
     expect(emptySection.markdown).toBe('## 空分组');
     expect(full.content.includes('## 空分组')).toBe(true);
   });
 
   it('v1.57.3 回归：同父节下真实同名 sibling 标题经 upsert/full 读取仍保真', async () => {
-    if (!dbAvailable) return;
-
     const upserted = await service.upsert(
       spaceId,
       {
@@ -867,11 +829,13 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('Hument 场景复现（match 面）：从续 chunk markdown 复制 oldString → patchByMatch 200（修复前带幻影标题必 404）', async () => {
-    if (!dbAvailable) return;
-    if (!docF) return; // docF 由上一个用例创建；单独跑本用例时跳过（套件顺序执行即覆盖）
+    // 自持 seed（独立 path，不覆盖 docF）：本用例单独跑（`-t`）时也真造文档、真跑断言，
+    // 不再靠上一个用例的执行顺序
+    docFMatch = await seedByteIdentityDoc('byteidentity-match');
+    await flushImmediates();
 
-    // 前提：docF 已在上一用例创建；重拉 outline 定位兄弟续 chunk
-    const outline = (await service.findOne(docF.id, 0)).sections ?? [];
+    // 重拉 outline 定位兄弟续 chunk
+    const outline = (await service.findOne(docFMatch.id, 0)).sections ?? [];
     const longChunkPositions = outline
       .filter((s) => s.headingPath?.endsWith('长节'))
       .map((s) => s.position);
@@ -880,18 +844,25 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
     // 续 chunk 的 markdown = 裸正文（无幻影标题），且每段含唯一前缀「字节段落 N：」——
     // 整个片段作 oldString 唯一命中（修复前 MCP 渲染的「## 长节\n\n正文」带幻影标题，
     // 在 full=true 全文失配 → 必 404）
-    const secondChunk = (await service.getSections(docF.id, [longChunkPositions[1]])).sections[0];
+    const secondChunk = (await service.getSections(docFMatch.id, [longChunkPositions[1]]))
+      .sections[0];
     expect(secondChunk.markdown).not.toMatch(/^## /);
     const oldString = secondChunk.markdown!;
     const newString = oldString.replace('一致性验证', '字节一致性已更新');
 
-    const result = await service.patchByMatch(docF.id, oldString, newString, 'native', testActor);
+    const result = await service.patchByMatch(
+      docFMatch.id,
+      oldString,
+      newString,
+      'native',
+      testActor,
+    );
     await flushImmediates();
     expect(result.unchanged).toBeFalsy();
-    expect(result.id).toBe(docF.id);
+    expect(result.id).toBe(docFMatch.id);
 
     // 替换生效：全文包含 newString、不再以旧串形式出现（且整篇仍保真可重建）
-    const full = await service.getContent(docF.id, true);
+    const full = await service.getContent(docFMatch.id, true);
     expect(full.content).toContain(newString);
     expect(full.content).not.toContain(oldString);
   });
@@ -901,8 +872,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   // 全链路都是 ORM/真实 SQL 行为，mock 单测测不出（RT-SEAT-1 教训），必须打真实 PG。
 
   it('债 A：upsert 后直查 heading_text 列（" § " 标题完整本地标题；level-0 文首段 NULL；空标题分组有值）', async () => {
-    if (!dbAvailable) return;
-
     // 文档含：文首 level-0 段（heading_text 应 NULL）+ 嵌套标题（子标题正文含 ' § '——
     // heading_text 直读完整本地标题，反解析会切错）+ 空正文 H3 分组（往返保真有值）
     const r = await service.upsert(
@@ -970,8 +939,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('债 A：migration 回填逻辑集成验证（存量行 heading_text NULL → 执行与 migration 相同的回填 UPDATE → 末段正确）', async () => {
-    if (!dbAvailable) return;
-
     const r = await service.upsert(
       spaceId,
       {
@@ -1013,8 +980,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   });
 
   it('债 B：forceRechunk 修复损坏的 section 元数据（heading_path/is_continuation 直改 → 重建修复；无 force 保持损坏；doc_versions 行数不变）', async () => {
-    if (!dbAvailable) return;
-
     const content = `# 文档 H\n\n## 好节\n\n好正文。`;
     const r = await service.upsert(
       spaceId,
@@ -1106,8 +1071,6 @@ describe('DocService.patchSection — 真实 PG 集成（section 重建管线）
   // 的同源 token，禁止对读出文本自算 SHA。真实 PG 验证 token 与 DB 值一致 + 链式写成立。
 
   it('v1.62.0：读路径全部返回 contentHash（== DB docs.content_hash）；链式乐观锁写成立；并发改后旧 hash → 409', async () => {
-    if (!dbAvailable) return;
-
     const upserted = await service.upsert(
       spaceId,
       {

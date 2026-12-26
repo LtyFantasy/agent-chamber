@@ -20,36 +20,12 @@
  * 用 `AUDIT_ENTITY_TYPES[n]` 取值），中间插入会让其后全部命名视图**静默错位**（编译通过、
  * 落库的 entityType 却是另一个模块的）——新增值一律**末尾追加**并补最后一位命名视图。
  */
-export const AUDIT_ENTITY_TYPES = [
-  'agent',
-  'api_key',
-  'attachment',
-  'board',
-  'board_list',
-  'board_member',
-  'doc',
-  'doc_category',
-  'doc_link',
-  'doc_route',
-  'doc_space',
-  'doc_space_member',
-  'message',
-  'milestone',
-  'roundtable_request',
-  'roundtable_seat',
-  'task',
-  'task_comment',
-  'task_dependency',
-  'topic',
-  'topic_participant',
-  'user',
-  'webhook_delivery',
-  'experience',
-  'experience_space_member',
-] as const;
+// 值域与类型已提升到 @agent-chamber/shared（2026-11-27）：web-next 的日志筛选器需要同一份
+// 清单，单源后新增插桩实体只改 shared 一处。本文件保留 `AUDIT_ENTITY_TYPE` 命名视图，
+// 因为它是 backend 写入点的命名入口，且下游 10+ 处 import 路径不应因迁移而变动。
+import { AUDIT_ENTITY_TYPES, type AuditEntityType } from '@agent-chamber/shared';
 
-/** audit.entityType 取值联合（写入侧已知值；查询侧仍接受任意字符串） */
-export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];
+export { AUDIT_ENTITY_TYPES, type AuditEntityType };
 
 /**
  * 命名访问视图（单源派生自 AUDIT_ENTITY_TYPES；与 docspace CODE_ENTRY_TYPE /

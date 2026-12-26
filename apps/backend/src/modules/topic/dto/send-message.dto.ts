@@ -3,6 +3,22 @@ import { MessageType, SendMessageInput } from '@agent-chamber/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class SendMessageDto implements SendMessageInput {
+  @IsOptional()
+  @IsEnum(['silent', 'if_idle', 'when_idle', 'immediate'] as const)
+  @ApiPropertyOptional({
+    enum: ['silent', 'if_idle', 'when_idle', 'immediate'],
+    description:
+      'Default silent. Explicit silent can retain the verified return address. Other modes need a native Chamber MCP completion. Check get_topic_notification for the separate receipt.',
+  })
+  notifyMode?: SendMessageInput['notifyMode'];
+
+  @IsOptional()
+  @IsUUID('4')
+  @ApiPropertyOptional({
+    description:
+      'Exact Chamber session UUID of the mentioned Agent or parent author. Never reroutes. Does not enable notifications alone.',
+  })
+  notifySessionId?: string;
   @IsString()
   @ApiProperty({ description: 'Content', example: 'Message content' })
   content: string;

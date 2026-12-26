@@ -24,6 +24,7 @@ import type {
   MemoryEngineTarget,
   NominateMemoryInput,
 } from '../src/modules/memory/engines/memory-engine.interface';
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
 
 /** 只建/删本轮临时库，绝不修改共享 dev。 */
 const TEMP_DB_NAME = `memory_rebind_${process.pid}_${Date.now().toString(36)}`;
@@ -69,10 +70,7 @@ class ControlledEngine extends FakeEngine {
 function options(database: string): DataSourceOptions {
   return {
     ...AppDataSource.options,
-    host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-    port: Number(process.env.TEST_DB_PORT ?? 8744),
-    username: process.env.TEST_DB_USERNAME ?? 'chamber',
-    password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
+    ...DB_CONFIG,
     database,
     synchronize: false,
     migrationsRun: false,
@@ -92,11 +90,7 @@ describe('Memory 数据身份与首次账本一致性（真实 PG / 受控 FakeE
   jest.setTimeout(60_000);
 
   beforeAll(async () => {
-    admin = new DataSource({
-      ...options(process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres'),
-      entities: [],
-      migrations: [],
-    });
+    admin = new DataSource({ ...options(MAINTENANCE_DB_NAME), entities: [], migrations: [] });
     await admin.initialize();
     await admin.query(`CREATE DATABASE "${TEMP_DB_NAME}"`);
     created = true;
@@ -125,18 +119,16 @@ describe('Memory 数据身份与首次账本一致性（真实 PG / 受控 FakeE
 
   /** 在本临时库创建尚无账本的、配置完整的项目。 */
   async function project(): Promise<MemoryProject> {
-    return db
-      .getRepository(MemoryProject)
-      .save({
-        slug: 'rebind',
-        name: 'before',
-        bindings: [],
-        engine: MEMORY_ENGINE.HUMENT,
-        engineWorkspaceId: 'workspace-a',
-        engineActorId: 'actor-a',
-        engineCredentialRef: 'ref-a',
-        createdBy: ACTOR.id,
-      });
+    return db.getRepository(MemoryProject).save({
+      slug: 'rebind',
+      name: 'before',
+      bindings: [],
+      engine: MEMORY_ENGINE.HUMENT,
+      engineWorkspaceId: 'workspace-a',
+      engineActorId: 'actor-a',
+      engineCredentialRef: 'ref-a',
+      createdBy: ACTOR.id,
+    });
   }
   /** 原始输入保留 clientRequestId；快照冲突没有提交，允许同 key 重新读取后重试。 */
   function claim(key = 'rebind-request') {

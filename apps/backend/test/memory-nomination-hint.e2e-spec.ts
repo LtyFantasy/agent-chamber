@@ -20,7 +20,7 @@
  *
  * [权威文档]
  *   - 主文档: 线上 docs/api-definition.md §2.7「hints 信封（advisory 提示）」
- *   - 补充: AGENTS.md §5.3（memory 分支消费纪律）/ kairos-project-engineering §14.2（词表来源）
+ *   - 补充: AGENTS.md §6.3（经验与 Memory）/ kairos-project-engineering §14.2（词表来源）
  *
  * [关键不变量]（改断言前先想清楚在防什么）
  *   - **hints 只在 2xx 且只进 `data`**：本套件所有断言都读 `body.data.hints`；无命中时
@@ -47,6 +47,8 @@
  *     containment SQL**（docSpace needle 逐字）。doc 写口的「何时陈述事实」门控
  *     （unchanged / rechunked / replay 三者不 emit）由 `doc.controller.spec.ts` 的真值表覆盖；
  *     HTTP 级 doc upsert → 信封 的整链不在本套件（如实记账，不当已覆盖）。
+ *   HTTP 提名正例仅在发行版开启 Memory 时返回提名。关闭时同一请求仍要成功，
+ *     不得返回提名码或占用去重窗口。下方直调 provider 的数据库判据不受装配开关影响。
  *   MEMHINT-E2E-MULTIPROVIDER(同响应多 provider 并存): 阶段三起 task 写路径的响应里
  *     **可能同时**有 `memory_nomination_suggested` 与 task 纪律族两码（⑨d 钉住）⇒
  *     本套件所有「无 hints」断言都必须按 **code** 取值（`hintsOf` 已按提名码过滤），
@@ -96,6 +98,7 @@ import {
   ActorType,
   AgentStatus,
   BoardMemberRole,
+  MEMORY_FEATURE_ENABLED,
   TaskStatus,
   UserRole,
 } from '@agent-chamber/shared';
@@ -138,15 +141,8 @@ import {
   MEMORY_NOMINATION_HINT_KEYWORDS_ENV,
   MemoryNominationHintProvider,
 } from '../src/modules/memory/memory-nomination-hint.provider';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其它套件） */
 const JWT_SECRET = 'memory-nomination-hint-e2e-secret';
@@ -253,11 +249,10 @@ interface HintItem {
   };
 }
 
-describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTTP 集成', () => {
+describeDb('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTTP 集成', () => {
   let app: INestApplication;
   let ds: DataSource;
   let dedup: HintDedupService;
-  let dbAvailable = false;
 
   let agentAId: string;
   let agentAKey: string;
@@ -315,6 +310,11 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   function hintsOf(body: unknown): HintItem[] | undefined {
     const filtered = allHintsOf(body)?.filter((hint) => hint.code === MEMORY_NOMINATION_HINT_CODE);
     return filtered && filtered.length > 0 ? filtered : undefined;
+  }
+
+  /** HTTP 提名走生产 provider 链。未分发 Memory 时仍执行同一写入，且不得产生提名。 */
+  function expectHttpNomination(body: unknown, expected: unknown = expect.anything()): void {
+    expect(hintsOf(body)).toEqual(MEMORY_FEATURE_ENABLED ? [expected] : undefined);
   }
 
   /** 取响应 **全部** hints（多 provider 并存时的共存性断言用） */
@@ -431,14 +431,7 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[memory-nomination-hint e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
+    await ds.initialize();
 
     // 表必须在（迁移链产物）——缺表即环境未跑迁移，显式失败而非静默跳过
     const tables = (await ds.query(
@@ -446,7 +439,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
         WHERE table_schema='public' AND table_name IN ('memory_projects','tasks','topics')`,
     )) as { table_name: string }[];
     expect(tables.map((t) => t.table_name).sort()).toEqual(['memory_projects', 'tasks', 'topics']);
-    dbAvailable = true;
 
     const moduleRef = await Test.createTestingModule({ imports: [NominationE2eModule] }).compile();
     app = moduleRef.createNestApplication();
@@ -556,7 +548,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   }, 180000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (app) await app.close();
 
     // 清理顺序：子表显式先删（FK 均为 ON DELETE CASCADE，顺序意在把意图写清楚）
@@ -622,8 +613,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   // ══════════════════════════════════════════════════════════════════
 
   it('① 绑定 board 的活跃项目 + PATCH status→done（描述含裁决词）→ data.hints 含该码与 projectIds', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(
       `本条${RULING_WORD}：以后都按这个来`,
       'case-1',
@@ -637,9 +626,7 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
     // advisory 不得改业务结果：状态机照常走到 done
     expect(data.status).toBe('done');
 
-    const hints = hintsOf(res.body);
-    expect(hints).toHaveLength(1);
-    expect(hints?.[0]).toEqual({
+    expectHttpNomination(res.body, {
       code: MEMORY_NOMINATION_HINT_CODE,
       status: 'suggestion',
       message: MEMORY_NOMINATION_HINT_MESSAGE,
@@ -663,8 +650,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   // ══════════════════════════════════════════════════════════════════
 
   it('② 未绑定 board 的任务同样操作 → 响应**无 hints 键**', async () => {
-    if (!dbAvailable) return;
-
     // 有绑定，但绑的是**另一个** board（本任务所在 board 无项目绑定）
     const bound = await createBoardChain(null, 'case-2-bound');
     await createProject([{ type: 'board', id: bound.boardId }], 'active', 'case-2');
@@ -677,8 +662,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('③ 通用触发（**缺省模式**）：已绑定即提示——正文不含任何裁决词也照常产出', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain('普通描述，没有任何裁决语义', 'case-3');
     const projectId = await createProject([{ type: 'board', id: boardId }], 'active', 'case-3');
 
@@ -686,15 +669,16 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
 
     expect(res.status).toBe(200);
     // 阶段三决策 1：不读正文、不扫词——「这个资源上有值得进记忆的写入」本身就是提示理由
-    expect(hintsOf(res.body)?.[0]).toMatchObject({
-      code: MEMORY_NOMINATION_HINT_CODE,
-      data: { projectIds: [projectId] },
-    });
+    expectHttpNomination(
+      res.body,
+      expect.objectContaining({
+        code: MEMORY_NOMINATION_HINT_CODE,
+        data: expect.objectContaining({ projectIds: [projectId] }),
+      }),
+    );
   });
 
   it('③b 词表**精调层**（env=preset）：未命中裁决词 → 不提示（精调收紧的真库取证）', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain('普通描述，没有任何裁决语义', 'case-3b');
     await createProject([{ type: 'board', id: boardId }], 'active', 'case-3b');
 
@@ -715,18 +699,20 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
         'case-3b-hit',
       );
       const hit = await req().patch(`/tasks/${taskId2}`).send({ status: 'done' });
-      expect(hintsOf(hit.body)?.[0]).toMatchObject({
-        code: MEMORY_NOMINATION_HINT_CODE,
-        data: { projectIds: [projectId2] },
-      });
+      expect(hit.status).toBe(200);
+      expectHttpNomination(
+        hit.body,
+        expect.objectContaining({
+          code: MEMORY_NOMINATION_HINT_CODE,
+          data: expect.objectContaining({ projectIds: [projectId2] }),
+        }),
+      );
     } finally {
       delete process.env[MEMORY_NOMINATION_HINT_KEYWORDS_ENV];
     }
   });
 
   it('⑦ 归档项目的绑定 → 无 hints（归档 = 退出当前工作语境，不是"不可读"）', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(`本条${RULING_WORD}`, 'case-7');
     await createProject([{ type: 'board', id: boardId }], 'archived', 'case-7');
 
@@ -737,13 +723,12 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑦b 软删项目的绑定 → 无 hints（软删 = 不存在；`deleted_at IS NULL` 谓词的真库证明）', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(`本条${RULING_WORD}`, 'case-7b');
     const projectId = await createProject([{ type: 'board', id: boardId }], 'active', 'case-7b');
 
     const first = await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
-    expect(hintsOf(first.body)).toHaveLength(1); // 软删前：照常提示
+    expect(first.status).toBe(200);
+    expectHttpNomination(first.body);
 
     // 软删该项目（走裸 SQL：TypeORM 的 softDelete 会顺带改 updatedAt，这里只要 deleted_at）
     await ds.query(`UPDATE memory_projects SET deleted_at = now() WHERE id = $1`, [projectId]);
@@ -762,22 +747,22 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   // ══════════════════════════════════════════════════════════════════
 
   it('④ 同 actor 同 task 二次状态变更 → 24h 窗口内无 hints（第一次有）', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(`本条${RULING_WORD}`, 'case-4');
     await createProject([{ type: 'board', id: boardId }], 'active', 'case-4');
 
     const first = await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
     expect(first.status).toBe(200);
-    expect(hintsOf(first.body)).toHaveLength(1);
+    expectHttpNomination(first.body);
 
     // 同一 task 的**第二次真实状态变更**（done → in_progress）：事实照常产生，但窗口压制
     const second = await req().patch(`/tasks/${taskId}`).send({ status: 'in_progress' });
     expect(second.status).toBe(200);
     expect((second.body as Envelope<{ status: string }>).data.status).toBe('in_progress');
     expect(hintsOf(second.body)).toBeUndefined();
-    // 窗口确实被第一次占用（不是"第二次压根没产生事实"）
-    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, taskId)).toBe(true);
+    // 只有启用提名的发行版才会占用去重窗口。
+    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, taskId)).toBe(
+      MEMORY_FEATURE_ENABLED,
+    );
   });
 
   // ══════════════════════════════════════════════════════════════════
@@ -785,8 +770,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   // ══════════════════════════════════════════════════════════════════
 
   it('⑤a POST /tasks/:id/comments 含裁决词 → hints（resourceKey = taskId）', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(null, 'case-5a');
     const projectId = await createProject([{ type: 'board', id: boardId }], 'active', 'case-5a');
 
@@ -795,10 +778,8 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
       .send({ content: `这条以后${RULING_WORD_COMMENT}照办` });
 
     expect(res.status).toBe(201);
-    const hints = hintsOf(res.body);
-    expect(hints).toHaveLength(1);
     // resourceKey = taskId（评论挂在任务上）；data.projectIds = 命中的活跃项目
-    expect(hints?.[0]).toEqual({
+    expectHttpNomination(res.body, {
       code: MEMORY_NOMINATION_HINT_CODE,
       status: 'suggestion',
       message: MEMORY_NOMINATION_HINT_MESSAGE,
@@ -809,12 +790,12 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
         suggestedParams: { id: projectId, page: 1, pageSize: 10 },
       },
     });
-    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, taskId)).toBe(true);
+    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, taskId)).toBe(
+      MEMORY_FEATURE_ENABLED,
+    );
   });
 
   it('⑤b POST /topics/:id/messages 含裁决词（**幂等事务路径**）→ hints + 重放不 emit', async () => {
-    if (!dbAvailable) return;
-
     const topicId = await createTopic('case-5b');
     const projectId = await createProject([{ type: 'topic', id: topicId }], 'active', 'case-5b');
     const clientRequestId = `replay-${RUN}-5b`;
@@ -824,11 +805,14 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
       .send({ content: `${RULING_WORD_MESSAGE}这样干`, clientRequestId });
 
     expect([200, 201]).toContain(first.status);
-    expect(hintsOf(first.body)?.[0]).toMatchObject({
-      code: MEMORY_NOMINATION_HINT_CODE,
-      status: 'suggestion',
-      data: { projectIds: [projectId] },
-    });
+    expectHttpNomination(
+      first.body,
+      expect.objectContaining({
+        code: MEMORY_NOMINATION_HINT_CODE,
+        status: 'suggestion',
+        data: expect.objectContaining({ projectIds: [projectId] }),
+      }),
+    );
 
     // 清空窗口后再重放同一 clientRequestId：**replay 分支绝不 emit 事实**——
     // 若 replay 也 emit，窗口空 ⇒ 本次必然出现 hints（这正是本断言要排除的形态）
@@ -842,22 +826,17 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
     expect((replay.body as { data: object }).data).not.toHaveProperty('hints');
   });
 
-  it('⑤c POST /topics/:id/messages **不带 clientRequestId**（非幂等原路径）→ hints', async () => {
-    if (!dbAvailable) return;
-
+  it('⑤c POST /topics/:id/messages **不带 clientRequestId**→ hints', async () => {
     const topicId = await createTopic('case-5c');
     const projectId = await createProject([{ type: 'topic', id: topicId }], 'active', 'case-5c');
 
-    // 与 ⑤b 的差别 = **不带 clientRequestId** ⇒ 走 sendMessageInternal（无事务的原路径），
-    // 这是第三条 emitFact 挂点的独立取证（⑤b 走的是幂等事务分支）
+    // 无键消息也在提交后产生提示，不登记幂等记录。
     const res = await req()
       .post(`/topics/${topicId}/messages`)
       .send({ content: `这条${RULING_WORD_MESSAGE}这样干` });
 
     expect([200, 201]).toContain(res.status);
-    const hints = hintsOf(res.body);
-    expect(hints).toHaveLength(1);
-    expect(hints?.[0]).toEqual({
+    expectHttpNomination(res.body, {
       code: MEMORY_NOMINATION_HINT_CODE,
       status: 'suggestion',
       message: MEMORY_NOMINATION_HINT_MESSAGE,
@@ -869,12 +848,12 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
       },
     });
     // 窗口按 (actor, code, topicId) 落位 ⇒ 同话题二次发送被压制（原路径也占窗口）
-    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, topicId)).toBe(true);
+    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, topicId)).toBe(
+      MEMORY_FEATURE_ENABLED,
+    );
   });
 
   it('⑥b POST /tasks/:id/move 到 mappedStatus=done 的列（自动改状态）→ hints', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(`本条${RULING_WORD}`, 'case-6b');
     const projectId = await createProject([{ type: 'board', id: boardId }], 'active', 'case-6b');
     const doneListId = await createList(boardId, 'case-6b-done', TaskStatus.DONE);
@@ -888,25 +867,23 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
     expect(data.status).toBe('done');
     expect(data.listId).toBe(doneListId);
     // **P2-3 触发链缺口**：move 引起的真实状态变更也必须产生事实 ⇒ 提示
-    expect(hintsOf(res.body)).toEqual([
-      {
-        code: MEMORY_NOMINATION_HINT_CODE,
-        status: 'suggestion',
-        message: MEMORY_NOMINATION_HINT_MESSAGE,
-        data: {
-          projectIds: [projectId],
-          source: { type: 'task', id: taskId },
-          suggestedTool: 'memory_controller_list_nominations',
-          suggestedParams: { id: projectId, page: 1, pageSize: 10 },
-        },
+    expectHttpNomination(res.body, {
+      code: MEMORY_NOMINATION_HINT_CODE,
+      status: 'suggestion',
+      message: MEMORY_NOMINATION_HINT_MESSAGE,
+      data: {
+        projectIds: [projectId],
+        source: { type: 'task', id: taskId },
+        suggestedTool: 'memory_controller_list_nominations',
+        suggestedParams: { id: projectId, page: 1, pageSize: 10 },
       },
-    ]);
-    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, taskId)).toBe(true);
+    });
+    expect(dedup.isSuppressed(agentAId, MEMORY_NOMINATION_HINT_CODE, taskId)).toBe(
+      MEMORY_FEATURE_ENABLED,
+    );
   });
 
   it('⑥c 同 board 内 move 到**无** mappedStatus 的列 → 无状态变更 ⇒ 无 hints', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(`本条${RULING_WORD}`, 'case-6c');
     await createProject([{ type: 'board', id: boardId }], 'active', 'case-6c');
     const plainListId = await createList(boardId, 'case-6c-plain');
@@ -923,8 +900,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   // ══════════════════════════════════════════════════════════════════
 
   it('⑥ PATCH 只改 title（含裁决词也不提示）→ 无 hints；随后状态变更照常提示', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, taskId } = await createBoardChain(`本条${RULING_WORD}`, 'case-6');
     await createProject([{ type: 'board', id: boardId }], 'active', 'case-6');
 
@@ -938,7 +913,7 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
     // 故 ⑥ 的"无 hints"只能归因于「无状态变更 ⇒ 无事实」，不是别处坏了
     const statusChange = await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
     expect(statusChange.status).toBe(200);
-    expect(hintsOf(statusChange.body)).toHaveLength(1);
+    expectHttpNomination(statusChange.body);
   });
 
   // ══════════════════════════════════════════════════════════════════
@@ -946,8 +921,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   // ══════════════════════════════════════════════════════════════════
 
   it('⑨ 权限过滤（真 PG 权限链）：可写任务（assignee）但不可写 board（private 非 editor 成员）→ 无提名条目', async () => {
-    if (!dbAvailable) return;
-
     // private board（creator = A）：B 是 **role=member 的非 editor 成员** ⇒ 对 board 无 write
     // （BoardPolicy write 只认 creator/editor/ownerProxy），但可读；任务是 B 的 assignee
     // ⇒ TaskPolicy 放行任务写（F4-2 后这是「能写这条资源、却不该被提示提名它」的**唯一**
@@ -1013,12 +986,11 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
     );
     created.taskIds.push(task2.id);
     const byA = await req().patch(`/tasks/${task2.id}`).send({ status: 'done' });
-    expect(hintsOf(byA.body)?.[0]).toMatchObject({ code: MEMORY_NOMINATION_HINT_CODE });
+    expect(byA.status).toBe(200);
+    expectHttpNomination(byA.body);
   });
 
   it('⑨b doc.upserted（doc 写口）→ docSpace 绑定**真 PG** 命中（provider 直调，铁律 #23）', async () => {
-    if (!dbAvailable) return;
-
     const space = await ds.getRepository(DocSpace).save(
       ds.getRepository(DocSpace).create({
         name: `hint space ${RUN}`,
@@ -1053,8 +1025,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑨c fail-closed：**缺 ctx**（视为匿名）→ 无候选（正确性修正不可被静默绕过）', async () => {
-    if (!dbAvailable) return;
-
     const space = await ds.getRepository(DocSpace).save(
       ds.getRepository(DocSpace).create({
         name: `hint space ${RUN} anon`,
@@ -1076,18 +1046,16 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
     expect(candidates).toEqual([]);
   });
 
-  it('⑨d 多 provider 共存：task 纪律码与提名码**同信封**（「首个胜出」退役的真库取证）', async () => {
-    if (!dbAvailable) return;
-
+  it('⑨d 任务纪律码始终返回，启用 Memory 时同一信封还有提名码', async () => {
     const { boardId, taskId } = await createBoardChain(`本条${RULING_WORD}`, 'case-9d');
     await createProject([{ type: 'board', id: boardId }], 'active', 'case-9d');
 
-    // 完工 + 无评论 + 无关联文档 ⇒ 两个 provider 各产一条（task_hygiene + memory_nomination）
+    // 完工 + 无评论 + 无关联文档，任务纪律提示不依赖 Memory。
     const res = await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
     expect(res.status).toBe(200);
 
     const codes = (allHintsOf(res.body) ?? []).map((hint) => hint.code);
-    expect(codes).toContain(MEMORY_NOMINATION_HINT_CODE);
+    expect(codes.includes(MEMORY_NOMINATION_HINT_CODE)).toBe(MEMORY_FEATURE_ENABLED);
     expect(codes).toContain('task_done_without_report');
   });
 
@@ -1141,8 +1109,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   }
 
   it('⑩a 完工 + 无评论 + 无关联文档 → task_done_without_report（无需任何项目绑定）', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain(null, 'case-10a');
     const res = await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
 
@@ -1151,8 +1117,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑩b **有过任何评论即永久豁免**（触发人群刻意窄化）→ 完工后无该码', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain(null, 'case-10b');
     await req().post(`/tasks/${taskId}/comments`).send({ content: '先记一笔进度' });
     const res = await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
@@ -1162,8 +1126,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑩c 有指向**未软删**文档的关联 → 有证据 ⇒ 无该码', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain(null, 'case-10c');
     const spaceId = await createSpace('10c');
     await linkDoc(taskId, spaceId, 'alive');
@@ -1174,8 +1136,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑩d 关联文档**已软删** → 证据不算数 ⇒ 仍提示（join `doc.deleted_at IS NULL` 的真库证明）', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain(null, 'case-10d');
     const spaceId = await createSpace('10d');
     await linkDoc(taskId, spaceId, 'soft-deleted', true);
@@ -1188,8 +1148,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑩e 对**已完工**任务评论 → comment_on_done_task', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain(null, 'case-10e');
     await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
 
@@ -1200,8 +1158,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑩f **report(status=done, comment) 不产出「复活码」**（via=report 豁免的真库取证）', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain(null, 'case-10f');
     const res = await req()
       .post(`/tasks/${taskId}/report`)
@@ -1214,8 +1170,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   });
 
   it('⑩g 复活再 done：同 actor 同 task 在窗口内第二次 done → 压制（刻意漏报，e2e 钉住）', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain(null, 'case-10g');
     const first = await req().patch(`/tasks/${taskId}`).send({ status: 'done' });
     expect(codeOf(first.body, 'task_done_without_report')).toHaveLength(1);
@@ -1233,8 +1187,6 @@ describe('「该提名了」提示（hint 阶段二）— 真实 PG + 真实 HTT
   // ══════════════════════════════════════════════════════════════════
 
   it('⑧ GET /memory/projects?bindingType=board&bindingId=<id> 真 PG 命中（containment 反查）', async () => {
-    if (!dbAvailable) return;
-
     const { boardId } = await createBoardChain(null, 'case-8');
     const projectId = await createProject([{ type: 'board', id: boardId }], 'active', 'case-8');
     const otherProjectId = await createProject(

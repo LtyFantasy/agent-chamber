@@ -56,10 +56,12 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import { RetryMemoryNominationDto } from './dto/nomination.dto';
 import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -74,6 +76,7 @@ import {
   ApiBearerAuth,
   ApiHeader,
   ApiOperation,
+  ApiBody,
   ApiParam,
   ApiResponse,
   ApiTags,
@@ -100,12 +103,15 @@ import {
   CorrectMemoryDto,
   CreateMemoryProjectDto,
   MemoryViewDetailParamsDto,
+  MemoryViewGroupParamsDto,
   MemoryViewHistoryParamsDto,
   MemoryViewRelationsParamsDto,
   MemoryViewRepresentationParamsDto,
   NominateMemoryDto,
   QueryMemoryProjectsDto,
   QueryMemoryViewGraphDto,
+  QueryMemoryViewGroupDirectoryDto,
+  QueryMemoryViewGroupDto,
   QueryMemoryViewHistoryDto,
   QueryMemoryViewRelationAdvisoriesDto,
   QueryMemoryViewRelationsDto,
@@ -118,6 +124,8 @@ import {
 import type {
   MemoryDetailResponse,
   MemoryGraphViewResponse,
+  MemoryGroupDirectoryResponse,
+  MemoryGroupViewResponse,
   MemoryNominationActionResponse,
   MemoryNominationDto,
   MemoryNominationListResponse,
@@ -362,7 +370,11 @@ export class MemoryController {
     description: '1009 — not creator/admin/binding-write holder (update is a privilege change)',
   })
   @ApiResponse({ status: 404, description: '14001 — project not found (or soft-deleted)' })
-  @ApiResponse({ status: 409, description: '14002 — identity fixed by any durable row, stale authorized bindings, or claimed engine identity' })
+  @ApiResponse({
+    status: 409,
+    description:
+      '14002 — identity fixed by any durable row, stale authorized bindings, or claimed engine identity',
+  })
   async updateProject(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateMemoryProjectDto,
@@ -779,6 +791,7 @@ export class MemoryController {
   @ApiOperation({
     summary: 'Resume one ledger row (explicit retry)',
     description:
+      'Empty body or mode=continue resumes existing work. mode=reform requests the sole child of an operationally acknowledged unknown parent; mode=retry_rejected requests the sole child of a settled rejected parent. Both require confirmPotentialProviderCost=true and can incur new Provider cost; the Hub transaction decides final admission eligibility. Server derives parent/source/producer/key. A pending operation without child needs the SAME explicit confirmation to recover its persisted key; once a child is known, empty/continue only inspects and verifies it. Legacy rows without original canonical admission proof return reform_owner_unproven; never call nominate or change keys to guess proof. currentExecution preserves the immutable original parent outcome/unknown cost and accepted child history. ' +
       'Re-sends ONE row to the engine with the SAME idempotency key, using the FROZEN content and ' +
       'rationale from the ledger (never re-assembled — that is what makes a replay safe). ' +
       'Authorization is the same as nominating (project active + write access on a binding). ' +
@@ -815,12 +828,14 @@ export class MemoryController {
       '14000 — engine unavailable (data.reason) or attempt failed (data.engineDiagnostics carries ' +
       'only {requestId})',
   })
+  @ApiBody({ required: false, type: RetryMemoryNominationDto })
   async retryNomination(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RetryMemoryNominationDto,
     @CurrentActor() actor: UnifiedActor,
     @Res({ passthrough: true }) res: Response,
   ): Promise<MemoryNominationActionResponse> {
-    const result = await this.formationService.retry(actor, id);
+    const result = await this.formationService.retry(actor, id, dto ?? {});
     res.status(result.httpStatus);
     return result.body;
   }
@@ -839,11 +854,11 @@ export class MemoryController {
       'Scans up to 10 unconverged rows of this project and re-sends each with its SAME idempotency ' +
       'key (frozen content). The scan set EXCLUDES rows whose latest recovery path is ' +
       'hub_manual_required / config_invalid / param_invalid — resending those would burn quota ' +
-      'forever with no chance of converging (handle them with the owner or a fresh clientRequestId ' +
-      'instead). This is a self-healing path for a 409 prefix_unresolved whose blocker is STILL IN ' +
-      'FLIGHT — an in-flight nomination usually settles by itself, so run it later. It does NOT ' +
-      'settle a blocker that ended terminal (rejected/unknown) without a recovery receipt: that ' +
-      'one needs the engine operator. Authorization is the same as nominating. Returns a per-row ' +
+      'forever with no chance of converging (handle them with the owner and preserve the row/key ' +
+      'instead). A normal in-flight job is an execution dependency, not a prefix admission fence. ' +
+      'A prefix_unresolved conflict requires inspection of the unsettled terminal prefix and its ' +
+      'valid settlement/dead-letter/recovery lineage; this scan does not settle it. After the ' +
+      'operator resolves that condition, eligible rows can resume. Authorization is the same as nominating. Returns a per-row ' +
       'summary (never the content) with 202. `resumed` is NOT a progress count: it only says how ' +
       'many rows were re-sent — read items[].formationState / items[].admissionCause to see ' +
       'whether anything actually changed.',
@@ -998,9 +1013,10 @@ export class MemoryController {
       'claim can be corrected again. Only ONE active correction per claim is allowed (409). ' +
       'A CONFLICT 409 here carries the CORRECTION hint variant (hint/hintCode) and ' +
       'data.engineDiagnostics: the row was WITHDRAWN and the old claim is still current. ' +
-      'conflict_prefix_unresolved — an earlier nomination is in flight (wait one round, then start ' +
-      'a NEW correction with a NEW clientRequestId) or ended terminal without a receipt (operator ' +
-      'only); conflict_quota_exceeded — back off, then start a NEW correction (retry cannot resume ' +
+      'conflict_prefix_unresolved — an unsettled terminal prefix needs operator inspection of valid ' +
+      'settlement/dead-letter/recovery lineage (normal in-flight jobs are execution dependencies, ' +
+      'not admission fences); after resolution start a NEW correction with a NEW clientRequestId. ' +
+      'conflict_quota_exceeded — back off, then start a NEW correction (retry cannot resume ' +
       'a withdrawn row); conflict_exact_content — the new content already exists, drop it (never ' +
       'clears); conflict_manual — alias/schema-incompatible/cause-less engine 409, read the ' +
       'withdrawn row first. A REJECTED correction is terminal (owner/Hub recovery). Non-terminal ' +
@@ -1114,6 +1130,7 @@ export class MemoryController {
    */
   @Get('projects/:id/views/graph')
   @UseGuards(JwtOrApiKeyGuard)
+  @Header('Cache-Control', 'private, no-store')
   @ApiOperation({
     summary: 'Memory graph projection (nodes + relations, permission-filtered)',
     description:
@@ -1146,7 +1163,8 @@ export class MemoryController {
   @ApiResponse({
     status: 200,
     description:
-      'engine (verbatim graph projection, nodes/edges filtered) / filteredByPermission / ' +
+      'engine (nodes/edges filtered, upstream memberships withheld) / authorized groupMemberships ' +
+      '(when the engine supports groups) / filteredByPermission / ' +
       'filteredNodeCount / filteredEdgeCount / unmappedCount / engineDataSuspect / ledgerMapping / ' +
       'trust envelope',
   })
@@ -1172,6 +1190,62 @@ export class MemoryController {
     @CurrentActor() actor: UnifiedActor,
   ): Promise<MemoryGraphViewResponse> {
     return this.viewsService.getGraphView(actor, id, query);
+  }
+
+  /** 群的存在由当前项目至少一条可读原始成员证明。 */
+  @Get('projects/:id/views/groups')
+  @UseGuards(JwtOrApiKeyGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({
+    summary: 'List memory groups with a readable member in this project',
+    description:
+      'Returns authorized groupIds. Names, summaries and upstream group counts are withheld.',
+  })
+  @ApiParam({ name: 'id', description: 'Memory project UUID' })
+  @ApiResponse({ status: 200, description: 'Authorized groupIds' })
+  @ApiResponse({ status: 403, description: '1009 — project content is unavailable to this caller' })
+  @ApiResponse({ status: 404, description: '14001 — project not found' })
+  @ApiResponse({ status: 502, description: '14004 — the engine could not complete the directory' })
+  @ApiResponse({ status: 503, description: '14000 — engine unavailable' })
+  async getGroupDirectory(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() _query: QueryMemoryViewGroupDirectoryDto,
+    @CurrentActor() actor: UnifiedActor,
+  ): Promise<MemoryGroupDirectoryResponse> {
+    return this.viewsService.getGroupDirectory(actor, id);
+  }
+
+  /** 群详情何时可读以及每个成员的来源权限，都按本次调用者重新计算。 */
+  @Get('projects/:id/views/groups/:groupId')
+  @UseGuards(JwtOrApiKeyGuard)
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({
+    summary: 'Read authorized memory group members',
+    description:
+      'Returns groupId, authorized members, visibleMemberCount and an optional Chamber nextCursor. ' +
+      'Each currentHeadMemoryId requires separate authorization. A missing group and a group with no readable members return the same 404.',
+  })
+  @ApiParam({ name: 'id', description: 'Memory project UUID' })
+  @ApiParam({ name: 'groupId', description: 'Engine group ID' })
+  @ApiResponse({
+    status: 200,
+    description: 'Authorized member page and optional platform continuation',
+  })
+  @ApiResponse({ status: 400, description: '9000 — invalid params or cursor format' })
+  @ApiResponse({ status: 403, description: '1009 — project content is unavailable to this caller' })
+  @ApiResponse({ status: 404, description: '14001/14003 — project or group unavailable' })
+  @ApiResponse({
+    status: 409,
+    description: '9001 — cursor_reset_required: read the first page again',
+  })
+  @ApiResponse({ status: 502, description: '14004 — invalid or failed upstream projection' })
+  @ApiResponse({ status: 503, description: '14000 — engine unavailable' })
+  async getGroupView(
+    @Param() { id, groupId }: MemoryViewGroupParamsDto,
+    @Query() query: QueryMemoryViewGroupDto,
+    @CurrentActor() actor: UnifiedActor,
+  ): Promise<MemoryGroupViewResponse> {
+    return this.viewsService.getGroupView(actor, id, groupId, query.cursor);
   }
 
   /**

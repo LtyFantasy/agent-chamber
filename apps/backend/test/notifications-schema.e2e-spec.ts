@@ -57,10 +57,9 @@
  *   - `status` / `category` **必须无默认值**（"有默认值"与"无默认值"在列级对齐里长得一样）；
  *   - 索引的**谓词**不在 indexdef 比对面内（门禁只看索引名是否存在）；
  *   - barrel 漏登记实体时运行时 glob 仍能加载、编译期也不报错。
- * 故本套件自持真库连接逐条钉死；PG 不可达时整套降级跳过（与既有真 PG 套件一致的约定）。
+ * 故本套件自持真库连接逐条钉死；PG 不可达时整支套件在收集期报 skipped（与既有真 PG 套件一致的约定）。
  */
-import * as fs from 'fs';
-import * as path from 'path';
+import { expectEntityExports } from './entity-exports';
 import { DataSource, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
 import * as entities from '../src/database/entities';
@@ -68,21 +67,11 @@ import {
   NotificationDelivery,
   NOTIFICATION_DELIVERY_STATUSES,
 } from '../src/database/entities/notification-delivery.entity';
-
-/** 本地开发库连接（既有真 PG e2e 惯例：env 覆盖便于换环境跑，禁止在此写死生产凭据） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀（隔离本套件写入的数据） */
 const RUN = `ntfs-${Date.now().toString(36)}`;
-
-/** 实体目录（barrel↔glob 一致性的比对基准目录） */
-const ENTITIES_DIR = path.join(__dirname, '..', 'src', 'database', 'entities');
 
 /**
  * 实体列类型 → `information_schema.columns.data_type` 的映射。
@@ -112,10 +101,9 @@ interface InfoSchemaColumn {
   column_default: string | null;
 }
 
-describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐（真实 PG）', () => {
+describeDb('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐（真实 PG）', () => {
   let ds: DataSource;
-  /** PG 不可达时整套降级跳过（与既有真 PG 套件一致） */
-  let dbAvailable = false;
+  /** PG 不可达时整支套件在收集期报 skipped（与既有真 PG 套件一致） */
 
   /** 收件人（带 RUN 后缀 ⇒ afterAll 可精确删干净） */
   const recipient = `ou_${RUN}`;
@@ -153,19 +141,10 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[notifications-schema e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
   });
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 投递表无 FK：按收件人精确硬删（RUN 后缀保证只删本套件写入的行）
     await ds.query(`DELETE FROM notification_deliveries WHERE recipient = $1`, [recipient]);
     await ds.destroy();
@@ -176,8 +155,6 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   // ══════════════════════════════════════════════════════════════════
 
   it('① 表在场，且每列与实体声明逐列对齐（名称/可空/类型/列宽）', async () => {
-    if (!dbAvailable) return;
-
     const tables = (await ds.query(
       `SELECT table_name FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name = 'notification_deliveries'`,
@@ -232,8 +209,6 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   // ══════════════════════════════════════════════════════════════════
 
   it('② 列宽与 plan §6 逐条一致（含多 provider 预留宽的 channel/recipient）', async () => {
-    if (!dbAvailable) return;
-
     const columns = await infoSchemaColumns('notification_deliveries');
     const widthOf = (name: string): number | null =>
       columns.find((c) => c.column_name === name)?.character_maximum_length ?? null;
@@ -262,8 +237,6 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   // ══════════════════════════════════════════════════════════════════
 
   it('③ PK 为 uuid 且 DEFAULT gen_random_uuid()', async () => {
-    if (!dbAvailable) return;
-
     const columns = await infoSchemaColumns('notification_deliveries');
     const idColumn = columns.find((c) => c.column_name === 'id');
     expect(idColumn?.data_type).toBe('uuid');
@@ -277,8 +250,6 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   // ══════════════════════════════════════════════════════════════════
 
   it('④ attempts 默认 1、created_at 默认 now()；status/category/title 必须无默认值', async () => {
-    if (!dbAvailable) return;
-
     const columns = await infoSchemaColumns('notification_deliveries');
     const defaultOf = (name: string): string | null =>
       columns.find((c) => c.column_name === name)?.column_default ?? null;
@@ -303,8 +274,6 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   // ══════════════════════════════════════════════════════════════════
 
   it('⑤ 索引有且仅有 idx_notification_deliveries_created（created_at、无谓词）+ 二期 recipient_user 索引', async () => {
-    if (!dbAvailable) return;
-
     const indexes = await tableIndexDefs('notification_deliveries');
     // 业务索引恰好两条（plan §6：无查询路径不顺手补）。二期新增的
     // `idx_notification_deliveries_recipient_user` 由 migration 1792200000000 建、实体同名
@@ -347,8 +316,6 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   // ══════════════════════════════════════════════════════════════════
 
   it('⑥ raw INSERT 省略 attempts ⇒ 读回 1（"投递行恒 ≥ 1 次尝试"的库侧底座）', async () => {
-    if (!dbAvailable) return;
-
     const rows = (await ds.query(
       `INSERT INTO notification_deliveries
          (channel, recipient, category, event_id, title, body, status)
@@ -362,8 +329,6 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   });
 
   it('⑦ status 值域是两态闭合（success/failed）——库侧不接受第三态', async () => {
-    if (!dbAvailable) return;
-
     // 单源常量本身两态（**无 pending**）：这是 e2e 侧对"终态两态闭合"的显式回归点
     expect([...NOTIFICATION_DELIVERY_STATUSES]).toEqual(['success', 'failed']);
   });
@@ -372,39 +337,7 @@ describe('Notifications 数据层 — 实体 ↔ 迁移链 schema 逐列对齐�
   // ⑧ barrel ↔ 实体文件 glob 一致（新增实体忘登记 barrel 会被抓）
   // ══════════════════════════════════════════════════════════════════
 
-  it('⑧ entities/index.ts 导出集合与实体文件 glob 完全一致（含 NotificationDelivery）', async () => {
-    if (!dbAvailable) return;
-
-    // 文件 glob：目录下所有 *.entity.ts（运行时 glob 自动加载面）
-    const globFiles = fs
-      .readdirSync(ENTITIES_DIR)
-      .filter((file) => file.endsWith('.entity.ts'))
-      .sort();
-
-    // barrel：解析 index.ts 的 `export { X } from './y.entity';` 行
-    const barrelSource = fs.readFileSync(path.join(ENTITIES_DIR, 'index.ts'), 'utf8');
-    const barrelEntries = [
-      ...barrelSource.matchAll(/export \{ (\w+) \} from '\.\/([\w.-]+)';/g),
-    ].map((match) => ({ name: match[1], file: match[2] }));
-
-    // barrel 里的模块路径是 `./x.entity`（无扩展名），glob 是文件名（含 `.ts`）——补扩展名后比对
-    expect(barrelEntries.map((entry) => `${entry.file}.ts`).sort()).toEqual(globFiles);
-
-    // 运行时面：每个实体文件导出的类名集合 == barrel 声明名集合
-    const runtimeClassNames = new Set<string>();
-    for (const file of globFiles) {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const moduleExports = require(path.join(ENTITIES_DIR, file)) as Record<string, unknown>;
-      for (const [name, value] of Object.entries(moduleExports)) {
-        // 只收类（entity 文件也可能导出字符串/数组常量；type-only 导出在运行时不存在）
-        if (typeof value === 'function') runtimeClassNames.add(name);
-      }
-    }
-    expect([...runtimeClassNames].sort()).toEqual(barrelEntries.map((e) => e.name).sort());
-
-    // 本批新增实体必须在 barrel 里（显式回归点）
-    expect(barrelEntries.map((entry) => entry.name)).toEqual(
-      expect.arrayContaining(['NotificationDelivery']),
-    );
+  it('⑧ entities/index.ts 导出集合与实体文件 glob 完全一致（含 NotificationDelivery）', () => {
+    expect(expectEntityExports()).toEqual(expect.arrayContaining(['NotificationDelivery']));
   });
 });

@@ -4,10 +4,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import BoardDetailPage from './page';
 import { Api } from '@/lib/api';
 import { toast, confirm } from '@/lib/notify';
+import userEvent from '@testing-library/user-event';
+import type { TaskWriteChange } from '@/components/tasks/task-detail-panel';
 jest.mock('@/lib/notify', () => ({
   toast: { error: jest.fn(), warning: jest.fn() },
   confirm: jest.fn().mockResolvedValue(true),
 }));
+let mockPanelChanged: (change: TaskWriteChange) => void | Promise<void>;
 let mockDragHandlers: Record<string, (event?: unknown) => void>;
 jest.mock('@dnd-kit/core', () => ({
   ...jest.requireActual('@dnd-kit/core'),
@@ -41,20 +44,49 @@ jest.mock('@/components/tasks/task-detail-panel', () => ({
     onNavigateTask,
     onNavigateBack,
     showBack,
+    onChanged,
   }: {
     taskId: string;
     onDirtyChange: (dirty: boolean) => void;
     onNavigateTask: (id: string) => void;
     onNavigateBack: () => void;
     showBack: boolean;
-  }) => (
-    <div>
-      <p>Open panel {taskId}</p>
-      <button onClick={() => onDirtyChange(true)}>Make task dirty</button>
-      <button onClick={() => onNavigateTask('dependency-task')}>Open dependency</button>
-      {showBack && <button onClick={onNavigateBack}>Previous task</button>}
-    </div>
-  ),
+    onChanged: (change: TaskWriteChange) => void | Promise<void>;
+  }) => {
+    mockPanelChanged = onChanged;
+    return (
+      <div>
+        <p>Open panel {taskId}</p>
+        <button
+          onClick={() =>
+            void onChanged({
+              kind: 'fields',
+              taskId,
+              before: { boardId: 'board-a', listId: 'list-a' },
+              after: { boardId: 'board-a', listId: 'list-a' },
+            })
+          }
+        >
+          Save task
+        </button>
+        <button
+          onClick={() =>
+            void onChanged({
+              kind: 'delete',
+              taskId,
+              before: { boardId: 'board-a', listId: 'list-a' },
+              after: null,
+            })
+          }
+        >
+          Delete task
+        </button>
+        <button onClick={() => onDirtyChange(true)}>Make task dirty</button>
+        <button onClick={() => onNavigateTask('dependency-task')}>Open dependency</button>
+        {showBack && <button onClick={onNavigateBack}>Previous task</button>}
+      </div>
+    );
+  },
 }));
 
 jest.mock('@/lib/api', () => ({
@@ -74,6 +106,7 @@ jest.mock('@/lib/api', () => ({
     },
     agents: { listAll: jest.fn() },
     tasks: {
+      list: jest.fn(),
       getMilestones: jest.fn(),
       getBatchBlockers: jest.fn(),
       create: jest.fn(),
@@ -95,6 +128,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   (confirm as jest.Mock).mockResolvedValue(true);
   mockBoardId = 'board-a';
+  window.history.replaceState({}, '', '/boards/board-a');
   (Api.boards.getById as jest.Mock).mockResolvedValue({
     id: 'board-a',
     name: 'Test board',
@@ -104,6 +138,15 @@ beforeEach(() => {
   });
   (Api.agents.listAll as jest.Mock).mockResolvedValue([]);
   (Api.tasks.getMilestones as jest.Mock).mockResolvedValue({ items: [] });
+  (Api.tasks.list as jest.Mock).mockReset();
+  (Api.tasks.list as jest.Mock).mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 100,
+    totalPages: 0,
+    hasNext: false,
+  });
   (Api.tasks.getBatchBlockers as jest.Mock).mockResolvedValue({});
   (Api.docs.listSpaces as jest.Mock).mockResolvedValue({ items: [] });
   getListTasks.mockImplementation(
@@ -165,21 +208,34 @@ it('unavailable agents cannot become an empty unassigned-only creation selector'
   expect(selector).not.toHaveTextContent('tasks.form.unassigned');
 });
 
-it('retains known blocker badges when an expanded batch fails and accepts an explicit false only after retry', async () => {
-  (Api.tasks.getBatchBlockers as jest.Mock).mockResolvedValue({ 'task-1': true });
+it('retains page-owned blocker badges when appending fails and never sends an ID batch', async () => {
+  getListTasks.mockResolvedValueOnce({
+    items: [{ ...items[0], hasBlockers: true }],
+    page: 1,
+    hasNext: true,
+  });
   renderPage();
   await screen.findByTitle('tasks.hasBlockers');
-  (Api.tasks.getBatchBlockers as jest.Mock).mockRejectedValue(new Error('new batch failed'));
+  getListTasks.mockRejectedValueOnce(new Error('next page failed'));
   fireEvent.click(screen.getByRole('button', { name: 'boards.list.loadMore' }));
-  await screen.findByText('Task 101');
   const retry = await screen.findByRole('button', { name: 'common.retry' });
   expect(screen.getByTitle('tasks.hasBlockers')).toBeInTheDocument();
-  (Api.tasks.getBatchBlockers as jest.Mock).mockResolvedValue({});
+  getListTasks.mockResolvedValueOnce({
+    items: [{ ...items[100], hasBlockers: false }],
+    page: 2,
+    hasNext: false,
+  });
   fireEvent.click(retry);
-  await waitFor(() => expect(screen.queryByTitle('tasks.hasBlockers')).not.toBeInTheDocument());
+  await screen.findByText('Task 101');
+  expect(screen.getAllByTitle('tasks.hasBlockers')).toHaveLength(1);
+  expect(Api.tasks.getBatchBlockers).not.toHaveBeenCalled();
 });
 it('never carries blocker knowledge across boards even if a task identifier is reused', async () => {
-  (Api.tasks.getBatchBlockers as jest.Mock).mockResolvedValue({ 'task-1': true });
+  getListTasks.mockResolvedValueOnce({
+    items: [{ ...items[0], hasBlockers: true }],
+    page: 1,
+    hasNext: false,
+  });
   const view = renderPage();
   await screen.findByTitle('tasks.hasBlockers');
   (Api.boards.getById as jest.Mock).mockResolvedValue({
@@ -189,8 +245,7 @@ it('never carries blocker knowledge across boards even if a task identifier is r
     lists: [{ id: 'list-b', name: 'Column B' }],
     members: [],
   });
-  getListTasks.mockResolvedValue({ items: [items[0]], page: 1, hasNext: false });
-  (Api.tasks.getBatchBlockers as jest.Mock).mockRejectedValue(new Error('new board batch failed'));
+  getListTasks.mockRejectedValue(new Error('new board page failed'));
   mockBoardId = 'board-b';
   await act(async () => {
     view.rerender(
@@ -202,6 +257,7 @@ it('never carries blocker knowledge across boards even if a task identifier is r
   await screen.findByText('Second board');
   await screen.findByRole('button', { name: 'common.retry' });
   expect(screen.queryByTitle('tasks.hasBlockers')).not.toBeInTheDocument();
+  expect(Api.tasks.getBatchBlockers).not.toHaveBeenCalled();
 });
 
 it('candidate refresh error stays visible in the real invite view and successful retry preserves selection', async () => {
@@ -267,7 +323,7 @@ function twoColumns() {
 }
 it.each([
   ['column', 'list-a', 'reorderLists', 'list.reorderFailed'],
-  ['task', 'list-a', 'reorderTasks', 'list.reorderTasksFailed'],
+  ['task', 'list-a', 'move', 'list.moveTaskFailed'],
   ['task', 'list-b', 'move', 'list.moveTaskFailed'],
 ] as const)(
   '%s to %s restores local order after %s fails, without a refetch, and retries',
@@ -518,10 +574,10 @@ it('board settings helper reports a business 4xx once, keeps the draft and retri
   );
   expect(Api.boards.update).toHaveBeenCalledTimes(2);
 });
-it('late drag failure does not restore tasks hidden by a newly selected local milestone filter', async () => {
+it('late drag failure does not restore tasks hidden by a newly selected server milestone filter', async () => {
   twoColumns();
   let reject!: (error: Error) => void;
-  (Api.boards.reorderTasks as jest.Mock).mockReturnValue(
+  (Api.tasks.move as jest.Mock).mockReturnValue(
     new Promise((_, no) => {
       reject = no;
     }),
@@ -533,7 +589,15 @@ it('late drag failure does not restore tasks hidden by a newly selected local mi
   await screen.findByText('Task 4');
   await drag('task');
   const filter = screen.getByRole('option', { name: 'Empty milestone' }).parentElement!;
+  getListTasks.mockResolvedValue({ items: [], total: 0, page: 1, hasNext: false });
   fireEvent.change(filter, { target: { value: 'm-a' } });
+  await waitFor(() =>
+    expect(getListTasks).toHaveBeenCalledWith(
+      'board-a',
+      'list-a',
+      expect.objectContaining({ milestoneId: 'm-a' }),
+    ),
+  );
   await waitFor(() => expect(screen.queryByText('Task 1')).not.toBeInTheDocument());
   await act(async () => reject(new Error('late failure')));
   expect(screen.queryByText('Task 1')).not.toBeInTheDocument();
@@ -544,7 +608,7 @@ it('late drag failure does not restore tasks hidden by a newly selected local mi
 
 it.each([
   ['column', 'list-a', 'reorderLists'],
-  ['task', 'list-a', 'reorderTasks'],
+  ['task', 'list-a', 'move'],
   ['task', 'list-b', 'move'],
 ] as const)(
   'late successful %s write after a local filter change still refreshes its server owner',
@@ -582,10 +646,10 @@ it.each([
         Promise.resolve({
           items:
             list === 'list-a'
-              ? method === 'move'
+              ? target === 'list-b'
                 ? [items[1]]
                 : [items[1], items[0]]
-              : method === 'move'
+              : target === 'list-b'
                 ? [items[2], items[0], items[3]]
                 : items.slice(2, 4),
           page: 1,
@@ -607,7 +671,7 @@ it.each([
     } else {
       await waitFor(() =>
         expect(screen.getAllByText(/^Task [1-4]$/).map((el) => el.textContent)).toEqual(
-          method === 'move'
+          target === 'list-b'
             ? ['Task 2', 'Task 3', 'Task 1', 'Task 4']
             : ['Task 2', 'Task 1', 'Task 3', 'Task 4'],
         ),
@@ -658,7 +722,7 @@ it('late successful move after switching boards invalidates the original board a
   expect(screen.queryByRole('heading', { name: 'Column A' })).not.toBeInTheDocument();
   expect(Api.tasks.move).toHaveBeenCalledWith('task-1', {
     listId: 'list-b',
-    order: expect.any(Number),
+    beforeTaskId: 'task-4',
   });
 });
 
@@ -666,9 +730,7 @@ it.each(['task', 'column'] as const)(
   'rapid %s start/over/end in one batch submits the exact visible order',
   async (kind) => {
     twoColumns();
-    const request = (
-      kind === 'task' ? Api.boards.reorderTasks : Api.boards.reorderLists
-    ) as jest.Mock;
+    const request = (kind === 'task' ? Api.tasks.move : Api.boards.reorderLists) as jest.Mock;
     request.mockImplementation(() => new Promise(() => undefined));
     renderPage();
     await screen.findByText('Task 4');
@@ -688,12 +750,7 @@ it.each(['task', 'column'] as const)(
     });
     await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
     if (kind === 'task') {
-      expect(request).toHaveBeenCalledWith('list-a', {
-        tasks: [
-          { id: 'task-2', position: 0 },
-          { id: 'task-1', position: 1 },
-        ],
-      });
+      expect(request).toHaveBeenCalledWith('task-1', { listId: 'list-a', afterTaskId: 'task-2' });
       expect(screen.getAllByText(/^Task [1-4]$/).map((el) => el.textContent)).toEqual([
         'Task 2',
         'Task 1',
@@ -716,7 +773,7 @@ it.each(['task', 'column'] as const)(
 );
 it('a retained old End callback submits the latest logical task order after Over commits', async () => {
   twoColumns();
-  (Api.boards.reorderTasks as jest.Mock).mockImplementation(() => new Promise(() => undefined));
+  (Api.tasks.move as jest.Mock).mockImplementation(() => new Promise(() => undefined));
   renderPage();
   await screen.findByText('Task 4');
   const oldEnd = mockDragHandlers.onDragEnd;
@@ -732,11 +789,9 @@ it('a retained old End callback submits the latest logical task order after Over
   ]);
   await act(async () => oldEnd({ active, over }));
   await waitFor(() =>
-    expect(Api.boards.reorderTasks).toHaveBeenCalledWith('list-a', {
-      tasks: [
-        { id: 'task-2', position: 0 },
-        { id: 'task-1', position: 1 },
-      ],
+    expect(Api.tasks.move).toHaveBeenCalledWith('task-1', {
+      listId: 'list-a',
+      afterTaskId: 'task-2',
     }),
   );
 });
@@ -745,7 +800,7 @@ it.each([
   ['middle', 'task-3', false, 1, ['Task 2', 'Task 3', 'Task 1', 'Task 4']],
   ['last', 'task-4', false, 2, ['Task 2', 'Task 3', 'Task 4', 'Task 1']],
 ] as const)(
-  'rapid cross-column drop at %s sends the actual visible active index',
+  'rapid cross-column drop at %s sends a single stable anchor',
   async (_position, overId, moveBefore, expectedIndex, visibleOrder) => {
     twoColumns();
     (Api.tasks.move as jest.Mock).mockImplementation(() => new Promise(() => undefined));
@@ -766,7 +821,9 @@ it.each([
     expect(screen.getAllByText(/^Task [1-4]$/).map((el) => el.textContent)).toEqual(visibleOrder);
     expect(Api.tasks.move).toHaveBeenCalledWith('task-1', {
       listId: 'list-b',
-      order: expectedIndex,
+      ...(expectedIndex < 2
+        ? { beforeTaskId: expectedIndex === 0 ? 'task-3' : 'task-4' }
+        : { afterTaskId: 'task-4' }),
     });
   },
 );
@@ -822,4 +879,231 @@ it('dirty close cancellation keeps the drawer; confirmed discard closes without 
   await waitFor(() => expect(screen.queryByText('Open panel task-1')).not.toBeInTheDocument());
   expect(Api.tasks.create).not.toHaveBeenCalled();
   expect(Api.tasks.move).not.toHaveBeenCalled();
+});
+
+it('settings save uses the descriptionHash snapshotted at dialog open, never the refetched board hash', async () => {
+  (Api.boards.getById as jest.Mock).mockResolvedValue({
+    id: 'board-a',
+    name: 'Test board',
+    creatorId: 'owner',
+    description: 'Original legend',
+    descriptionHash: 'hash-old',
+    visibility: 'private',
+    lists: [{ id: 'list-a', name: 'Column A' }],
+    members: [],
+  });
+  (Api.boards.update as jest.Mock).mockResolvedValue({});
+  const { client } = renderPage();
+  await screen.findByText('Test board');
+
+  fireEvent.click(screen.getByRole('button', { name: 'boards.settings.title' }));
+  expect(screen.getByDisplayValue('Original legend')).toBeInTheDocument();
+
+  // Dialog 打开期间外部发生窄写：board query 回填新正文与新 hash
+  (Api.boards.getById as jest.Mock).mockResolvedValue({
+    id: 'board-a',
+    name: 'Test board',
+    creatorId: 'owner',
+    description: 'External legend',
+    descriptionHash: 'hash-new',
+    visibility: 'private',
+    lists: [{ id: 'list-a', name: 'Column A' }],
+    members: [],
+  });
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ['boards', 'detail', 'board-a'] });
+  });
+  await waitFor(() =>
+    expect(client.getQueryState(['boards', 'detail', 'board-a'])?.data).toMatchObject({
+      descriptionHash: 'hash-new',
+    }),
+  );
+  // 表单仍保留打开时的正文快照，不能与回填的新 hash 混用
+  expect(screen.getByDisplayValue('Original legend')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+
+  await waitFor(() =>
+    expect(Api.boards.update).toHaveBeenCalledWith('board-a', {
+      name: 'Test board',
+      description: 'Original legend',
+      expectedDescriptionHash: 'hash-old',
+      visibility: 'private',
+    }),
+  );
+});
+
+it('shares complete server predicates with UUID search and widens status without dropping the word', async () => {
+  (Api.boards.getById as jest.Mock).mockResolvedValue({
+    id: 'board-a',
+    name: 'Test board',
+    creatorId: 'owner',
+    lists: [{ id: 'list-a', name: 'Column A' }],
+    members: [],
+    taskLabels: ['deep-label'],
+  });
+  (Api.tasks.getMilestones as jest.Mock).mockResolvedValue({
+    items: [{ id: 'milestone-a', name: 'Milestone A' }],
+  });
+  renderPage();
+  await screen.findByText('Task 100');
+  fireEvent.change(screen.getByRole('combobox', { name: 'boards.search.labels' }), {
+    target: { value: 'deep-label' },
+  });
+  fireEvent.change(screen.getByRole('combobox', { name: 'boards.search.milestone' }), {
+    target: { value: 'none' },
+  });
+  const uuid = '550e8400-e29b-41d4-a716-446655440003';
+  fireEvent.change(screen.getByRole('textbox', { name: 'boards.search.label' }), {
+    target: { value: uuid },
+  });
+  await waitFor(() =>
+    expect(Api.tasks.list).toHaveBeenLastCalledWith({
+      boardId: 'board-a',
+      status: 'backlog,in_progress',
+      labels: ['deep-label'],
+      withoutMilestone: true,
+      q: uuid,
+      page: 1,
+      pageSize: 100,
+    }),
+  );
+  await screen.findByText('boards.search.empty');
+  fireEvent.click(screen.getByRole('button', { name: 'boards.search.allStatuses' }));
+  await waitFor(() =>
+    expect(Api.tasks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'all', q: uuid }),
+    ),
+  );
+  fireEvent.change(screen.getByRole('combobox', { name: 'boards.search.milestone' }), {
+    target: { value: 'milestone-a' },
+  });
+  await waitFor(() =>
+    expect(Api.tasks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ milestoneId: 'milestone-a', q: uuid }),
+    ),
+  );
+  expect((Api.tasks.list as jest.Mock).mock.calls.at(-1)[0]).not.toHaveProperty('withoutMilestone');
+  fireEvent.click(screen.getByRole('button', { name: 'boards.search.clear' }));
+  await waitFor(() =>
+    expect(getListTasks).toHaveBeenLastCalledWith(
+      'board-a',
+      'list-a',
+      expect.objectContaining({ milestoneId: 'milestone-a', labels: ['deep-label'] }),
+    ),
+  );
+});
+
+it('saving item 250 revalidates the loaded window and restores keyboard focus and scroll', async () => {
+  const many = Array.from({ length: 300 }, (_, index) => ({
+    ...items[0],
+    id: `task-${index + 1}`,
+    title: `Task ${index + 1}`,
+  }));
+  getListTasks.mockImplementation((_board, _list, { page = 1, pageSize }) =>
+    Promise.resolve({
+      items: many.slice((page - 1) * pageSize, page * pageSize),
+      total: 300,
+      page,
+      hasNext: page < 3,
+    }),
+  );
+  renderPage();
+  await screen.findByText('Task 100');
+  fireEvent.click(screen.getByRole('button', { name: 'boards.list.loadMore' }));
+  await screen.findByText('Task 200');
+  fireEvent.click(screen.getByRole('button', { name: 'boards.list.loadMore' }));
+  await screen.findByText('Task 300');
+  const column = document.querySelector<HTMLElement>('[data-board-column-scroll]')!;
+  column.scrollTop = 19514;
+  const title = screen.getByText('Task 250');
+  title.focus();
+  await userEvent.keyboard('{Enter}');
+  await screen.findByText('Open panel task-250');
+  expect(window.location.search).toContain('taskId=task-250');
+  getListTasks.mockClear();
+  const panel = screen.getByRole('dialog', { name: 'tasks.tab.detail' });
+  fireEvent.click(within(panel).getByRole('button', { name: 'Save task' }));
+  await waitFor(() => expect(getListTasks).toHaveBeenCalledTimes(3));
+  await waitFor(() =>
+    expect(within(panel).getByRole('button', { name: 'Save task' })).toBeInTheDocument(),
+  );
+  fireEvent.click(within(panel).getByRole('button', { name: 'common.close' }));
+  await waitFor(() => expect(screen.queryByText('Open panel task-250')).not.toBeInTheDocument());
+  expect(getListTasks.mock.calls.map((call) => call[2].page)).toEqual([1, 2, 3]);
+  expect(screen.getByText('Task 300')).toBeInTheDocument();
+  expect(column.scrollTop).toBe(19514);
+  expect(screen.getByText('Task 250')).toHaveFocus();
+});
+
+it('clearing search restores one scene only while its shared filters still match', async () => {
+  renderPage();
+  await screen.findByText('Task 100');
+  fireEvent.click(screen.getByRole('button', { name: 'boards.list.loadMore' }));
+  await screen.findByText('Task 101');
+  const column = document.querySelector<HTMLElement>('[data-board-column-scroll]')!;
+  column.scrollTop = 1200;
+  const search = screen.getByRole('textbox', { name: 'boards.search.label' });
+  fireEvent.change(search, { target: { value: 'needle' } });
+  await screen.findByText('boards.search.empty');
+  column.scrollTop = 0;
+  fireEvent.click(screen.getByRole('button', { name: 'boards.search.clear' }));
+  expect(column.scrollTop).toBe(1200);
+  expect(screen.getByText('Task 101')).toBeInTheDocument();
+  fireEvent.change(search, { target: { value: 'needle' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'boards.search.status' }), {
+    target: { value: 'done' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'boards.search.clear' }));
+  await waitFor(() =>
+    expect(getListTasks).toHaveBeenLastCalledWith(
+      'board-a',
+      'list-a',
+      expect.objectContaining({ status: 'done', page: 1 }),
+    ),
+  );
+  expect(column.scrollTop).toBe(0);
+  expect(screen.queryByText('Task 101')).not.toBeInTheDocument();
+});
+
+it('deleting the opened task consumes its deep link instead of reopening it on reload', async () => {
+  window.history.replaceState({}, '', '/boards/board-a?taskId=task-250');
+  renderPage();
+  await screen.findByText('Open panel task-250');
+  fireEvent.click(screen.getByRole('button', { name: 'Delete task' }));
+  await waitFor(() => expect(screen.queryByText('Open panel task-250')).not.toBeInTheDocument());
+  expect(new URLSearchParams(window.location.search).has('taskId')).toBe(false);
+  expect(screen.getByText('Test board').closest('[tabindex="-1"]')).toHaveFocus();
+});
+
+it('an old successful fact invalidates its Board without repopulating a newly opened Board', async () => {
+  const view = renderPage();
+  fireEvent.click(await screen.findByRole('button', { name: 'Task 1' }));
+  const notify = mockPanelChanged;
+  window.history.replaceState({}, '', '/boards/board-b');
+  (Api.boards.getById as jest.Mock).mockResolvedValue({
+    id: 'board-b',
+    name: 'Second board',
+    lists: [{ id: 'list-b', name: 'Second column' }],
+    members: [],
+  });
+  mockBoardId = 'board-b';
+  view.rerender(
+    <QueryClientProvider client={view.client}>
+      <BoardDetailPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByRole('heading', { name: 'Second column' });
+  const reads = getListTasks.mock.calls.length;
+  await act(async () =>
+    notify({
+      kind: 'blockingState',
+      taskId: 'task-1',
+      before: { boardId: 'board-a', listId: 'list-a' },
+      after: { boardId: 'board-a', listId: 'list-a' },
+    }),
+  );
+  expect(getListTasks).toHaveBeenCalledTimes(reads);
+  expect(view.client.getQueryState(['boards', 'detail', 'board-a'])?.isInvalidated).toBe(true);
+  expect(screen.getByRole('heading', { name: 'Second column' })).toBeInTheDocument();
 });

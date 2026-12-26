@@ -1,3 +1,5 @@
+import { Topic } from '../../database/entities/topic.entity';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EventController } from './event.controller';
 import { EventService } from './event.service';
@@ -24,7 +26,10 @@ describe('EventController', () => {
   beforeEach(async () => {
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [EventController],
-      providers: [{ provide: EventService, useValue: mockService }],
+      providers: [
+        { provide: getRepositoryToken(Topic), useValue: { find: jest.fn().mockResolvedValue([]) } },
+        { provide: EventService, useValue: mockService },
+      ],
     })
       .overrideGuard(JwtOrApiKeyGuard)
       .useValue({ canActivate: () => true })

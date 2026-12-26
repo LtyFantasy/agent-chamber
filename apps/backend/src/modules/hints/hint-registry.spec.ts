@@ -1,10 +1,10 @@
 /**
  * hint 注册表（code 元数据目录）单测（阶段一抽核 / 阶段二扩码 / v1.94.0-dev 两族扩码）
  *
- * 覆盖：全表完整性（码唯一，docspace 18 + memory formation 13 + memory nomination 1
- * + memory usage 1 + task hygiene 4 + board digest 1 + security 1 = 39）/
+ * 覆盖：全表完整性（码唯一，docspace 18 + memory formation 22 + memory nomination 1
+ * + memory usage 1 + task hygiene 4 + board digest 2 + security 1 = 49）/
  * 按 code 查表 / 优先级索引（名次连续且无重复）/ ttl 覆盖（docspace 有窗口者 = 6h 缺省、
- * 豁免者无 ttl；memory nomination = **10min 显式覆盖**、截断续读码 = **24h 显式覆盖**、
+ * 豁免者无 ttl；memory nomination = **10min 显式覆盖**、截断续读码与超期提醒码 = **24h 显式覆盖**、
  * 两个新族 = **6h 显式覆盖**）/
  * 族归属 / 过滤查询 /
  * `HintRegistry` 门面与纯函数一致 / **ttlMs 直接驱动去重窗口**（阶段三的 10min 收紧与 24h 放宽语义）。
@@ -36,18 +36,36 @@ const NOMINATION_TTL_MS = 10 * 60 * 1000;
 
 describe('hint-registry（code 元数据目录）', () => {
   describe('表完整性', () => {
-    it('全表 = docspace 18 + memory formation 13 + memory nomination 1 + memory usage 1 + task hygiene 4 + board digest 1 + security 1，且 code 全局唯一', () => {
+    it('全表 = docspace 18 + memory formation 22 + memory nomination 1 + memory usage 1 + task hygiene 4 + board digest 2 + security 1，且 code 全局唯一', () => {
       expect(DOC_HINT_DEFINITIONS).toHaveLength(18);
-      expect(MEMORY_HINT_DEFINITIONS).toHaveLength(13);
+      expect(MEMORY_HINT_DEFINITIONS).toHaveLength(22);
       expect(MEMORY_NOMINATION_DEFINITIONS).toHaveLength(1);
       expect(MEMORY_USAGE_DEFINITIONS).toHaveLength(1);
       expect(TASK_HYGIENE_DEFINITIONS).toHaveLength(4);
-      expect(BOARD_DIGEST_DEFINITIONS).toHaveLength(1);
+      // B1101：截断教学 1 + 超期未处理 1
+      expect(BOARD_DIGEST_DEFINITIONS).toHaveLength(2);
       expect(SECURITY_HINT_DEFINITIONS).toHaveLength(1);
-      expect(HINT_DEFINITIONS).toHaveLength(39);
+      expect(HINT_DEFINITIONS).toHaveLength(49);
 
       const codes = HINT_DEFINITIONS.map((definition) => definition.code);
       expect(new Set(codes).size).toBe(codes.length);
+    });
+
+    it.each([
+      'retry_rejected_confirmation_required',
+      'explicit_retry_mode_mismatch',
+      'explicit_retry_parent_ineligible',
+      'explicit_retry_prepare_failed',
+      'explicit_retry_child_rejected',
+    ])('explicit execution action %s has formation metadata without a TTL or rank', (code) => {
+      const definition = getHintDefinition(code);
+      expect(definition).toMatchObject({
+        code,
+        family: 'memory',
+        ownerSurface: 'memory_formation',
+        priorityRank: null,
+      });
+      expect(definition?.ttlMs).toBeUndefined();
     });
 
     it('docspace 段与 shared DOC_HINT_CODES 同集合（无遗漏、无多出）', () => {
@@ -70,7 +88,7 @@ describe('hint-registry（code 元数据目录）', () => {
     });
 
     it('listHintDefinitions：全表 / 按 ownerSurface 过滤 / 按 family 过滤', () => {
-      expect(listHintDefinitions()).toHaveLength(39);
+      expect(listHintDefinitions()).toHaveLength(49);
       // search 面：读侧三条 + 零命中引流（阶段三新增）——docs_overview_truncated 属
       // `docs_overview` 面（overview 是不同端点），不在本过滤内
       expect(listHintDefinitions({ ownerSurface: 'search' }).map((d) => d.code)).toEqual([
@@ -81,18 +99,21 @@ describe('hint-registry（code 元数据目录）', () => {
         'weak_hit',
         'positional_order',
       ]);
-      // family='memory' = formation 13 + 拦截器通道 1（两条通道同族，但产出面不同）
-      expect(listHintDefinitions({ family: 'memory' })).toHaveLength(14);
-      expect(listHintDefinitions({ ownerSurface: 'memory_formation' })).toHaveLength(13);
+      // family='memory' = formation 22 + 拦截器通道 1（两条通道同族，但产出面不同）
+      expect(listHintDefinitions({ family: 'memory' })).toHaveLength(23);
+      expect(listHintDefinitions({ ownerSurface: 'memory_formation' })).toHaveLength(22);
       expect(listHintDefinitions({ ownerSurface: 'memory_nomination' }).map((d) => d.code)).toEqual(
         ['memory_nomination_suggested'],
       );
       expect(listHintDefinitions({ ownerSurface: 'search', family: 'read' })).toHaveLength(6);
-      // 阶段三新面：task 纪律族（family='board'）+ board digest 截断 + docspace overview 截断
+      // 阶段三新面：task 纪律族（family='board'）+ board digest 两条（截断 + 超期）
       expect(listHintDefinitions({ ownerSurface: 'task_hygiene' })).toHaveLength(4);
-      expect(listHintDefinitions({ family: 'board' })).toHaveLength(4);
+      // family='board' = task hygiene 4 + board_task_stale 1（B1101：超期码属看板任务纪律，
+      // 与截断码的 'read' 分族——读侧教学 vs 任务纪律是不同观测维度）
+      expect(listHintDefinitions({ family: 'board' })).toHaveLength(5);
       expect(listHintDefinitions({ ownerSurface: 'board_digest' }).map((d) => d.code)).toEqual([
         'board_digest_truncated',
+        'board_task_stale',
       ]);
       expect(listHintDefinitions({ ownerSurface: 'docs_overview' }).map((d) => d.code)).toEqual([
         'docs_overview_truncated',
@@ -142,15 +163,29 @@ describe('hint-registry（code 元数据目录）', () => {
         // 平台级码不参与 docspace 排序（与 memory 两通道同款）
         expect(hintPriorityIndex().has(definition.code)).toBe(false);
       }
+      /**
+       * board digest 面**逐 code** 的族期望（**不写死单一族、也不放宽成「属于某集合」**）：
+       * 截断码是读侧教学（'read'），超期码是看板任务纪律（'board'）。写成映射表而非
+       * `expect(['read','board']).toContain(...)`——后者对「下一个加错族的人」毫无拦阻力。
+       */
+      const boardFamilyByCode: Record<string, string> = {
+        board_digest_truncated: 'read',
+        board_task_stale: 'board',
+      };
       for (const definition of BOARD_DIGEST_DEFINITIONS) {
-        expect(definition.family).toBe('read');
+        expect(definition.family).toBe(boardFamilyByCode[definition.code]);
         expect(definition.priorityRank).toBeNull();
         expect(definition.ownerSurface).toBe('board_digest');
         expect(definition.messageSource).toBe(
           'modules/board/board-hint.constants.ts BOARD_HINT_MESSAGES[code]',
         );
+        // 平台级码不参与 docspace 排序
         expect(hintPriorityIndex().has(definition.code)).toBe(false);
       }
+      // 映射表必须与真表**同集合**（防「注册表新增一条但守卫没登记」的静默漏网）
+      expect(Object.keys(boardFamilyByCode).sort()).toEqual(
+        BOARD_DIGEST_DEFINITIONS.map((d) => d.code).sort(),
+      );
       // v1.94.0-dev：security 族（新族）——文案单源在 hints 模块内（不是领域模块）
       for (const definition of SECURITY_HINT_DEFINITIONS) {
         expect(definition.family).toBe('security');
@@ -247,6 +282,9 @@ describe('hint-registry（code 元数据目录）', () => {
       expect(hintTtlOf('task_dependents_pending')).toBe(6 * 60 * 60 * 1000);
       expect(hintTtlOf('comment_on_done_task')).toBe(6 * 60 * 60 * 1000);
       expect(hintTtlOf('board_digest_truncated')).toBe(24 * 60 * 60 * 1000);
+      // B1101：超期提醒与截断码同 24h，但**理由不同**（低频行为提醒 vs 教学一次）——
+      // 同窗口值不代表同定位，别把两条当一款
+      expect(hintTtlOf('board_task_stale')).toBe(24 * 60 * 60 * 1000);
       expect(hintTtlOf('search_experiences_suggested')).toBe(HINT_DEDUP_TTL_MS);
       // 截断续读码同为教学面 ⇒ 同为 24h（决策 9）
       expect(hintTtlOf('docs_overview_truncated')).toBe(24 * 60 * 60 * 1000);

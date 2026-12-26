@@ -86,6 +86,134 @@ describe('DiagramRendererService.validateAndRender', () => {
 
   // ─── 成功路径 ─────────────────────────────────────────────
 
+  it('shared renderer admits two synchronous slots; third is busy with zero temp/spawn and later recovers', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    runProcess.mockImplementation(async (script: string, args: string[]) => {
+      if (script.includes('check-render-output'))
+        return okResult(JSON.stringify(checkerReport({})));
+      await blocked;
+      fs.writeFileSync(args[1], '<html><svg></svg></html>');
+      return okResult();
+    });
+    const temp = jest.spyOn(fs.promises, 'mkdtemp');
+    const first = service.validateAndRender(VALID_IR);
+    const second = service.validateAndRender(VALID_IR);
+    const third = service.validateAndRender(VALID_IR);
+    // Attach the rejection assertion immediately, avoiding unhandled rejection timing.
+    const refusal = expect(third).rejects.toMatchObject({
+      status: 429,
+      response: {
+        code: ErrorCode.RATE_LIMITED,
+        data: { reason: 'diagram_renderer_busy', retryAfterSeconds: 1 },
+      },
+    });
+    try {
+      await refusal;
+      expect(temp).toHaveBeenCalledTimes(2);
+      for (let i = 0; i < 100 && runProcess.mock.calls.length < 2; i++) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      }
+      expect(runProcess).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      await Promise.allSettled([first, second, third]);
+    }
+    await expect(service.validateAndRender(VALID_IR)).resolves.toHaveProperty('html');
+  });
+
+  it.each([
+    'unknown-type',
+    'vendor-resolution',
+    'missing-vendor',
+    'mkdtemp',
+    'write',
+    'render-reject',
+    'render-timeout',
+    'render-enoent',
+    'checker-timeout',
+    'checker-enoent',
+    'checker-json',
+    'composition',
+    'read',
+    'cleanup',
+  ])(
+    'releases every admitted slot after %s, including pre-temp and cleanup exits',
+    async (stage) => {
+      const { tmpDirs } = mockSuccess(JSON.stringify(checkerReport({})));
+      const broken = new Error(`injected ${stage}`);
+      if (stage === 'vendor-resolution')
+        jest.spyOn(service as never, 'resolveDiagramRoot' as never).mockImplementationOnce(() => {
+          throw broken;
+        });
+      if (stage === 'missing-vendor')
+        (
+          jest.spyOn(service as never, 'resolveDiagramRoot' as never) as jest.SpyInstance
+        ).mockReturnValueOnce('/nonexistent-diagram-vendor');
+      if (stage === 'mkdtemp') jest.spyOn(fs.promises, 'mkdtemp').mockRejectedValueOnce(broken);
+      if (stage === 'write') jest.spyOn(fs.promises, 'writeFile').mockRejectedValueOnce(broken);
+      if (stage === 'render-reject') runProcess.mockResolvedValueOnce({ ...okResult(), code: 1 });
+      if (stage === 'render-timeout')
+        runProcess.mockResolvedValueOnce({ ...okResult(), killed: true, signal: 'SIGTERM' });
+      if (stage === 'render-enoent')
+        runProcess.mockResolvedValueOnce({ ...okResult(), spawnErrorCode: 'ENOENT' });
+      if (stage.startsWith('checker-') || stage === 'composition') {
+        runProcess
+          .mockResolvedValueOnce(okResult())
+          .mockResolvedValueOnce(
+            stage === 'checker-timeout'
+              ? { ...okResult(), killed: true, signal: 'SIGTERM' }
+              : stage === 'checker-enoent'
+                ? { ...okResult(), spawnErrorCode: 'ENOENT' }
+                : stage === 'checker-json'
+                  ? okResult('bad-json')
+                  : okResult(
+                      JSON.stringify(checkerReport({ summary: { errors: 1, warnings: 0 } })),
+                    ),
+          );
+      }
+      if (stage === 'read') jest.spyOn(fs.promises, 'readFile').mockRejectedValueOnce(broken);
+      if (stage === 'cleanup') jest.spyOn(fs.promises, 'rm').mockRejectedValueOnce(broken);
+      const attempt = service.validateAndRender(
+        stage === 'unknown-type' ? { diagram_type: 'invalid' } : VALID_IR,
+      );
+      if (stage === 'cleanup') await expect(attempt).resolves.toHaveProperty('html');
+      else await expect(attempt).rejects.toBeDefined();
+      // Both original slots must be usable after each failure, not just one remaining slot.
+      const recovered = await Promise.all([
+        service.validateAndRender(VALID_IR),
+        service.validateAndRender(VALID_IR),
+      ]);
+      expect(recovered).toHaveLength(2);
+      for (const dir of tmpDirs) await fs.promises.rm(dir, { recursive: true, force: true });
+    },
+  );
+
+  it('keeps the slot occupied until asynchronous cleanup finishes', async () => {
+    mockSuccess(JSON.stringify(checkerReport({})));
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const originalRm = fs.promises.rm;
+    const clean = jest.spyOn(fs.promises, 'rm').mockImplementation(async (...args) => {
+      await blocked;
+      return originalRm(...args);
+    });
+    const first = service.validateAndRender(VALID_IR);
+    const second = service.validateAndRender(VALID_IR);
+    while (clean.mock.calls.length < 2) await new Promise<void>((resolve) => setImmediate(resolve));
+    try {
+      await expect(service.validateAndRender(VALID_IR)).rejects.toMatchObject({ status: 429 });
+    } finally {
+      release();
+      await Promise.allSettled([first, second]);
+    }
+    await expect(service.validateAndRender(VALID_IR)).resolves.toHaveProperty('html');
+  });
+
   it('成功：返回 html/meta/checks/composition，meta 含 engine/rendererVersion/注入后 profile/htmlSha256', async () => {
     mockSuccess(JSON.stringify(checkerReport({ summary: { errors: 0, warnings: 2 } })));
     const out = await service.validateAndRender(VALID_IR, { qualityProfile: 'standard' });
@@ -149,7 +277,13 @@ describe('DiagramRendererService.validateAndRender', () => {
       expect('ARCHIFY_REPO_ROOT' in env).toBe(true);
       expect(env.ARCHIFY_REPO_ROOT).toBeUndefined();
       // 宿主环境其余变量合并保留（env 选项是整体替换，不合并会丢 PATH/HOME）
-      expect(env.PATH).toBe(process.env.PATH);
+      // A spread loses Windows' case-insensitive process.env lookup (often "Path").
+      const pathKey = Object.keys(process.env).find((key) =>
+        process.platform === 'win32' ? key.toUpperCase() === 'PATH' : key === 'PATH',
+      );
+      expect(pathKey).toBeDefined();
+      expect(process.env[pathKey!]).toBeTruthy();
+      expect(env[pathKey!]).toBe(process.env[pathKey!]);
     }
   });
 

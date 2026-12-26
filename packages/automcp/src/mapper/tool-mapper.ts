@@ -1,12 +1,12 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
- *   - 主文档: .kimi/plans/miss-martian-polaris-superboy.md §Step 3
- *   - 补充: .kimi/plans/miss-martian-polaris-superboy.md §核心映射规则
- *
- * [踩坑索引] -
+ * [功能概念] AutoMCP 请求体映射
+ * [代码职责] 在操作映射时记录根值包装，保留对象属性、查询和路径参数的相对优先级。
+ * [权威文档] DocSpace Agent Chamber / docs/integrations/automcp.md §3.2、§3.3
+ * [关键不变量] 仅根值包装标记 wholeBody。对象的 body 字段和其它具名字段同等处理。
+ * [关联代码] mapper/tool-mapper.ts、types.ts、proxy/http-proxy.ts、proxy/request-body.http.spec.ts
  *
  * [铁律关联] #7(编译优先) #11(注释强制)
  *
@@ -196,7 +196,7 @@ export class ToolMapper {
    * 合并 body 参数到 inputSchema
    *
    * - 如果 schema.type === 'object' 且有 properties：展开每个 property
-   * - 如果 schema 是 primitive 或 array：用 `body` 包装
+   * - 如果 schema 是 primitive、array 或无固定属性的 object：用 `body` 包装
    */
   private mergeBodyParams(
     requestBody: RequestBody,
@@ -231,7 +231,7 @@ export class ToolMapper {
       // primitive 或 array：用 `body` 包装
       properties.body = schema;
       usedNames.add('body');
-      paramLocations.body = { in: 'body', name: 'body' };
+      paramLocations.body = { in: 'body', name: 'body', wholeBody: true };
       if (requestBody.required) {
         required.push('body');
       }

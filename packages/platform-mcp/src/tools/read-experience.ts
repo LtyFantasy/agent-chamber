@@ -6,7 +6,8 @@
  *   - 经验库（Experience Base）详情工具 `read_experience` —— 全文出口
  *
  * [代码职责]
- *   - `GET /experiences/:id` → 原样透传详情（含 `content` 全文 + `expired`/`quality` 标记）
+ *   - `GET /experiences/:id` → 原样透传详情（含 `content` 全文 + `expired`/`quality` 标记
+ *     + `viewerFeedbackOutcome` 现行反馈态）
  *
  * [权威文档]
  *   - 主文档: .kimi/plans/plan-experience-base.md §3（详情端点契约：按 id 只过滤软删，
@@ -20,6 +21,10 @@
  *     所以本工具**不得**在上层重做过滤（那会让"看得到才能改回来"的出口消失）
  *   - **响应原样透传，不做字段裁剪**：详情全文是消费方唯一需要全文的地方；
  *     任何"顺手精简"都可能删掉消费者据以判断的信息（quality/expired/signals 必须原样在）
+ *   - **`viewerFeedbackOutcome` 必须原样透传**：它是当前调用者的现行反馈
+ *     （`helped` / `not_helpful` / `null`），供调用方判断是否已反馈/已撤销；
+ *     `null` 不等于“从未反馈”（也可能是已撤销，两者对消费方同义）。旧服务端缺键 =
+ *     能力未知，工具层**不补默认值**（补 null 会把“旧服务端”误报成“无反馈”）。
  *   - **13000 的正确动作是"回 search"，不是重试同 id**（id 可能来自过期缓存或他人转述）
  *
  * [关联代码]
@@ -77,6 +82,10 @@ export const readExperienceTool: CustomTool = {
       'creator was. Use it to find work: search_experiences quality=unverified gives the review ' +
       'queue (do NOT pre-filter the queue by creator — you can review your own entries), then ' +
       'verdict via review_experience_quality. ' +
+      'FEEDBACK STATE: `viewerFeedbackOutcome` is YOUR current feedback on this entry — ' +
+      '`helped`, `not_helpful`, or `null` when you have none OR you withdrew it (those two are ' +
+      'equivalent for deciding what to do next). The key is always present on a current server; ' +
+      'if it is missing, the server is older and you should treat your feedback state as unknown. ' +
       'ANTI-ANCHORING: while viewerCanReview is true and quality is not yet verified, the machine ' +
       'pre-check is HIDDEN — `judgment: null` with `judgmentSuppressed: true`. That is intentional ' +
       '(so it cannot anchor your own verdict); it becomes visible again once the entry is verified. ' +
@@ -89,7 +98,12 @@ export const readExperienceTool: CustomTool = {
       '(it may have come from a stale cache or a paraphrase), go back to search_experiences. ' +
       'After you actually apply what the entry says, close the loop with ' +
       "report_experience_feedback (helped / not_helpful) — that is what makes the next reader's " +
-      'ranking meaningful. ' +
+      'ranking meaningful. To take a verdict back, the REST endpoint DELETE ' +
+      '/experiences/:id/feedback withdraws YOUR current feedback (there is no MCP withdrawal tool ' +
+      'yet). While it stays withdrawn, the key that was latest on that feedback returns 409/9002 ' +
+      '(even with the same payload), so reporting again requires a NEW clientRequestId. After you ' +
+      'reactivate with a new key, older keys return to the normal re-judgement / re-report rules ' +
+      '(only the row’s latest key is protected). ' +
       EXPERIENCE_ERROR_RETRY_DISCIPLINE +
       ' ' +
       EXPERIENCE_CONSUMPTION_DISCIPLINE,

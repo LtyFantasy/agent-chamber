@@ -64,8 +64,8 @@ export interface UpdateTaskInput {
   status?: TaskStatus;
   /** 单个分配对象 ID；省略/undefined 保持原值，null 取消分配 */
   assigneeId?: string | null;
-  /** 截止日期 */
-  dueDate?: string;
+  /** 截止日期（ISO 8601）；省略/undefined 保持原值，null 清空 */
+  dueDate?: string | null;
   /** 标签列表 */
   labels?: string[];
   /** 所属列 ID */
@@ -129,6 +129,12 @@ export interface MoveTaskInput {
   order?: number;
   /** 排序位置（别名） */
   position?: number;
+  /** Place before this task in the complete target column; exclusive with numeric/end mode. */
+  beforeTaskId?: string;
+  /** Place after this task in the complete target column; exclusive with numeric/end mode. */
+  afterTaskId?: string;
+  /** Explicitly append to the complete target column, including tasks not loaded by the caller. */
+  appendToEnd?: boolean;
 }
 
 /**
@@ -227,6 +233,8 @@ export interface QueryTaskInput {
   topicId?: string;
   /** 里程碑 ID */
   milestoneId?: string;
+  /** Only tasks without a milestone; mutually exclusive with milestoneId. */
+  withoutMilestone?: boolean;
   /** 任务状态（支持单个值、数组或 all） */
   status?: TaskStatus | TaskStatus[] | 'all';
   /** 分配对象 ID */
@@ -245,11 +253,12 @@ export interface QueryTaskInput {
   unblocked?: boolean;
   /**
    * 排序方式（opt-in，默认 createdAt 不变）：
-   * - createdAt：创建时间倒序（默认，web 看板分页依赖）
+   * - createdAt：创建时间倒序（默认），再按 id ASC 稳定分页
+   * - position：完整列位置 ASC、createdAt DESC、id ASC（Board 列读取）
    * - statusPriority：状态优先级 in_progress > todo > blocked > backlog > 其余
    *   （review/done/archived 恒末位），次键 updatedAt DESC，第三键 id ASC 兜底稳定分页
    */
-  sort?: 'createdAt' | 'statusPriority';
+  sort?: 'createdAt' | 'statusPriority' | 'position';
 }
 
 /**

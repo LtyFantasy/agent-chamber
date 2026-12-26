@@ -3,7 +3,9 @@
  *
  * 覆盖：默认 limit 与钳制、数组参数的**真实序列化产物**断言（paramsSerializer 实际输出串）、
  * 零命中成功信封（hint 引用 shared 单源）、列表投影（不含 content，保留 expiresAt/
- * signalsMatched）、枚举本地快速失败（不发请求）、错误透传、description 契约固化。
+ * signalsMatched）、枚举本地快速失败（不发请求）、错误透传、description 契约固化、
+ * **7 键分页信封的上游优先透传与旧服务端兜底两分支**（B0902：四态 × 两分支，期望值全部
+ * 写死具体数字——不按实现公式反推，否则"公式算错"与"断言跟着错"会一起变绿）。
  */
 
 import type { CustomToolContext } from '@agent-chamber/automcp';
@@ -329,5 +331,218 @@ describe('search_experiences', () => {
     expect((properties.limit as { default?: number }).default).toBe(10);
     expect((properties.sort as { default?: string }).default).toBe('recent');
     expect((properties.includeExpired as { default?: boolean }).default).toBe(false);
+  });
+});
+
+describe('search_experiences — 7 键分页信封（B0902：上游优先，兜底仅旧服务端）', () => {
+  /** 上游（B0801 起）的完整 7 键信封；用例只覆写自己关心的键 */
+  function pagedEnvelope(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 10,
+      totalPages: 0,
+      hasNext: false,
+      hasPrev: false,
+      ...overrides,
+    };
+  }
+
+  /** 旧服务端（B0801 之前）的信封：**没有** totalPages / hasNext / hasPrev */
+  function legacyEnvelope(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return { items: [], total: 0, page: 1, pageSize: 10, ...overrides };
+  }
+
+  /** 跑一次 handler，返回解析后的响应体（每个用例自带一次 mock，互不串味） */
+  async function run(
+    args: Record<string, unknown>,
+    envelope: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const request = mockRequest();
+    request.mockResolvedValueOnce(envelope);
+    const result = await searchExperiencesTool.handler(args, ctx());
+    return JSON.parse(result.content[0].text) as Record<string, unknown>;
+  }
+
+  it('返回键集 ⊇ 7 键，且键序与后端 buildPaginatedResponse 一致（可逐键对账）', async () => {
+    const body = await run({}, pagedEnvelope({ total: 25, totalPages: 3, hasNext: true }));
+
+    // ① ⊇ 7 键：少任何一个都说明信封被就地重建过（B0902 前的回归形态）
+    expect(Object.keys(body)).toEqual(
+      expect.arrayContaining([
+        'items',
+        'total',
+        'page',
+        'pageSize',
+        'totalPages',
+        'hasNext',
+        'hasPrev',
+      ]),
+    );
+    // ② 键序：与后端 builder 返回字面量同序，两通道 JSON 才可 diff
+    expect(Object.keys(body).slice(0, 7)).toEqual([
+      'items',
+      'total',
+      'page',
+      'pageSize',
+      'totalPages',
+      'hasNext',
+      'hasPrev',
+    ]);
+  });
+
+  describe('分支一：上游带新 3 键（正常路径——原样透传，不派生）', () => {
+    it('total=0（空结果集）→ totalPages=0（不是 1）、hasNext/hasPrev 均 false', async () => {
+      const body = await run({}, pagedEnvelope({ total: 0 }));
+
+      expect(body.total).toBe(0);
+      expect(body.totalPages).toBe(0);
+      // 负向断言：空结果集没有「第 1 页」，被写成 1 会诱导前端渲染一个空页面
+      expect(body.totalPages).not.toBe(1);
+      expect(body.hasNext).toBe(false);
+      expect(body.hasPrev).toBe(false);
+    });
+
+    it('首页（total=25 / page=1 / pageSize=10）→ totalPages=3、hasNext=true、hasPrev=false', async () => {
+      const body = await run(
+        {},
+        pagedEnvelope({
+          total: 25,
+          page: 1,
+          pageSize: 10,
+          totalPages: 3,
+          hasNext: true,
+          hasPrev: false,
+        }),
+      );
+
+      expect(body.totalPages).toBe(3);
+      expect(body.hasNext).toBe(true);
+      expect(body.hasPrev).toBe(false);
+      expect(body.page).toBe(1);
+      expect(body.pageSize).toBe(10);
+    });
+
+    it('末页（total=25 / page=3 / pageSize=10）→ totalPages=3、hasNext=false、hasPrev=true', async () => {
+      const body = await run(
+        {},
+        pagedEnvelope({
+          total: 25,
+          page: 3,
+          pageSize: 10,
+          totalPages: 3,
+          hasNext: false,
+          hasPrev: true,
+        }),
+      );
+
+      expect(body.totalPages).toBe(3);
+      // 末页的 false 是上游确定结论：被本地兜底顶掉会让消费方去请求不存在的下一页
+      expect(body.hasNext).toBe(false);
+      expect(body.hasPrev).toBe(true);
+    });
+
+    it('越界页（total=25 / page=9 / pageSize=10）→ 原样回显 page=9、totalPages=3、hasNext=false', async () => {
+      const body = await run(
+        {},
+        pagedEnvelope({
+          total: 25,
+          page: 9,
+          pageSize: 10,
+          totalPages: 3,
+          hasNext: false,
+          hasPrev: true,
+        }),
+      );
+
+      // 后端 builder 不 clamp：越界页号原样回显（clamp 是调用点的业务决策）
+      expect(body.page).toBe(9);
+      expect(body.totalPages).toBe(3);
+      expect(body.hasNext).toBe(false);
+      expect(body.hasPrev).toBe(true);
+    });
+
+    it('上游与本地公式冲突时以上游为准（totalPages=7 而非算出来的 3；两个 false 不被改动）', async () => {
+      const body = await run(
+        {},
+        pagedEnvelope({
+          total: 25,
+          page: 1,
+          pageSize: 10,
+          totalPages: 7,
+          hasNext: false,
+          hasPrev: false,
+        }),
+      );
+
+      // 反证「上游优先」：按公式本应是 3 / true / false，这里必须是上游的 7 / false / false
+      expect(body.totalPages).toBe(7);
+      expect(body.hasNext).toBe(false);
+      expect(body.hasPrev).toBe(false);
+    });
+  });
+
+  describe('分支二：旧服务端（无新 3 键）→ 按 buildPaginatedResponse 逐字相同公式兜底', () => {
+    it('total=0 → totalPages=0、hasNext=false、hasPrev=false', async () => {
+      const body = await run({}, legacyEnvelope({ total: 0 }));
+
+      expect(body.totalPages).toBe(0);
+      expect(body.hasNext).toBe(false);
+      expect(body.hasPrev).toBe(false);
+    });
+
+    it('首页（total=25 / page=1 / pageSize=10）→ totalPages=3、hasNext=true、hasPrev=false', async () => {
+      const body = await run({}, legacyEnvelope({ total: 25, page: 1, pageSize: 10 }));
+
+      expect(body.totalPages).toBe(3);
+      expect(body.hasNext).toBe(true);
+      expect(body.hasPrev).toBe(false);
+    });
+
+    it('末页（total=25 / page=3 / pageSize=10）→ totalPages=3、hasNext=false、hasPrev=true', async () => {
+      const body = await run({}, legacyEnvelope({ total: 25, page: 3, pageSize: 10 }));
+
+      expect(body.totalPages).toBe(3);
+      expect(body.hasNext).toBe(false);
+      expect(body.hasPrev).toBe(true);
+    });
+
+    it('越界页（total=25 / page=9 / pageSize=10）→ totalPages=3、hasNext=false、hasPrev=true', async () => {
+      const body = await run({}, legacyEnvelope({ total: 25, page: 9, pageSize: 10 }));
+
+      expect(body.totalPages).toBe(3);
+      expect(body.hasNext).toBe(false);
+      expect(body.hasPrev).toBe(true);
+    });
+
+    it('最旧服务端（连 page/pageSize 都没有）→ page=1、pageSize=本次请求的 limit、totalPages=5', async () => {
+      const body = await run({ limit: 5 }, { items: [], total: 25 });
+
+      // pageSize 兜底取的是**本次请求的 limit**（5），所以 totalPages 是 25/5 = 5
+      expect(body.page).toBe(1);
+      expect(body.pageSize).toBe(5);
+      expect(body.totalPages).toBe(5);
+      expect(body.hasNext).toBe(true);
+      expect(body.hasPrev).toBe(false);
+    });
+  });
+
+  it('extras 行为不变：零命中仍带 hint/appliedFilters/availableDomains，且与 7 键共存', async () => {
+    const body = await run({}, legacyEnvelope({ appliedFilters: { q: 'x' } }));
+
+    expect(body.total).toBe(0);
+    expect(body.totalPages).toBe(0);
+    expect(body.hint).toBe(EXPERIENCE_ZERO_HIT_HINT);
+    expect(body.appliedFilters).toEqual({ q: 'x' });
+  });
+
+  it('description 声明分页对等：hasNext 语义 + totalPages=0 语义 + 无 page 入参', () => {
+    const desc = searchExperiencesTool.tool.description;
+
+    expect(desc).toContain('PAGINATION PARITY');
+    expect(desc).toContain('hasNext');
+    expect(desc).toContain('totalPages === 0');
+    expect(desc).toContain('takes no `page` argument');
   });
 });

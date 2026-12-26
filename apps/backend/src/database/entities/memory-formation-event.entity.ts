@@ -81,6 +81,14 @@ export class MemoryFormationEvent {
   @Column({ type: 'uuid', nullable: false, name: 'ledger_id' })
   ledgerId: string;
 
+  /** 新操作的弱关联；旧事件 NULL，不增 FK、不回填。 */
+  @Column({ type: 'uuid', nullable: true, name: 'execution_id' })
+  executionId: string | null;
+
+  /** 此 HTTP 尝试的动作种类；父历史、child admission 和 inspect 分开留痕。 */
+  @Column({ type: 'varchar', length: 32, nullable: true, name: 'action_kind' })
+  actionKind: string | null;
+
   /** 提交时的类别快照（账本 category 可被后续治理改写，遥测留当时值） */
   @Column({ type: 'varchar', length: 64, nullable: false })
   category: string;

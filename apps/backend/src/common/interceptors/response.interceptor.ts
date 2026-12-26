@@ -1,10 +1,17 @@
-import { Injectable, NestInterceptor, ExecutionContext, CallHandler } from '@nestjs/common';
+import {
+  Injectable,
+  NestInterceptor,
+  ExecutionContext,
+  CallHandler,
+  StreamableFile,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { map, tap } from 'rxjs/operators';
 import { Request, Response } from 'express';
 import { ErrorCode } from '@agent-chamber/shared';
 import { SKIP_TRANSFORM_KEY } from '../decorators/skip-transform.decorator';
+import { canSendHttpError } from '../utils/http-error-response';
 
 @Injectable()
 export class ResponseInterceptor<T> implements NestInterceptor<T, unknown> {
@@ -21,7 +28,36 @@ export class ResponseInterceptor<T> implements NestInterceptor<T, unknown> {
     ]);
 
     if (skipTransform) {
-      return next.handle();
+      return next.handle().pipe(
+        tap((data) => {
+          if (!(data instanceof StreamableFile)) return;
+          // AGENT-CODE-HOOK | docs/spec.md §4.1. Nest writes these streams
+          // outside the exception filter. Keep its pipeline and error logger,
+          // but never send a raw storage error or finish a broken file as OK.
+          data.setErrorHandler(() => {
+            if (!canSendHttpError(response)) return;
+            for (const header of [
+              'Content-Type',
+              'Content-Length',
+              'Content-Disposition',
+              'ETag',
+            ]) {
+              response.removeHeader(header);
+            }
+            response.setHeader('Cache-Control', 'no-store');
+            response.status(500).json({
+              code: ErrorCode.INTERNAL_ERROR,
+              message: 'Internal server error',
+              data: null,
+              timestamp: new Date().toISOString(),
+              requestId,
+            });
+          });
+          // A client can leave while authorization or a storage lookup is pending.
+          if (response.destroyed || response.closed || response.writableEnded)
+            data.getStream().destroy();
+        }),
+      );
     }
 
     return next.handle().pipe(

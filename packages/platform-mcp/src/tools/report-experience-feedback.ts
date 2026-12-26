@@ -24,18 +24,25 @@
  *     同 key 不同 payload → 409/9002（不可重试）
  *   - **重复反馈不是错误**：同一 (entry, actor) 再次反馈走改判（改判会 ±1 联动三列计数），
  *     响应带 `alreadyRecorded: true`；改判是**新 outcome + 新 key**，不是幂等重试
+ *   - **撤销走 REST DELETE，本工具不提供撤销**：`DELETE /experiences/:id/feedback` 收回
+ *     当前 actor 的现行反馈（tombstone，计数同事务 −1）。撤销期间**该行最新 key** 重发
+ *     必须 409/9002（same payload 也一样），重新反馈须换新 key；重激活复用同一行、不算
+ *     改判/`alreadyRecorded`，且重激活后更早 key 回到现行改判/重申语义（仅最新 key 受保护）。
+ *     description 不得再声称反馈"无法回滚"——那是旧语义，会让调用方放弃纠错动线
  *   - 超时不代表失败：**必须用同一把 key 重发**（换 key = 可能记成第二次反馈/改判）
  *
  * [关联代码]
  *   - tools/experience-shared.ts — 本地快速失败单源
  *   - tools/read-experience.ts — 反馈的对象来源（读完、应用后才能诚实反馈）
  *   - apps/backend/src/modules/experience/experience.service.ts — upsert 去重 + 改判三列联动 +
- *     过期条目 409 + 同事务计数（全部不变量在后端，本工具只透传）
+ *     过期条目 409 + 同事务计数 + `withdrawFeedback`（全部不变量在后端，本工具只透传）
  *
  * [持久踩坑]
- *   EXPERIENCE-FEEDBACK-SEMANTICS(反馈语义): "搜到过"与"用后有效"混淆会污染排序权重列，
- *     且这种污染**不可回滚**（计数是累计值）。安全方向: schema description 写死
- *     「AFTER you applied it」，并在读工具 description 里同样提示闭环。
+ *   EXPERIENCE-FEEDBACK-SEMANTICS(反馈语义): "搜到过"与"用后有效"混淆会污染排序权重列。
+ *     安全方向: schema description 写死「AFTER you applied it」，并在读工具 description
+ *     里同样提示闭环。
+ *   EXPERIENCE-FEEDBACK-NO-ROLLBACK(旧文案): description 若继续声称反馈不可撤销，调用方
+ *     会误以为纠错无门。安全方向: 明确 REST DELETE 可撤销、MCP 暂无撤销工具、撤销后须换新 key。
  *
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -69,10 +76,17 @@ export const reportExperienceFeedbackTool: CustomTool = {
       'Report whether an experience entry actually worked — did it help AFTER you applied it? ' +
       'This is NOT "did the search find it" and NOT "does it look plausible": the outcome feeds ' +
       'the ranking weight (how many distinct actors said an entry helped), so reporting `helped` ' +
-      'for an entry you merely scrolled past corrupts the ranking for everyone and cannot be ' +
-      'rolled back. Report only after you tried the fix: `helped` = it solved (or materially ' +
-      'advanced) your problem; `not_helpful` = you applied it and it did not work (also valuable ' +
+      'for an entry you merely scrolled past corrupts the ranking for everyone. Report only after ' +
+      'you tried the fix: `helped` = it solved (or materially advanced) your problem; ' +
+      '`not_helpful` = you applied it and it did not work (also valuable ' +
       '— it is how a stale entry gets demoted). ' +
+      'WITHDRAWAL (not available as an MCP tool yet): REST DELETE /experiences/:id/feedback ' +
+      'takes back YOUR current feedback and decrements the counters in the same transaction; ' +
+      'with no current feedback it is a 200 no-op. While the feedback stays withdrawn, the key ' +
+      'that was latest on that withdrawn feedback returns 409/9002 (even with the same payload) ' +
+      '— to report again, send a NEW clientRequestId. Only that latest key is protected: after ' +
+      'you reactivate with a new key, the row’s latest key becomes the new one and older keys ' +
+      'return to the normal re-judgement / re-report rules. ' +
       'ONE ROW PER (entry, actor): sending a different outcome later is a RE-JUDGEMENT (改判) — ' +
       'it moves the counters by ±1 in the same transaction, and the response carries ' +
       'alreadyRecorded: true. Changing your mind therefore means a NEW outcome with a NEW ' +
@@ -87,7 +101,9 @@ export const reportExperienceFeedbackTool: CustomTool = {
       'ERRORS: 13000 = the entry does not exist or was deleted (go back to search — do NOT retry); ' +
       '409/9001 = the entry has EXPIRED, and expired entries refuse feedback (no retry — expired ' +
       'means the entry is out of the ranking pool, so a judgement on it is not comparable); ' +
-      '409/9002 = the idempotency key was already used with a different payload (no retry). ' +
+      '409/9002 = the idempotency key was already used with a different payload, OR it was the ' +
+      'latest key on a WITHDRAWN feedback (the same payload is refused too — use a NEW key to ' +
+      'reactivate) (no retry). ' +
       EXPERIENCE_ERROR_RETRY_DISCIPLINE +
       ' ' +
       EXPERIENCE_CONSUMPTION_DISCIPLINE,

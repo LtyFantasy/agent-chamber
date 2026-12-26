@@ -17,7 +17,7 @@ import {
 } from '@/types';
 import Link from 'next/link';
 import { useTranslations } from 'next-intl';
-import { Api, SEAT_LIFECYCLE_STATUS } from '@/lib/api';
+import { Api } from '@/lib/api';
 import { QueryFeedback } from '@/components/ui/query-feedback';
 import { errorMessageOf, httpStatusOf } from '@/lib/error-message';
 import { TopicKind } from '@agent-chamber/shared';
@@ -45,11 +45,6 @@ import { fadeSlideUp } from '@/lib/animations';
 import { MembersSheet } from '@/components/members/members-sheet';
 import type { MemberItem, MembersSheetLabels } from '@/components/members/types';
 import { MessageBubble } from '@/components/topics/message-bubble';
-import { RoundtableMentionHint } from '@/components/topics/roundtable-mention-hint';
-import { PermissionRequestCard } from '@/components/topics/permission-request-card';
-import { SeatBadges } from '@/components/topics/seat-badges';
-import { SeatManagement } from '@/components/topics/seat-management';
-import { SeatPresenceBar } from '@/components/topics/seat-presence-bar';
 import { TopicComposer } from '@/components/topics/topic-composer';
 // 话题状态操作按钮组（前端债包批次 4 子项 2 commit 7 抽取自本页 renderStatusActions）
 import { TopicStatusActions } from '@/components/topics/topic-status-actions';
@@ -63,7 +58,6 @@ import {
   Globe,
   SlidersHorizontal,
   Users,
-  UsersRound,
   Layout,
   FolderKanban,
   Plus,
@@ -111,7 +105,11 @@ export default function TopicDetailPage() {
     queryFn: () => Api.topics.getById(id),
     enabled: !!id,
   });
-  const { data: topic, isLoading: topicLoading } = topicQuery;
+  const { isLoading: topicLoading } = topicQuery;
+  // 旧响应和本地查询缓存也须经过同一访问检查，避免展示已关闭的会话。
+  const unavailable =
+    topicQuery.data?.kind === TopicKind.ROUNDTABLE || httpStatusOf(topicQuery.error) === 404;
+  const topic = unavailable ? undefined : topicQuery.data;
 
   /** 查询所有 Agent 列表，用于邀请选择器 */
   const agentsQuery = useQuery({
@@ -153,10 +151,10 @@ export default function TopicDetailPage() {
       return lastPage.hasMore ? lastPage.nextCursor : undefined;
     },
     initialPageParam: undefined as string | undefined,
-    enabled: !!id,
+    enabled: !!topic,
   });
 
-  // 实时刷新兜底：agent 座位等「他人消息」落库后前端无本地触发源（发送/删除/裁决
+  // 实时刷新兜底：他人消息落库后前端无本地触发源（发送/删除
   // 的 invalidate 只覆盖用户自身操作），只能靠事件轮询感知。仅本 topic 的
   // new_message 事件才失效消息查询——前缀失效（['topics','messages',id]）连带
   // filterSender 变体一起刷新；轮询生命周期由 useEventPoll 内部管理，页面不关心。
@@ -171,7 +169,7 @@ export default function TopicDetailPage() {
   const unreadQuery = useQuery({
     queryKey: ['topics', 'unread', id],
     queryFn: () => Api.topics.getUnread(id),
-    enabled: !!id && isAuthenticated,
+    enabled: !!topic && isAuthenticated,
   });
   const { data: unreadData } = unreadQuery;
 
@@ -452,6 +450,7 @@ export default function TopicDetailPage() {
   // 消息加载完成后自动标记为已读
   useEffect(() => {
     if (
+      topic &&
       !messagesLoading &&
       allMessages.length > 0 &&
       isAuthenticated &&
@@ -460,23 +459,7 @@ export default function TopicDetailPage() {
       markAsReadMutation.mutate();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messagesLoading, allMessages.length, isAuthenticated, id]);
-
-  /** 圆桌 @ 补全候选源（M2 web 批次）：仅 kind='roundtable' 拉座位，active 座位 label 作为 mentionTargets */
-  const isRoundtable = topic?.kind === TopicKind.ROUNDTABLE;
-  const seatsQuery = useQuery({
-    queryKey: ['roundtable', 'seats', id],
-    queryFn: () => Api.roundtable.listSeats(id),
-    enabled: isRoundtable,
-    staleTime: 30_000,
-  });
-  const { data: seatsData } = seatsQuery;
-  const mentionTargets = useMemo(() => {
-    if (!isRoundtable) return null;
-    return (seatsData ?? [])
-      .filter((s) => s.status === SEAT_LIFECYCLE_STATUS.ACTIVE)
-      .map((s) => s.label);
-  }, [isRoundtable, seatsData]);
+  }, [messagesLoading, allMessages.length, isAuthenticated, id, topic?.id]);
 
   // ── MembersSheet 数据装配（批次 C1：内联成员 Sheet → 共享组件；页面层负责
   //    DTO → MemberItem 映射与权限 gate，组件纯受控不感知业务）──
@@ -582,20 +565,6 @@ export default function TopicDetailPage() {
     return map;
   }, [topic]);
 
-  /** 圆桌兜底座位（bindActorId 不匹配任何活跃参与者——invited agent 预建座 / actor
-   *  离桌残留；M3 阶段 3 独立小组展示，管理员仍可移除清理；无此类座位零渲染） */
-  const leftSeats = useMemo(() => {
-    if (!isRoundtable || !topic) return [];
-    const activeParticipantIds = new Set(
-      (topic.participants ?? [])
-        .filter((p) => p.status === ParticipantStatus.ACTIVE)
-        .map((p) => p.participantId),
-    );
-    return (seatsData ?? []).filter(
-      (s) => s.config?.bindActorId && !activeParticipantIds.has(s.config.bindActorId),
-    );
-  }, [isRoundtable, topic, seatsData]);
-
   const handleSend = (attachmentIds: string[]) => {
     // 空载荷拦截（M1 修订）：正文与附件至少其一——后端允许空 content + 附件
     // （「只传文件不打字」由气泡卡片渲染，是合法用法）
@@ -639,7 +608,7 @@ export default function TopicDetailPage() {
     );
   }
 
-  if (!topic && httpStatusOf(topicQuery.error) === 404) {
+  if (unavailable) {
     return (
       <div className="flex h-[calc(100vh-5rem)] md:h-[calc(100vh-3rem)] flex-col items-center justify-center">
         <AlertCircle className="h-12 w-12 text-muted-foreground mb-4" />
@@ -734,20 +703,9 @@ export default function TopicDetailPage() {
           busy={topicQuery.isFetching}
         />
       )}
-      {!participantsOpen && isRoundtable && seatsQuery.isError && (
-        <QueryFeedback
-          compact={seatsQuery.data !== undefined}
-          message={errorMessageOf(
-            seatsQuery.error,
-            tRead(seatsQuery.data !== undefined ? 'refreshFailed' : 'loadFailed'),
-          )}
-          onRetry={() => void seatsQuery.refetch()}
-          busy={seatsQuery.isFetching}
-        />
-      )}
       {/* Header：玻璃化壳层（允许 backdrop-blur），半透明底让网格纹透出。
           relative z-20：.glass 的 backdrop-filter 会创建 stacking context，header 内
-          ⋮ 下拉（z-50 被困其中）需整层抬到 SeatPresenceBar（z-10）之上才不遮盖；
+          ⋮ 下拉（z-50 被困其中）需整层抬到消息区之上才不遮盖；
           仍低于 navbar z-30 / 移动侧栏遮罩 z-40 / dialog z-50，全局层级秩序不破 */}
       <div className="glass relative z-20 mb-3 flex items-center gap-2 md:mb-4 min-w-0 rounded-xl px-3 py-2">
         <Link href="/topics" className="shrink-0">
@@ -772,15 +730,6 @@ export default function TopicDetailPage() {
                 className="shrink-0 gap-1 text-emerald-300 border-emerald-500/40 bg-emerald-500/10"
               >
                 <Globe className="h-3 w-3" /> {t('visibility.public')}
-              </Badge>
-            )}
-            {/* 圆桌标识 badge（v1.49.0，与列表页卡片同款紫色系） */}
-            {topic.kind === TopicKind.ROUNDTABLE && (
-              <Badge
-                variant="outline"
-                className="shrink-0 gap-1 text-violet-300 border-violet-500/40 bg-violet-500/10"
-              >
-                <UsersRound className="h-3 w-3" /> {t('kind.roundtable')}
               </Badge>
             )}
           </div>
@@ -854,24 +803,7 @@ export default function TopicDetailPage() {
         </div>
       </div>
 
-      {/* 圆桌座位实时态顶部常驻条（M4b-1）：glass header 下方，仅 kind='roundtable'
-          渲染——chip 实时相位（presence 5s 轮询经 useSeatPresence hook）+ 近况浮层 +
-          取消发言按钮（busy + 治理权限）；空态零渲染；canManage 与参与者管理同规：
-          平台 admin ｜ topic 创建者/owner 代理（后端同样 403，前端是体验层闸） */}
-      <SeatPresenceBar
-        topicId={id}
-        enabled={isRoundtable}
-        participants={topic.participants}
-        canManage={
-          currentUser?.role === UserRole.ADMIN ||
-          isCreatorOrOwner(topic.creatorId, currentUser?.id, myAgentIds)
-        }
-      />
-
-      {/* 参与者与邀请（批次 C1：内联成员 Sheet → 共享 MembersSheet——信息架构
-          主视图 + 邀请二级视图；圆桌扩展经 topSlot（SeatManagement + 圆桌兜底座位组）
-          / renderRowExtra（agent 行 SeatBadges）保留；权限 gate 照抄旧各 section；
-          已邀请区仅管理视角可见——canManage 为假时不传 invited prop，组件即不渲染整区） */}
+      {/* 仅管理者可见已邀请区。 */}
       <MembersSheet
         open={participantsOpen}
         onOpenChange={setParticipantsOpen}
@@ -916,61 +848,7 @@ export default function TopicDetailPage() {
                 busy={usersQuery.isFetching}
               />
             )}
-            {isRoundtable && seatsQuery.isError && (
-              <QueryFeedback
-                compact={seatsQuery.data !== undefined}
-                message={errorMessageOf(
-                  seatsQuery.error,
-                  tRead(seatsQuery.data !== undefined ? 'refreshFailed' : 'loadFailed'),
-                )}
-                onRetry={() => void seatsQuery.refetch()}
-                busy={seatsQuery.isFetching}
-              />
-            )}
           </>
-        }
-        topSlot={
-          <div className="space-y-3">
-            {isRoundtable && (
-              <>
-                {/* 圆桌座位管理分区（v1.49.0，C2）：runner 在线状态 + 建座入口；
-                  canManage 与参与者管理同规（平台 admin ｜ topic 创建者/owner 代理） */}
-                <SeatManagement
-                  topicId={id}
-                  canManage={canManage}
-                  onExitGuide={() => setParticipantsOpen(false)}
-                />
-                {/* 圆桌座位兜底组（M3 阶段 3 改版）：bindActorId 不匹配任何活跃
-                  参与者的座位（罕见：actor 已离桌/被移除，座位残留；invited agent
-                  预建座也在内）——独立小组展示，管理员仍可移除清理；无此类座位
-                  零渲染。随 C1 接入迁入 topSlot（组件无列表区底部槽位），位置由
-                  原成员列表底部改为 Sheet 顶部 */}
-                {leftSeats.length > 0 && (
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-medium text-muted-foreground">
-                      {t('seatManager.leftGroup')}
-                    </h4>
-                    <SeatBadges
-                      topicId={id}
-                      seats={leftSeats}
-                      canManage={canManage}
-                      onExitGuide={() => setParticipantsOpen(false)}
-                    />
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        }
-        renderRowExtra={(seat) =>
-          isRoundtable && seat.actorType === ActorType.AGENT ? (
-            <SeatBadges
-              topicId={id}
-              seats={(seatsData ?? []).filter((s) => s.config?.bindActorId === seat.actorId)}
-              canManage={canManage}
-              onExitGuide={() => setParticipantsOpen(false)}
-            />
-          ) : null
         }
       />
 
@@ -1312,17 +1190,6 @@ export default function TopicDetailPage() {
         </DialogFooter>
       </Dialog>
 
-      {/* 圆桌审批裁决卡片（M3 阶段 2）：仅 kind='roundtable' 启用——pending 列表 +
-          裁决按钮组，30s 轮询与全局角标同节奏；空态零渲染；enabled 短路保证
-          普通 topic 不请求审批 API、不渲染卡片；participants 供行内头像查找
-          （seatId → bindActorId，照 SeatPresenceBar 同源数据） */}
-      <PermissionRequestCard
-        topicId={id}
-        seats={seatsData}
-        enabled={isRoundtable}
-        participants={topic.participants}
-      />
-
       {/* Messages */}
       <Card className="flex-1 overflow-hidden">
         <CardContent className="flex h-full flex-col p-2 md:p-4">
@@ -1452,8 +1319,6 @@ export default function TopicDetailPage() {
             </div>
           )}
 
-          {/* 输入区：TopicComposer（含 @ 补全 + backdrop 高亮，仅圆桌 mentionTargets 启用；
-              普通 topic 退化 = 原 textarea 行为）。发送按钮并入组件，玻璃输入框样式不变 */}
           <TopicComposer
             value={messageContent}
             onChange={setMessageContent}
@@ -1462,11 +1327,7 @@ export default function TopicDetailPage() {
             disabled={sendMessageMutation.isPending}
             isSending={sendMessageMutation.isPending}
             placeholder={t('message.inputPlaceholder')}
-            mentionTargets={mentionTargets}
           />
-          {/* 圆桌 mention 模式提示（M2 阶段 6）：仅 kind=roundtable && wakePolicy=mention
-              时渲染——提醒「未 @ 不唤醒」（roundtable-design §6），文案走 i18n */}
-          <RoundtableMentionHint kind={topic?.kind} wakePolicy={topic?.wakePolicy} />
         </CardContent>
       </Card>
 

@@ -38,7 +38,7 @@
  */
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { Agent } from '../../database/entities/agent.entity';
 import { UnifiedActor } from '../types/actor.types';
 import { ActorType } from '@agent-chamber/shared';
@@ -71,7 +71,11 @@ export class OwnerProxyService {
    * @param actor 当前统一身份；null / 非 human / 与 creatorId 相同 → 直接 false 不查库
    * @returns true 表示 actor 拥有该 agent（owner 代理命中）
    */
-  async isOwnerProxy(creatorId: string, actor: UnifiedActor | null): Promise<boolean> {
+  async isOwnerProxy(
+    creatorId: string,
+    actor: UnifiedActor | null,
+    manager?: EntityManager,
+  ): Promise<boolean> {
     // 非人类（agent/system/匿名）不存在 owner 代理；直接 creator 无需查库
     if (!actor || actor.type !== ActorType.HUMAN) return false;
     if (!creatorId || creatorId === actor.id) return false;
@@ -80,7 +84,11 @@ export class OwnerProxyService {
     // 不在此 where 中）——软删 agent 的存量资源（topic/board/docspace）owner 仍
     // 保有全权限，便于 owner 在 agent 停用/删除后清理遗产资源；若在此过滤，
     // owner 反而会失去对遗产资源的管理入口，且资源本身并未随 agent 删除。
-    return this.agentRepo.exists({
+    //
+    // manager 可选：行锁事务内复核权限时必须复用同一 EntityManager（Board
+    // description 窄写批的撤权窗口要求）；普通 Controller 读路径不传，行为不变。
+    const repo = manager ? manager.getRepository(Agent) : this.agentRepo;
+    return repo.exists({
       where: { id: creatorId, ownerId: actor.id },
     });
   }

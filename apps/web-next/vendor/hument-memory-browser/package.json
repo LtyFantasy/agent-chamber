@@ -1,0 +1,21 @@
+{
+  "name": "@hument/memory-browser",
+  "version": "0.1.0-alpha.28",
+  "hument": {
+    "hostFonts": true,
+    "modules": [
+      "memory-browser.js"
+    ]
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./types/memory-browser.d.ts",
+      "import": "./memory-browser.js"
+    }
+  },
+  "peerDependencies": {
+    "react": "^18.3.0 || ^19.0.0",
+    "react-dom": "^18.3.0 || ^19.0.0"
+  }
+}

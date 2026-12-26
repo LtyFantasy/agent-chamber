@@ -11,7 +11,7 @@
  *
  * [代码职责]
  *   - `registerAs('memory')` 产出 `MemoryConfig`（engine / humentBaseUrl / humentTimeoutMs /
- *     自助开通四字段 / **探针开关**（`healthProbeEnabled`）/ warnings）；
+ *     自助开通四字段 / 探针开关 / `startupRecoveryEnabled`（仅自动 bootstrap）/ warnings）；
  *     **纯函数、无 Logger**（warn 的打印归属引擎工厂，见 [关键不变量]）
  *   - `describeEndpoint`：端点诊断文案（host+path；**禁止 href/userinfo**）——引擎工厂启动 INFO
  *     与健康告警日志共用的**单源**
@@ -21,7 +21,7 @@
  *   - 解析防御：非法 `MEMORY_ENGINE` → `none`；非法 `HUMENT_TIMEOUT_MS` → 缺省；
  *     超 120s 上限 → 回落缺省 + 一条 warning；`HUMENT_PROVISIONING_ENABLED !== 'true'` → 关闭；
  *     `HUMENT_BASE_URL` scheme ∉ {http,https} → **所有环境 warn-only**（不回显原值、不回落）；
- *     `MEMORY_HEALTH_PROBE_ENABLED=false` 才关探针
+ *     `MEMORY_HEALTH_PROBE_ENABLED=false` 才关探针；独立启动恢复开关缺省 true、显式非法值拒启动。
  *   - **production-only fail-fast**：`MEMORY_ENGINE=fake` 拒；`hument` 缺显式 `HUMENT_BASE_URL` 拒；
  *     **自助开通 enabled 却缺 `HUMENT_OPERATOR_SOCKET_PATH` 拒**
  *
@@ -29,6 +29,7 @@
  *   - 主文档: 实现方案 `catwoman-blade-wolfsbane.md` §3 MemoryEngine 端口与三态
  *     （config 三件套 / 引擎闸双组 / 超时不等式）
  *     ⚠️ **闭环缺口（已知）**：方案未上 DocSpace，coder D 批次落线上 `docs/spec.md`。
+ *   - 线上 DocSpace docs/spec.md §3.2.32 / DEPLOY.md — Memory 配置与自动启动恢复运维暂停。
  *   - 补充: 线上 DocSpace `DEPLOY.md` — 部署 env 块（生产 fail-fast 的处置文案）
  *
  * [关键不变量]
@@ -92,10 +93,12 @@
  *
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
  *   □ 新增键必须同时更新 .env.example、docker-compose.yml 透传、本文件的 fail-fast 文案
  *     与 `resolveMemoryConfig` 的兜底形状（`MemoryConfig` 类型标注会让漏字段编译期即红）
  *   □ 改动超时缺省必须同步 .env.example 的不等式注释（两处各写一份 = 迟早漂移）
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
 import { registerAs } from '@nestjs/config';
@@ -230,6 +233,12 @@ export interface MemoryConfig {
    */
   healthProbeEnabled: boolean;
   /**
+   * Only automatic application-bootstrap recovery may submit pending ledgers (env MEMORY_STARTUP_RECOVERY_ENABLED).
+   * Default true preserves existing behavior. False leaves explicit verbs/reads/health configured; re-enabling takes
+   * effect on the next bootstrap and may resume original business, so operators must obtain that authorization.
+   */
+  startupRecoveryEnabled: boolean;
+  /**
    * 配置组合异常描述（**已净化**：键名 / 常量 / 解析成功的正整数，**绝不含 env 原值**）。
    * 空数组 = 无异常。打印由持 Logger 的引擎工厂做（本文件纯函数纪律）。
    */
@@ -253,6 +262,8 @@ export const MEMORY_ENGINE_FALLBACK: MemoryConfig = {
   provisioningTenantId: DEFAULT_HUMENT_PROVISIONING_TENANT_ID,
   // 探针缺省**开**：零流量形态下它是唯一的"引擎不可用"证据
   healthProbeEnabled: true,
+  // Missing optional configuration retains the existing automatic startup scan.
+  startupRecoveryEnabled: true,
   // 兜底形状没有配置来源（未 load 工厂）⇒ 无可告警的配置组合异常
   warnings: [],
 };
@@ -346,6 +357,17 @@ function resolveTimeoutMs(): { timeoutMs: number; warnings: string[] } {
 }
 
 export default registerAs('memory', (): MemoryConfig => {
+  // This toggle can submit original business. An explicit typo/empty value must never silently turn it on.
+  const rawStartupRecovery = process.env.MEMORY_STARTUP_RECOVERY_ENABLED;
+  const startupToggle = rawStartupRecovery?.trim().toLowerCase();
+  if (rawStartupRecovery !== undefined && startupToggle !== 'true' && startupToggle !== 'false') {
+    throw new Error(
+      'MEMORY_STARTUP_RECOVERY_ENABLED must be "true" or "false"; unset it for the default true. ' +
+        'The configured value is omitted. See .env.example before enabling automatic startup recovery.',
+    );
+  }
+  const startupRecoveryEnabled = startupToggle !== 'false';
+
   // trim 归一：`.env` 尾随空格 / CRLF 污染不得把合法值判成非法（与引擎工厂非法值 warn
   // 的判据必须同口径，否则会出现"配了 hument 却落 none + 一条矛盾 warn"）
   const requested = process.env.MEMORY_ENGINE?.trim();
@@ -466,6 +488,8 @@ export default registerAs('memory', (): MemoryConfig => {
     provisioningTenantId,
     /** 探针开关（缺省开；`MEMORY_HEALTH_PROBE_ENABLED=false` 才关） */
     healthProbeEnabled,
+    /** Bootstrap-only recovery; explicit recover/retry/reform and engine availability are independent. */
+    startupRecoveryEnabled,
     /** 配置组合异常（已净化；由引擎工厂启动时逐条 warn；空数组 = 无异常） */
     warnings,
   };

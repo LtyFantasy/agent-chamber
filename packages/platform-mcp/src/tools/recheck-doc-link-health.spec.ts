@@ -6,6 +6,7 @@
  * 单文档与空间级端点调用路径。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { recheckDocLinkHealthTool } from './recheck-doc-link-health';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -33,7 +34,7 @@ beforeEach(() => {
 describe('recheck_doc_link_health', () => {
   it('单文档通道（spaceName + path）：resolve space → resolve doc → POST /docs/:id/link-health/recheck', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'd1' }] });
     request.mockResolvedValueOnce({
       total: 2,
@@ -69,7 +70,7 @@ describe('recheck_doc_link_health', () => {
 
   it('空间级通道（仅 spaceName）：resolve space → POST /doc-spaces/:id/docs/link-health/recheck', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-9', name: 'Big Docs', slug: 'big-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-9', name: 'Big Docs', slug: 'big-docs' }]));
     request.mockResolvedValueOnce({ checked: 42, broken: 3 });
 
     const result = await recheckDocLinkHealthTool.handler({ spaceName: 'Big Docs' }, ctx());
@@ -91,7 +92,7 @@ describe('recheck_doc_link_health', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [] });
+    request.mockResolvedValueOnce(spacePage([]));
 
     const result = await recheckDocLinkHealthTool.handler({ spaceName: 'Ghost' }, ctx());
 
@@ -102,12 +103,12 @@ describe('recheck_doc_link_health', () => {
 
   it('>1 候选 → isError + candidates', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project Alpha', slug: 'project-alpha' },
         { id: 'sp-2', name: 'Project Beta', slug: 'project-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await recheckDocLinkHealthTool.handler({ spaceName: 'Project' }, ctx());
 
@@ -119,7 +120,7 @@ describe('recheck_doc_link_health', () => {
 
   it('单文档 path 定位失败（文档不存在）→ isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await recheckDocLinkHealthTool.handler(
@@ -134,7 +135,7 @@ describe('recheck_doc_link_health', () => {
 
   it('单文档 recheck HTTP 失败 → isError（404 结构化透传）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'd1' }] });
     request.mockRejectedValueOnce(
       new PlatformApiError({ status: 404, message: 'Document not found', code: 'DOC_NOT_FOUND' }),

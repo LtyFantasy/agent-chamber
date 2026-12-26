@@ -45,6 +45,8 @@
  *     **既有读面**同构（`task_controller_find_dependents` 早已把下游 title 暴露给同一批
  *     调用者；撞题面则只回**同板**任务的标题，而调用方能建卡就必然能列该板）。**描述/评论
  *     正文永不出现**；`task.created` 事实载荷带 title 也是同一条口径（标题可入袋，正文禁入）。
+ *   - **data = 领域声明键 + 可选动作键**（shared `HintActionData`）：tool-only = 需调用方
+ *     补内容/判断；有 `suggestedParams` 就必须可直接调用。无下一步的码不造动作字段。
  *   - **触发人群小是刻意的**（decision 9，写进 §4.2 防误读）：`task_done_without_report`
  *     在有**任何**评论（含 report_task_result 自己发的那条）时永久豁免——这是「有过对话
  *     的任务不必再唠叨」的产品选择，不是漏判。`comment_on_done_task` 同理被
@@ -122,7 +124,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { TaskDependencyType, TaskStatus } from '@agent-chamber/shared';
+import { TaskDependencyType, TaskStatus, type HintActionData } from '@agent-chamber/shared';
 import { Task } from '../../database/entities/task.entity';
 import { TaskComment } from '../../database/entities/task-comment.entity';
 import { TaskDependency } from '../../database/entities/task-dependency.entity';
@@ -427,12 +429,18 @@ export class TaskHygieneHintProvider implements HintFactProvider<string> {
     const titles = echoed.map((match) => match.title).join('、');
     const overflow = totalCount > TITLE_MATCH_RETURN_CAP ? `等 ${totalCount} 个` : '';
 
+    // 可直接调用：ids 恰好是本次回显的命中卡（≤3，落在 batch_get_tasks 的 1–50 内）
+    const action: HintActionData = {
+      suggestedTool: 'batch_get_tasks',
+      suggestedParams: { ids: echoed.map((match) => match.id) },
+    };
+
     return makeHintCandidate(
       TASK_HINT.NEAR_DUPLICATE_SUSPECTED,
       'suggestion',
       taskId,
-      // 信封 data 键集**封闭**（守卫 spec/e2e 断言）：结构化消费只读这里
-      { taskId, boardId, matches: echoed, totalCount },
+      // 信封 data = **领域声明键 + 可选动作键**（守卫 spec/e2e 断言）：结构化消费只读这里
+      { taskId, boardId, matches: echoed, totalCount, ...action },
       renderTaskHintMessage(TASK_HINT.NEAR_DUPLICATE_SUSPECTED, {
         total: totalCount,
         titles,
@@ -572,10 +580,14 @@ export class TaskHygieneHintProvider implements HintFactProvider<string> {
     const linkCount = await this.countAliveDocLinks(taskId);
     if (linkCount > 0) return null; // 有可用文档证据 ⇒ 不必提醒
 
+    // tool-only：report_task_result 的 status/comment/commitSha/docIds 必须由调用方提供
+    // （平台无法替它编造结果证据），故不给半成品 suggestedParams。
+    const action: HintActionData = { suggestedTool: 'report_task_result' };
     return makeHintCandidate(TASK_HINT.DONE_WITHOUT_REPORT, 'suggestion', taskId, {
       taskId,
       commentCount,
       docLinkCount: linkCount,
+      ...action,
     });
   }
 
@@ -625,18 +637,25 @@ export class TaskHygieneHintProvider implements HintFactProvider<string> {
     const titles = dependents.map((dependent) => dependent.title).join('、');
     const overflow = totalCount > DEPENDENTS_RETURN_CAP ? `等 ${totalCount} 个` : '';
 
+    // 可直接调用：只读原子工具，参数就是 taskId（controller 的 `@Param('id')`）
+    const action: HintActionData = {
+      suggestedTool: 'task_controller_find_dependents',
+      suggestedParams: { id: taskId },
+    };
+
     return makeHintCandidate(
       TASK_HINT.DEPENDENTS_PENDING,
       'suggestion',
       // resourceKey 带 toStatus：review 与 done **各送达一次**；同一状态 6h 内横跳被压制
       `${taskId}:${toStatus}`,
-      // 信封 data 键集**封闭**（守卫 spec/e2e 断言）：结构化消费只读这里
+      // 信封 data = **领域声明键 + 可选动作键**（守卫 spec/e2e 断言）：结构化消费只读这里
       {
         taskId,
         toStatus,
         dependencyType: TaskDependencyType.BLOCKS,
         dependents,
         totalCount,
+        ...action,
       },
       // 模板渲染（同居 helper；缺键 → 空串兜底，不泄 undefined）
       renderTaskHintMessage(TASK_HINT.DEPENDENTS_PENDING, {

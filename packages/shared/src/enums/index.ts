@@ -256,6 +256,14 @@ export enum ErrorCode {
   UNAUTHORIZED = 401,
   FORBIDDEN = 403,
   NOT_FOUND = 404,
+  /**
+   * 415 — 请求体声明的 charset 不是 UTF-8（显式 GBK / UTF-16 等）。
+   * 触发面 = JSON body 解析层（后端 `common/bootstrap/json-body.ts`、automcp
+   * `server/json-body.ts`），在路由/业务代码之前拒绝；不是某个业务模块的错误。
+   * 另：`AllExceptionsFilter` 会把任意 Nest `HttpException` 的「无自定义 code 的 415」
+   * 兜底映射为本码（不限于 JSON parser 的产物）。
+   */
+  UNSUPPORTED_MEDIA_TYPE = 415,
   RATE_LIMITED = 429,
   INTERNAL_ERROR = 500,
 
@@ -331,6 +339,12 @@ export enum ErrorCode {
   RESOURCE_CONFLICT = 9001,
   /** 409 — 幂等键冲突：同 clientRequestId 但 request_hash 不符（payload 与首次请求不同），拒绝重放（v1.63.0 DocSpace 写族） */
   IDEMPOTENCY_KEY_CONFLICT = 9002,
+  /**
+   * 400 — JSON 请求体的原始字节不是合法 UTF-8（RFC 8259 §8.1 要求 JSON 文本必须是
+   * UTF-8）。由解析层在 JSON.parse 之前按字节判定（`node:buffer` `isUtf8`），因此
+   * 即使非法字节同时破坏了 JSON 语法，也报本码而不是普通语法错误。
+   */
+  INVALID_UTF8 = 9003,
 
   // DocSpace (10000-10099)
   DOC_SPACE_NOT_FOUND = 10000,

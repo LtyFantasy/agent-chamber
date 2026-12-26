@@ -6,10 +6,13 @@
  *   - DocSpace 正文与纯元数据写入、分节、版本、幂等快照与写侧 hints。
  * [代码职责]
  *   - upsertCore 收口普通正文、PATCH/APPEND 与 diagram 的持久化事务。
+ *   - upsertForTransfer 仅复用已 fenced 的 manager；完整策展/空值恢复不增加正文版本。
+ *   - 补充合同: 线上 Agent Chamber plans/docspace-unified-zip.md v1.1 / docs/modules/docspace-transfer.md。
  * [权威文档]
  *   - 主文档: 线上 Agent Chamber docs/api-definition.md §16.14/§16.18 — 正文/纯元数据写入及 unchanged 契约。
  *   - 补充: 线上 Agent Chamber docs/architecture.md §3.2.10 — DocSpace 模块与事务边界。
  * [关键不变量]
+ *   - 普通正文写在业务事务末尾登记事件，提交后才广播。Transfer 由外层回执协调。
  *   - 现有正文替换先按 id/spaceId/path/未删除锁父 Doc，再写 sections/versions；
  *     省略字段继承 locked fresh，expectedContentHash/source 在锁后复核。
  *   - core 准备格式与 fresh 在 diagram/non-diagram 间漂移须重读；普通 Markdown
@@ -51,8 +54,11 @@ import {
   Inject,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, IsNull, Repository } from 'typeorm';
+import { validDocWriteConditions } from './dto/upsert-doc.dto';
+import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { createHash } from 'crypto';
+import { assertTransferAccess } from './transfer/transfer-persistence.service';
 import { Doc } from '../../database/entities/doc.entity';
 // 引用清单类型（MAJOR-2：事务前取回、事务内纯比对）
 import type { DocRoute } from '../../database/entities/doc-route.entity';
@@ -83,6 +89,7 @@ import type {
   DocBatchSectionsResult,
   DocFullContent,
   UpsertDocResult,
+  UpsertDocInput,
   PaginatedResponse,
   LinkHealth,
   BatchUpsertItemResult,
@@ -175,6 +182,7 @@ import { UnifiedActor } from '../../common/types/actor.types';
 // LIKE 字面前缀转义单源（findAll pathPrefix 与 findTree prefix 两处共用；headingQuery 的
 // ILIKE 子串转义语义不同，仍就地实现——见 getSectionByHeadingQuery）
 import { escapeLikePrefix } from '../../common/utils/sql-like';
+import { buildPaginatedResponse, normalizePagination } from '../../common/utils/pagination';
 import { AuditLog } from '../../database/entities/audit-log.entity';
 import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
 import { EventService } from '../event/event.service';
@@ -183,6 +191,7 @@ import { EventService } from '../event/event.service';
 import {
   buildIdempotencyContext,
   tryIdempotentReplay,
+  readIdempotentSnapshot,
   persistIdempotencyStandalone,
   insertIdempotencyInTx,
   type WriteIdempotencyContext,
@@ -225,6 +234,11 @@ function isDocContentConflictError(err: unknown): boolean {
   );
 }
 
+/** 内部仅增加版本来源。客户端幂等键由入口单独处理，不能混入载荷。 */
+type DocWritePayload = Omit<UpsertDocInput, 'clientRequestId'> & {
+  versionSource?: DocVersionSource;
+};
+
 /**
  * 空间写上下文（2 期，v1.92.0-dev）：一次 settings 读的产物，写路径（upsert /
  * patchMetadata）共用——1 期词表 + 2 期 hint 闸门与 pathTypes。
@@ -243,6 +257,74 @@ export interface DocWriteSpaceContext {
   pathTypes: DocSpacePathType[] | null;
   /** settings 原文（供消费方读其他键，如 overviewFilter；形状未经闸门，消费方自行防御） */
   settings: Record<string, unknown>;
+}
+
+/** Transfer-only curation is complete; null is an explicit restoration target. */
+export interface TransferDocContext {
+  /** Historical JSON omission mask; absent for ZIP, whose curation is always complete. */
+  legacyPresence?: Record<'title' | 'summary' | 'docType' | 'tags' | 'categoryId', boolean>;
+  /** Optional stable job/phase/item key; its response snapshot shares the actual write transaction. */
+  idempotencyKey?: string;
+  /** Already fenced transaction; no second connection may be acquired. */
+  manager: EntityManager;
+  /** Frozen target map; null means the path was absent at preview. */
+  expectedId: string | null;
+  /** Frozen payload revision. */
+  expectedContentHash: string | null;
+  /** Full curation identity at preview. */
+  expectedCurationFingerprint: string | null;
+  /** Fresh target UUID allocated before resolving any forward links. */
+  preferredNewId: string;
+  /** Complete restored values, independent of public DTO optional semantics. */
+  curation: {
+    title: string;
+    summary: string | null;
+    docType: string | null;
+    tags: string[];
+    categoryId: string | null;
+  };
+}
+
+/** Resolve transfer curation on the actual locked target. Legacy omission uses the ordinary core's same/changed defaults. */
+function resolveTransferCuration(
+  transfer: TransferDocContext,
+  target: Doc | null,
+  title: string,
+  summary: string | null,
+  unchanged: boolean,
+): TransferDocContext['curation'] {
+  const present = transfer.legacyPresence;
+  if (!present) return transfer.curation;
+  return {
+    title: present.title ? transfer.curation.title : unchanged && target ? target.title : title,
+    summary: present.summary
+      ? transfer.curation.summary
+      : unchanged && target
+        ? target.summary
+        : summary,
+    docType: present.docType ? transfer.curation.docType : (target?.docType ?? null),
+    tags: present.tags ? transfer.curation.tags : (target?.tags ?? []),
+    categoryId: present.categoryId ? transfer.curation.categoryId : (target?.categoryId ?? null),
+  };
+}
+
+/** Stable curation identity excludes content-derived fields and incidental timestamps. */
+export function transferDocCurationFingerprint(
+  doc: Pick<Doc, 'title' | 'summary' | 'docType' | 'tags' | 'categoryId' | 'source' | 'sourceSha'>,
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        doc.title,
+        doc.summary,
+        doc.docType,
+        doc.tags,
+        doc.categoryId,
+        doc.source,
+        doc.sourceSha,
+      ]),
+    )
+    .digest('hex');
 }
 
 @Injectable()
@@ -295,11 +377,14 @@ export class DocService {
    * （created/updated/deleted/moved）的 topicId/boardId 必须同源，SSE actor 过滤下
    * 可见性语义不分裂（对齐 906a5a3 事件载荷收口）。
    */
-  async getSpaceEventContext(spaceId: string): Promise<{
+  async getSpaceEventContext(
+    spaceId: string,
+    manager?: EntityManager,
+  ): Promise<{
     topicId: string | null;
     boardId: string | null;
   }> {
-    const space = await this.docSpaceRepo
+    const space = await (manager?.getRepository(DocSpace) ?? this.docSpaceRepo)
       .createQueryBuilder('ds')
       .select(['ds.id', 'ds.board_id', 'ds.topic_id'])
       .where('ds.id = :id', { id: spaceId })
@@ -315,7 +400,7 @@ export class DocService {
 
     // If space is attached to a board, derive topicId from board
     if (boardId) {
-      const board = await this.boardRepo.findOne({
+      const board = await (manager?.getRepository(Board) ?? this.boardRepo).findOne({
         where: { id: boardId },
         select: ['id', 'topicId'],
       });
@@ -445,8 +530,11 @@ export class DocService {
    * @param spaceId 目标空间 ID
    * @returns 三键均已解析的写上下文（各键 null = 该配置缺省/形状非法）
    */
-  async getSpaceWriteContext(spaceId: string): Promise<DocWriteSpaceContext> {
-    const space = await this.docSpaceRepo.findOne({
+  async getSpaceWriteContext(
+    spaceId: string,
+    manager?: EntityManager,
+  ): Promise<DocWriteSpaceContext> {
+    const space = await (manager?.getRepository(DocSpace) ?? this.docSpaceRepo).findOne({
       where: { id: spaceId },
       select: ['id', 'settings'],
     });
@@ -746,6 +834,51 @@ export class DocService {
   }
 
   /**
+   * 空间 ID 来自 URL，必须进入指纹。单篇与批量单项共用同一写语义。
+   * 老记录没有空间维度，只有旧指纹、快照实体和数据库归属全部吻合才重放。
+   * 不覆写旧记录，不用路径猜测已删除后重建的文档身份。
+   */
+  private async prepareUpsert(
+    spaceId: string,
+    payload: Record<string, unknown>,
+    actor?: UnifiedActor,
+    key?: string,
+    manager?: EntityManager,
+  ): Promise<{ ctx: WriteIdempotencyContext | null; replay: UpsertDocResult | null }> {
+    const ctx = buildIdempotencyContext(DOC_IDEMPOTENCY_ENTITY_TYPE, actor, key, {
+      operation: manager ? 'transfer' : 'upsert',
+      spaceId: spaceId.toLowerCase(),
+      payload,
+    });
+    if (!ctx) return { ctx, replay: null };
+
+    const repo = manager?.getRepository(IdempotencyRecord) ?? this.idempotencyRepo;
+    const record = await repo.findOne({
+      where: { actorId: ctx.actorKey, clientRequestId: ctx.clientRequestId },
+    });
+    if (!record) return { ctx, replay: null };
+
+    if (
+      record.entityType === ctx.entityType &&
+      record.requestHash &&
+      record.requestHash !== ctx.requestHash &&
+      record.responseSnapshot?.id === record.entityId
+    ) {
+      const legacy = buildIdempotencyContext(ctx.entityType, actor, key, payload);
+      if (
+        legacy?.requestHash === record.requestHash &&
+        (await (manager?.getRepository(Doc) ?? this.docRepo).exists({
+          where: { id: record.entityId, spaceId },
+          withDeleted: true,
+        }))
+      ) {
+        return { ctx, replay: readIdempotentSnapshot<UpsertDocResult>(record, legacy) };
+      }
+    }
+    return { ctx, replay: readIdempotentSnapshot<UpsertDocResult>(record, ctx) };
+  }
+
+  /**
    * Upsert a document by spaceId + path.
    *
    * - contentHash (sha256) unchanged → { unchanged: true }, no section rebuild
@@ -769,7 +902,7 @@ export class DocService {
    * - versionSource（内部写通道标记，doc history MVP）：区分版本来源
    *   'upsert'（缺省，直接 upsert 端点）/ 'patch'（patchSection/patchByMatch 转调）/
    *   'import'（batchUpsert 批量导入转调）/ 'append'（appendDocOnce 转调）。
-   *   PATCH/APPEND 的策展字段来自旧保留快照，锁后继承 fresh；UPSERT/IMPORT 按本次输入。
+   *   content 模式及 PATCH/APPEND 在锁后继承最新策展字段，其余 UPSERT/IMPORT 按本次输入。
    *   不进 DTO 校验层——纯 Service 内部传参，controller 直调不传即 'upsert'。
    * - 23505 concurrent catch → re-query existing doc (idempotency)
    * - v1.63.0 幂等（Board 任务 7d918c7b）：可选 clientRequestId——重放返回首次响应
@@ -779,20 +912,7 @@ export class DocService {
    */
   async upsert(
     spaceId: string,
-    dto: {
-      path: string;
-      content: string;
-      title?: string;
-      summary?: string;
-      docType?: string;
-      category?: string;
-      tags?: string[];
-      source?: string;
-      sourceSha?: string;
-      expectedContentHash?: string;
-      versionSource?: DocVersionSource;
-      forceRechunk?: boolean;
-    },
+    dto: DocWritePayload,
     actor?: UnifiedActor,
     clientRequestId?: string,
     /**
@@ -811,24 +931,142 @@ export class DocService {
     // 幂等包裹（最外层写入口）：无键零开销旁路；有键先查重放——命中直接返回首次
     // 快照（跳过 unchanged 短路等一切后续逻辑，保证重放响应与首次逐字段一致）。
     // requestHash 只含入口业务字段（versionSource 是内部传参不参与指纹）。
-    const ctx = buildIdempotencyContext(DOC_IDEMPOTENCY_ENTITY_TYPE, actor, clientRequestId, {
-      path: dto.path,
-      content: dto.content,
-      title: dto.title,
-      summary: dto.summary,
-      docType: dto.docType,
-      category: dto.category,
-      tags: dto.tags,
-      source: dto.source,
-      sourceSha: dto.sourceSha,
-      expectedContentHash: dto.expectedContentHash,
-      forceRechunk: dto.forceRechunk,
-    });
-    if (ctx) {
-      const replay = await tryIdempotentReplay<UpsertDocResult>(this.idempotencyRepo, ctx);
-      if (replay) return { ...replay, idempotentReplay: true };
-    }
+    const { ctx, replay } = await this.prepareUpsert(
+      spaceId,
+      {
+        path: dto.path,
+        content: dto.content,
+        title: dto.title,
+        summary: dto.summary,
+        docType: dto.docType,
+        category: dto.category,
+        tags: dto.tags,
+        source: dto.source,
+        sourceSha: dto.sourceSha,
+        expectedContentHash: dto.expectedContentHash,
+        forceRechunk: dto.forceRechunk,
+        writeMode: dto.writeMode,
+      },
+      actor,
+      clientRequestId,
+    );
+    if (replay) return { ...replay, idempotentReplay: true };
     return this.upsertCore(spaceId, dto, actor, ctx, spaceContext, surface);
+  }
+
+  /** 审计仍在提交后执行。 */
+  private async auditCommittedUpsert(
+    doc: Doc,
+    actorId: string | undefined,
+    created: boolean,
+  ): Promise<void> {
+    if (actorId)
+      await this.auditRepo.save(
+        this.auditRepo.create({
+          action: created ? AuditAction.CREATE : AuditAction.UPDATE,
+          entityType: AUDIT_ENTITY_TYPE.DOC,
+          entityId: doc.id,
+          actorId,
+          newData: { path: doc.path, title: doc.title },
+          source: 'api',
+        }),
+      );
+  }
+
+  /** 复用正文与导入的事件载荷。事务写入时通过同一连接解析空间绑定。 */
+  private async upsertEvent(
+    doc: Doc,
+    actorId: string | undefined,
+    created: boolean,
+    rechunked = false,
+    manager?: EntityManager,
+  ) {
+    const context = await this.getSpaceEventContext(doc.spaceId, manager);
+    return {
+      eventType: created ? EventType.DOC_CREATED : EventType.DOC_UPDATED,
+      resourceType: ResourceType.DOC,
+      resourceId: doc.id,
+      actorId,
+      topicId: context.topicId ?? undefined,
+      boardId: context.boardId ?? undefined,
+      payload: {
+        spaceId: doc.spaceId,
+        docId: doc.id,
+        path: doc.path,
+        title: doc.title,
+        ...(rechunked ? { rechunked: true } : {}),
+      },
+    };
+  }
+
+  /** Transfer-only post-commit observation. Failures must never cause a second business upsert. */
+  async observeTransferUpsert(
+    spaceId: string,
+    actorId: string,
+    result: UpsertDocResult,
+    previousCurationFingerprint: string | null = null,
+  ): Promise<void> {
+    const doc = await this.docRepo.findOne({
+      where: { id: result.id, spaceId, deletedAt: IsNull() },
+    });
+    if (!doc) return;
+    if (
+      result.unchanged &&
+      (!previousCurationFingerprint ||
+        transferDocCurationFingerprint(doc) === previousCurationFingerprint)
+    )
+      return;
+    await this.auditCommittedUpsert(doc, actorId, result.created === true);
+    await this.eventService.create(await this.upsertEvent(doc, actorId, result.created === true));
+  }
+
+  /** Reconcile existing route and document health after complete forward/circular-link restoration. */
+  async reconcileTransferSpace(spaceId: string): Promise<void> {
+    await this.routeHealthService.recheckSpace(spaceId);
+    await this.recalcSpaceLinkHealth(spaceId);
+  }
+
+  /** Restore one final body/curation inside the caller's fenced transaction; never open another connection. */
+  async upsertForTransfer(
+    spaceId: string,
+    body: { path: string; content: string },
+    actor: UnifiedActor,
+    transfer: TransferDocContext,
+  ): Promise<UpsertDocResult> {
+    if (!transfer.manager.queryRunner?.isTransactionActive)
+      throw new Error('Transfer upsert requires an active fenced transaction');
+    await assertTransferAccess(transfer.manager, spaceId, actor.id, 'write');
+    if (
+      transfer.curation.categoryId &&
+      !(await transfer.manager
+        .getRepository(DocCategory)
+        .exists({ where: { id: transfer.curation.categoryId, spaceId } }))
+    )
+      throw new NotFoundException({
+        code: ErrorCode.DOC_CATEGORY_NOT_FOUND,
+        message: 'Transfer target category not found in this space',
+      });
+    const { ctx, replay } = await this.prepareUpsert(
+      spaceId,
+      { ...body, curation: transfer.curation, legacyPresence: transfer.legacyPresence },
+      actor,
+      transfer.idempotencyKey,
+      transfer.manager,
+    );
+    if (replay) return { ...replay, idempotentReplay: true };
+    return this.upsertCore(
+      spaceId,
+      {
+        ...body,
+        ...(transfer.legacyPresence?.title === false ? {} : { title: transfer.curation.title }),
+        versionSource: DOC_VERSION_SOURCE.IMPORT,
+      },
+      actor,
+      ctx,
+      undefined,
+      undefined,
+      transfer,
+    );
   }
 
   /**
@@ -845,27 +1083,20 @@ export class DocService {
    */
   async upsertCore(
     spaceId: string,
-    dto: {
-      path: string;
-      content: string;
-      title?: string;
-      summary?: string;
-      docType?: string;
-      category?: string;
-      tags?: string[];
-      source?: string;
-      sourceSha?: string;
-      expectedContentHash?: string;
-      versionSource?: DocVersionSource;
-      forceRechunk?: boolean;
-    },
+    dto: DocWritePayload,
     actor?: UnifiedActor,
     ctx?: WriteIdempotencyContext | null,
     /** 内部参数（见 upsert 同名参数注释）：undefined = 自行读取空间写上下文 */
     spaceContext?: DocWriteSpaceContext,
     /** 内部参数（见 upsert 同名参数注释）：hint 埋点面标识，缺省 'upsert' */
     surface?: HintSurface,
+    /** Internal transfer path; its caller owns the real fenced transaction. */
+    transfer?: TransferDocContext,
   ): Promise<UpsertDocResult> {
+    if (!validDocWriteConditions(dto)) {
+      throw new BadRequestException('Incompatible document write mode and preconditions');
+    }
+    const readDocRepo = transfer?.manager.getRepository(Doc) ?? this.docRepo;
     const source = dto.source || DOC_SOURCE_NATIVE;
     // hint 埋点面（m1）：批量导入逐条 → 'batch_upsert'，其余（单条 upsert / patch /
     // append / diagram patch 直调）统一 'upsert'
@@ -881,19 +1112,49 @@ export class DocService {
     // ⚠️ unchanged 早退（下方）发生在 tags 落库之前——tags 属「内容键」语义，
     // 内容未变则 tags 不落库也不归一（A2，非回归）；纯标签调整走 patch_doc_metadata。
     const spaceCtx: DocWriteSpaceContext =
-      spaceContext ?? (await this.getSpaceWriteContext(spaceId));
+      spaceContext ?? (await this.getSpaceWriteContext(spaceId, transfer?.manager));
     const { tags: resolvedTags, normalizations } = this.resolveTags(dto.tags, spaceCtx.vocabulary);
     // 归一映射仅在成功出口挂载（unchanged/23505 败者出口零归一）
     const normalizationPatch =
       normalizations.length > 0 ? { tagNormalizations: normalizations } : {};
 
     // Check existing doc
-    const existing = await this.docRepo
+    const existingQuery = readDocRepo
       .createQueryBuilder('d')
       .where('d.space_id = :spaceId', { spaceId })
       .andWhere('d.path = :path', { path: dto.path })
-      .andWhere('d.deleted_at IS NULL')
-      .getOne();
+      .andWhere('d.deleted_at IS NULL');
+    if (transfer) existingQuery.setLock('pessimistic_write');
+    const existing = await existingQuery.getOne();
+    // 同键请求可能在入口查重后才提交。仅在冲突时重查，命中相同指纹才回放。
+    const conflictOrReplay = async (
+      current: Doc | null,
+      message = 'Document path already exists. Review the current document before updating.',
+    ): Promise<UpsertDocResult> => {
+      if (ctx && !transfer) {
+        const replay = await tryIdempotentReplay<UpsertDocResult>(this.idempotencyRepo, ctx);
+        if (replay) return { ...replay, idempotentReplay: true };
+      }
+      throw new ConflictException({
+        code: ErrorCode.DOC_CONTENT_CONFLICT,
+        message,
+        data: { currentContentHash: current?.contentHash ?? null },
+      });
+    };
+    if (dto.writeMode === 'create' && existing) return conflictOrReplay(existing);
+
+    if (
+      transfer &&
+      ((existing?.id ?? null) !== transfer.expectedId ||
+        (existing?.contentHash ?? null) !== transfer.expectedContentHash ||
+        (existing ? transferDocCurationFingerprint(existing) : null) !==
+          transfer.expectedCurationFingerprint)
+    )
+      throw new ConflictException({
+        code: ErrorCode.DOC_CONTENT_CONFLICT,
+        message:
+          'Transfer target identity, content or curation changed; validate a new import preview',
+      });
 
     // Source isolation check
     if (existing) {
@@ -912,7 +1173,14 @@ export class DocService {
     // parse + canonicalize 是纯 CPU（微秒级），保持前置使 computeHash 对规范化形态生效
     // （unchanged 短路对规范化形态判定——同语义异格式 IR 二次 upsert 正确早退）；
     // 渲染动作按 R1 修订置于 unchanged 短路**之后**（见下方 hashChanged 处注释）。
-    const effectiveDocType = dto.docType ?? existing?.docType ?? null;
+    const effectiveDocType = transfer
+      ? transfer.legacyPresence?.docType === false
+        ? (existing?.docType ?? null)
+        : transfer.curation.docType
+      : (dto.docType ?? existing?.docType ?? null);
+    const formatChanged =
+      !!transfer &&
+      (effectiveDocType === DOC_TYPE_DIAGRAM) !== (existing?.docType === DOC_TYPE_DIAGRAM);
     let diagramIr: {
       irObj: Record<string, unknown>;
       diagramType: DiagramType;
@@ -935,14 +1203,12 @@ export class DocService {
         dto.expectedContentHash !== undefined &&
         existing.contentHash !== dto.expectedContentHash
       ) {
-        throw new ConflictException({
-          message:
-            `expectedContentHash mismatch: document was modified since the caller's read ` +
+        return conflictOrReplay(
+          existing,
+          `expectedContentHash mismatch: document was modified since the caller's read ` +
             `(expected ${dto.expectedContentHash}, current ${existing.contentHash}); re-read the document and retry` +
             DOC_CONTENT_CONFLICT_RECOVERY_SUFFIX,
-          code: ErrorCode.DOC_CONTENT_CONFLICT,
-          data: { currentContentHash: existing.contentHash },
-        });
+        );
       }
 
       // Unchanged check（债 B：forceRechunk 短路豁免）——hash 相同且未要求强制重建
@@ -950,7 +1216,7 @@ export class DocService {
       // （section 元数据损坏的修复入口，响应带 rechunked:true）。
       // R1（Diagram IR v1）：unchanged 重放**零渲染**——unchanged 内容库存时必已过门，
       // 跳过渲染安全；三列保持库存快照不动。
-      if (existing.contentHash === computedHash && !dto.forceRechunk) {
+      if (!transfer && existing.contentHash === computedHash && !dto.forceRechunk) {
         // Backfill gap: docs ingested before link_health existed keep NULL forever
         // on no-op re-ingests. If content is unchanged but link_health is missing,
         // compute and persist it now (still an "unchanged" result for the caller).
@@ -1031,7 +1297,7 @@ export class DocService {
     // 失败即抛（422 IR 内容问题 / 500 渲染器基础设施问题），此刻零写入——无 sections、
     // 无版本行、无事件、无幂等记录（同 key 重试会重新校验，语义正确）。
     let diagramArtifacts: DiagramRenderArtifacts | null = null;
-    if (diagramIr && (hashChanged || dto.forceRechunk)) {
+    if (diagramIr && (hashChanged || dto.forceRechunk || formatChanged)) {
       diagramArtifacts = await this.diagramRenderer.validateAndRender(diagramIr.irObj, {
         qualityProfile: (diagramIr.irObj.meta as Record<string, unknown> | undefined)
           ?.quality_profile,
@@ -1041,7 +1307,9 @@ export class DocService {
     // Pre-compute category, title, summary
     // resolveCategory 返回 { categoryId, created }（2 期 A6）：created=true 是
     // category_near_dup 的唯一触发信号；**自动建行为本身不变**（合法性不变原则）。
-    const resolvedCategory = await this.resolveCategory(spaceId, dto.category);
+    const resolvedCategory = transfer
+      ? { categoryId: transfer.curation.categoryId, created: false }
+      : await this.resolveCategory(spaceId, dto.category);
     const categoryId = resolvedCategory.categoryId;
 
     // 分块策略（plan §1.1）：diagram → 单节合成（position=0, headingLevel=0,
@@ -1086,12 +1354,13 @@ export class DocService {
     // 语料（npc / openviking / openvikings / x / t1）全不命中锚点模式，无回归。
     const hintToggles = spaceCtx.hintToggles;
     let tagPool: HintPoolEntry[] | null = null;
-    if (shouldLoadTagPool(resolvedTags, hintToggles, spaceCtx.vocabulary)) {
+    if (!transfer && shouldLoadTagPool(resolvedTags, hintToggles, spaceCtx.vocabulary)) {
       tagPool = await loadTagPool(this.docRepo, spaceId);
     }
     // category 池：仅在「本次自动新建了分类」时才有意义（排除刚建的那条，不进自己的池）
     let categoryNearDupCandidate: HintCandidate | null = null;
     if (
+      !transfer &&
       hintToggles?.categories === true &&
       resolvedCategory.created &&
       categoryId &&
@@ -1111,7 +1380,7 @@ export class DocService {
     // 用纯函数做（RouteHealthService.analyzeRouteAnchors，零 IO）。routes 不被本事务写
     // ⇒ 读一致性不受影响。新建文档不可能被任何路由引用 → 零查询短路。
     let routeRefs: DocRoute[] | null = null;
-    if (hintToggles?.routes === true) {
+    if (!transfer && hintToggles?.routes === true) {
       routeRefs = existing
         ? await this.routeHealthService.routesReferencingDoc(spaceId, existing.id)
         : [];
@@ -1119,24 +1388,29 @@ export class DocService {
     // title 派生：diagram → dto.title ?? ir.meta.title（截 200）?? path——IR 无 ATX
     // 标题，不拦截会把 title 写成 path（extractHeadingFromContent 对 JSON 恒 null）
     const irMetaTitle = diagramIr ? this.extractIrMetaTitle(diagramIr.irObj) : null;
-    const autoTitle = diagramIr
-      ? dto.title || irMetaTitle || dto.path
-      : dto.title || this.extractHeadingFromContent(dto.content) || dto.path;
+    const autoTitle =
+      transfer && transfer.legacyPresence?.title !== false
+        ? transfer.curation.title
+        : diagramIr
+          ? dto.title || irMetaTitle || dto.path
+          : dto.title || this.extractHeadingFromContent(dto.content) || dto.path;
     // summary 派生：diagram → dto.summary ?? `${diagramType} 图：${ir.meta.title}`（截 500）
     // ——现状首段派生对 JSON 会截出 `"schema_version": 1,` 这种无信息片段
     const summary =
-      dto.summary ??
-      (diagramIr
-        ? (irMetaTitle
-            ? `${diagramIr.diagramType} 图：${irMetaTitle}`
-            : `${diagramIr.diagramType} 图`
-          ).slice(0, DOC_SUMMARY_MAX_LENGTH)
-        : chunks.length > 0
-          ? this.extractFirstParagraph(chunks[0].content, DOC_SUMMARY_MAX_LENGTH)
-          : null);
+      transfer && transfer.legacyPresence?.summary !== false
+        ? transfer.curation.summary
+        : (dto.summary ??
+          (diagramIr
+            ? (irMetaTitle
+                ? `${diagramIr.diagramType} 图：${irMetaTitle}`
+                : `${diagramIr.diagramType} 图`
+              ).slice(0, DOC_SUMMARY_MAX_LENGTH)
+            : chunks.length > 0
+              ? this.extractFirstParagraph(chunks[0].content, DOC_SUMMARY_MAX_LENGTH)
+              : null));
 
     // Link health: query all docs in space for candidate resolution (light query, id+path only)
-    const spaceDocs = await this.docRepo
+    const spaceDocs = await readDocRepo
       .createQueryBuilder('d')
       .select(['d.id', 'd.path'])
       .where('d.space_id = :spaceId', { spaceId })
@@ -1158,9 +1432,9 @@ export class DocService {
     const linkHealth: LinkHealth = computeLinkHealth(dto.content, dto.path, { paths, docIds });
 
     try {
-      // 事务返回 { doc, assembled }：doc 供事务后 audit/event 使用；assembled 是
+      // 事务返回正文、快照和待广播的事件。assembled 是
       // 与幂等快照同引用的最终响应（v1.63.0）
-      const { doc: result, assembled } = await this.docRepo.manager.transaction(async (manager) => {
+      const mutate = async (manager: EntityManager) => {
         const docRepo = manager.getRepository(Doc);
         const sectionRepo = manager.getRepository(DocSection);
 
@@ -1191,6 +1465,17 @@ export class DocService {
               data: { currentContentHash: target?.contentHash ?? null },
             });
           }
+          if (
+            transfer &&
+            (target.id !== transfer.expectedId ||
+              target.contentHash !== transfer.expectedContentHash ||
+              transferDocCurationFingerprint(target) !== transfer.expectedCurationFingerprint)
+          ) {
+            throw new ConflictException({
+              code: ErrorCode.DOC_CONTENT_CONFLICT,
+              message: 'Transfer target curation changed under lock',
+            });
+          }
           if (target.source !== source) {
             throw new ConflictException({
               message: `Document source '${target.source}' does not match request source '${source}'`,
@@ -1199,6 +1484,7 @@ export class DocService {
           }
           // 准备阶段的解析/渲染策略只受 diagram 分界影响；普通 Markdown 类型漂移可继承。
           if (
+            !transfer &&
             dto.docType === undefined &&
             (effectiveDocType === DOC_TYPE_DIAGRAM) !== (target.docType === DOC_TYPE_DIAGRAM)
           ) {
@@ -1211,7 +1497,25 @@ export class DocService {
             });
           }
           hashChanged = target.contentHash !== computedHash;
-          if (!hashChanged && !dto.forceRechunk) {
+          if (!hashChanged && !dto.forceRechunk && !formatChanged) {
+            if (transfer) {
+              // Full metadata restoration without sections/version churn on equal content.
+              const beforeCuration = transferDocCurationFingerprint(target);
+              Object.assign(
+                target,
+                resolveTransferCuration(transfer, target, autoTitle, summary, true),
+              );
+              if (target.docType !== DOC_TYPE_DIAGRAM) {
+                target.diagramType = null;
+                target.renderedHtml = null;
+                target.renderMeta = null;
+              }
+              if (beforeCuration !== transferDocCurationFingerprint(target))
+                await docRepo.save(target);
+              const unchanged = this.buildUnchangedResult(target);
+              if (ctx) await insertIdempotencyInTx(manager, ctx, target.id, unchanged);
+              return { doc: target, assembled: unchanged };
+            }
             // 另一写入已提交同正文：只补必要验证列，禁止整 save 覆盖 fresh 的策展元数据。
             const backfill: Partial<Doc> = {};
             if (!target.linkHealth) {
@@ -1244,14 +1548,22 @@ export class DocService {
           // PATCH/APPEND（含 diagram patch）的 title/summary 是 wrapper 旧策展快照，
           // 其内部来源表达“保留”意图；UPSERT/IMPORT 则表达本次输入/正文派生意图。
           const preserveCuration =
+            dto.writeMode === 'content' ||
             dto.versionSource === DOC_VERSION_SOURCE.PATCH ||
             dto.versionSource === DOC_VERSION_SOURCE.APPEND;
-          target.title = preserveCuration ? target.title : autoTitle;
-          target.summary = preserveCuration ? target.summary : summary;
+          const restored = transfer
+            ? resolveTransferCuration(transfer, target, autoTitle, summary, false)
+            : null;
+          target.title = restored ? restored.title : preserveCuration ? target.title : autoTitle;
+          target.summary = restored
+            ? restored.summary
+            : preserveCuration
+              ? target.summary
+              : summary;
           // Diagram IR v1 三列维护（不变量：docType='diagram' ⟺ diagram_type/rendered_html
           // 非空，铁律 #18 断言点）——先捕获迁出前状态，再赋新 docType
           const wasDiagram = target.docType === DOC_TYPE_DIAGRAM;
-          target.docType = dto.docType ?? target.docType;
+          target.docType = restored ? restored.docType : (dto.docType ?? target.docType);
           if (target.docType === DOC_TYPE_DIAGRAM) {
             // diagram 分支：写反正范化图类型 + 渲染产物（artifacts 在本路径必然已渲染
             // ——能进事务 = hashChanged||forceRechunk = 已过渲染门；防御性 ?? 保留旧值不破坏）
@@ -1266,8 +1578,8 @@ export class DocService {
             target.renderedHtml = null;
             target.renderMeta = null;
           }
-          target.tags = resolvedTags ?? target.tags;
-          target.categoryId = categoryId ?? target.categoryId;
+          target.tags = restored ? restored.tags : (resolvedTags ?? target.tags);
+          target.categoryId = restored ? restored.categoryId : (categoryId ?? target.categoryId);
           target.contentHash = computedHash;
           // 内容变更时刷新 last-verified sha（sync 携带则覆盖；native 编辑不带 sha 保留旧值——
           // 旧 sha 将显 stale，正是消费端 doc.sourceSha vs 空间 maxSha 新鲜度比较的用途）
@@ -1278,18 +1590,22 @@ export class DocService {
           doc = await docRepo.save(target);
         } else {
           // Create new（diagram 新建：effectiveDocType 来自 dto.docType，渲染门已过）
+          const restored = transfer
+            ? resolveTransferCuration(transfer, null, autoTitle, summary, false)
+            : null;
           doc = docRepo.create({
+            ...(transfer ? { id: transfer.preferredNewId } : {}),
             spaceId,
-            categoryId,
+            categoryId: restored ? restored.categoryId : categoryId,
             path: dto.path,
-            title: autoTitle,
-            summary,
-            docType: dto.docType ?? null,
+            title: restored ? restored.title : autoTitle,
+            summary: restored ? restored.summary : summary,
+            docType: restored ? restored.docType : (dto.docType ?? null),
             // Diagram IR v1 三列（非 diagram 恒 null）
             diagramType: diagramIr?.diagramType ?? null,
             renderedHtml: diagramArtifacts?.html ?? null,
             renderMeta: (diagramArtifacts?.meta as unknown as Record<string, unknown>) ?? null,
-            tags: resolvedTags ?? [],
+            tags: restored ? restored.tags : (resolvedTags ?? []),
             source,
             contentHash: computedHash,
             sourceSha: dto.sourceSha ?? null,
@@ -1298,7 +1614,12 @@ export class DocService {
             linkHealth: linkHealth as unknown as Record<string, unknown>,
             createdBy: actor?.id ?? 'system',
           });
-          doc = await docRepo.save(doc);
+          if (transfer) {
+            // A preallocated ID is create-only: save() could UPDATE an unrelated row with that ID.
+            // TypeORM deep-partial typings cannot model opaque JSONB values already validated above.
+            const inserted = await docRepo.insert(doc as unknown as QueryDeepPartialEntity<Doc>);
+            Object.assign(doc, inserted.generatedMaps[0]);
+          } else doc = await docRepo.save(doc);
         }
 
         // Insert new sections
@@ -1373,18 +1694,20 @@ export class DocService {
         // 让重放响应丢失 hints，且 route_anchor_broken 会改查已提交的 sections
         // （与本次写入不同源）。锚校验数据源 = 事务前算好的 in-memory chunks 集合（A4）
         // + 事务前取回的路由引用清单（MAJOR-2：事务内零 IO）。
-        const hints = this.buildDocWriteHints({
-          surface: hintSurface,
-          spaceId,
-          doc,
-          spaceCtx,
-          normalizations,
-          headingPaths: chunkHeadingPaths,
-          routeRefs,
-          tagPool,
-          precomputedCandidates: categoryNearDupCandidate ? [categoryNearDupCandidate] : [],
-          actorId: hintActorId,
-        });
+        const hints = transfer
+          ? undefined
+          : this.buildDocWriteHints({
+              surface: hintSurface,
+              spaceId,
+              doc,
+              spaceCtx,
+              normalizations,
+              headingPaths: chunkHeadingPaths,
+              routeRefs,
+              tagPool,
+              precomputedCandidates: categoryNearDupCandidate ? [categoryNearDupCandidate] : [],
+              actorId: hintActorId,
+            });
         const assembled: UpsertDiagramResult = {
           id: doc.id,
           path: doc.path,
@@ -1414,61 +1737,29 @@ export class DocService {
           await insertIdempotencyInTx(manager, ctx, doc.id, assembled);
         }
 
-        return { doc, assembled };
-      });
+        const event = transfer
+          ? undefined
+          : await this.eventService.persist(
+              manager,
+              await this.upsertEvent(doc, actor?.id, isCreate, !!assembled.rechunked, manager),
+            );
+        return { doc, assembled, event };
+      };
+      const {
+        doc: result,
+        assembled,
+        event,
+      } = transfer
+        ? await mutate(transfer.manager)
+        : await this.docRepo.manager.transaction(mutate);
+      // Transfer caller records the receipt before commit. Never run global-repository effects here.
+      if (transfer) return assembled;
 
       // late unchanged 的响应与幂等快照已在锁内完成；此处早退隔断所有更新观测副作用。
       if (assembled.unchanged) return assembled;
 
-      // Audit hook
-      if (actor) {
-        const auditEntry = this.auditRepo.create({
-          action: existing ? AuditAction.UPDATE : AuditAction.CREATE,
-          entityType: AUDIT_ENTITY_TYPE.DOC,
-          entityId: result.id,
-          actorId: actor.id,
-          newData: { path: result.path, title: result.title },
-          source: 'api',
-        });
-        await this.auditRepo.save(auditEntry);
-      }
-
-      // Emit document change event（eventCtx 局部改名避免与幂等 ctx 混淆）
-      if (!existing) {
-        const eventCtx = await this.getSpaceEventContext(spaceId);
-        await this.eventService.create({
-          eventType: EventType.DOC_CREATED,
-          resourceType: ResourceType.DOC,
-          resourceId: result.id,
-          actorId: actor?.id ?? undefined,
-          topicId: eventCtx.topicId ?? undefined,
-          boardId: eventCtx.boardId ?? undefined,
-          payload: { spaceId, docId: result.id, path: result.path, title: result.title },
-        });
-      } else {
-        // 两种 unchanged 出口均已早退。禁止用事务外 existing 重新判断内容变化：
-        // 它是旧读快照；版本/响应/事件必须共用锁后、改写 target 前捕获的 hashChanged。
-        // 债 B（决策 #9）：forceRechunk 且 hash 未变的纯重切也走此分支——payload
-        // 携带 rechunked:true 上下文，订阅方可区分「内容变更」与「元数据纯重切」。
-        // wasRechunk 与版本守卫共用锁后重算的 hashChanged，禁止再读已改写实体。
-        const wasRechunk = !hashChanged && !!dto.forceRechunk;
-        const eventCtx = await this.getSpaceEventContext(spaceId);
-        await this.eventService.create({
-          eventType: EventType.DOC_UPDATED,
-          resourceType: ResourceType.DOC,
-          resourceId: result.id,
-          actorId: actor?.id ?? undefined,
-          topicId: eventCtx.topicId ?? undefined,
-          boardId: eventCtx.boardId ?? undefined,
-          payload: {
-            spaceId,
-            docId: result.id,
-            path: result.path,
-            title: result.title,
-            ...(wasRechunk ? { rechunked: true } : {}),
-          },
-        });
-      }
+      if (event) this.eventService.publish(event);
+      await this.auditCommittedUpsert(result, actor?.id, !existing);
 
       // Async fire-and-forget（批次 C1）：内容变更分支事务提交后异步重检该空间 doc_routes
       // health。内容变更会重建 sections → 既有路由 headingPath 可能悬空，重检刷新 health。
@@ -1490,9 +1781,21 @@ export class DocService {
       return assembled;
     } catch (err: unknown) {
       const pgErr = err as { code?: string; constraint?: string };
-      // v1.63.0 幂等并发撞键：事务内幂等记录插入触发 uq_idempotency_actor_key →
-      // 整个业务事务已回滚（零副作用）→ 按重放语义返回对方首次快照
-      if (pgErr.code === '23505' && pgErr.constraint === 'uq_idempotency_actor_key' && ctx) {
+      if (transfer) {
+        if (pgErr.code === '23505')
+          throw new ConflictException({
+            code: ErrorCode.DOC_CONTENT_CONFLICT,
+            message:
+              'Transfer target path or identity was concurrently created; validate a new import preview',
+          });
+        throw err;
+      }
+      // 等待同一文档的行锁时，胜者可能已改写正文。哈希复核会先于唯一键报冲突。
+      if (
+        ctx &&
+        ((pgErr.code === '23505' && pgErr.constraint === 'uq_idempotency_actor_key') ||
+          (dto.expectedContentHash !== undefined && err instanceof ConflictException))
+      ) {
         const replay = await tryIdempotentReplay<UpsertDocResult>(this.idempotencyRepo, ctx);
         if (replay) return { ...replay, idempotentReplay: true };
       }
@@ -1506,6 +1809,7 @@ export class DocService {
           .andWhere('d.deleted_at IS NULL')
           .getOne();
 
+        if (dto.writeMode === 'create') return conflictOrReplay(winner);
         if (!winner) {
           // Should not happen — if 23505 fired, a row exists
           throw err;
@@ -1587,6 +1891,13 @@ export class DocService {
           'batch_upsert',
         );
 
+        // 批量投影不会透传 concurrentWinner。未写入本项正文就不能计为已更新。
+        if (r.concurrentWinner) {
+          throw new ConflictException({
+            code: ErrorCode.DOC_CONTENT_CONFLICT,
+            message: 'Another request created this path. Review the document before retrying.',
+          });
+        }
         let status: BatchUpsertItemResult['status'];
         if (r.unchanged) {
           status = 'unchanged';
@@ -1604,7 +1915,7 @@ export class DocService {
         // 跳过 unchanged（内容未变）、幂等 replay 与 **23505 并发败者**（三者都没发生真实
         // 写入；败者的 r.id 是胜者 docId，扫本 item 的正文会把告警指到别人的文档上）；
         // failed 走下方 catch 分支（根本没有 r），天然不扫。见 credential-scan.ts 的 [关键不变量]。
-        if (status !== 'unchanged' && !r.idempotentReplay && !r.concurrentWinner) {
+        if (status !== 'unchanged' && !r.idempotentReplay) {
           emitCredentialScanFactIfHit(upsertItem.content, {
             resourceKind: 'doc',
             resourceId: r.id,
@@ -1971,16 +2282,12 @@ export class DocService {
       .take(pageSize)
       .getManyAndCount();
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items: items.map((d) => this.toSummary(d)),
+    return buildPaginatedResponse(
+      items.map((d) => this.toSummary(d)),
       total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
-    };
+      +page,
+      +pageSize,
+    );
   }
 
   /**
@@ -2301,9 +2608,15 @@ export class DocService {
     query: OrphanDocsQuery,
   ): Promise<OrphanDocsResponse> {
     const { page = 1, pageSize = 20, includeExcluded = false, pathPrefix } = query;
-    const effectivePage = Math.max(page, 1);
-    // 分页硬上限 100（DTO 已拦，Service 直调兜底——对齐 findAll 惯例）
-    const effectivePageSize = Math.min(Math.max(pageSize, 1), 100);
+    // 分页边界：page 无上界、pageSize 硬上限 100（DTO 已拦，Service 直调兜底——对齐
+    // findAll 惯例）。⚠️ 本面响应是专属 `OrphanDocsResponse`（items/total/page/pageSize
+    // + appliedFilters/stats），**没有** totalPages/hasNext/hasPrev 三键，因此只收敛
+    // clamp，不接 buildPaginatedResponse——补三键会改变响应形状。
+    const { page: effectivePage, pageSize: effectivePageSize } = normalizePagination(
+      page,
+      pageSize,
+      { maxPageSize: 100 },
+    );
 
     // ① route 引用集（primary ∪ secondary；裸 uuid 无 FK——doc 软删后路由行仍保留）
     const routeRows: Array<{ primary_doc_id: string; secondary_doc_id: string | null }> =

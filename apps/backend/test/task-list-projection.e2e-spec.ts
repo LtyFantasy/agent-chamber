@@ -34,35 +34,36 @@
  *   （review/done/archived 恒末位）。
  *
  * 与 deleted-actor-projection.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres
- * （localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按 FK
+ * （localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按 FK
  * 依赖逆序硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
-import { TaskStatus } from '@agent-chamber/shared';
+import { TaskStatus, TaskDependencyType } from '@agent-chamber/shared';
 import * as entities from '../src/database/entities';
 import { TaskService } from '../src/modules/task/task.service';
+import { BoardService } from '../src/modules/board/board.service';
+import { TaskDependencyService } from '../src/modules/task/task-dependency.service';
 import { ActorProfileService } from '../src/common/services/actor-profile.service';
 import { Board } from '../src/database/entities/board.entity';
 import { BoardList } from '../src/database/entities/board-list.entity';
 import { Task } from '../src/database/entities/task.entity';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `ws-a-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-describe('Task 列表投影扁平化 + statusPriority 排序 — 真实 PG 集成', () => {
+describeDb('Task 列表投影扁平化 + statusPriority 排序 — 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let taskService: TaskService;
+  let boardService: BoardService;
+  /** Additional fixtures stay in their own column so existing default-sort assertions remain useful. */
+  let largeListId: string;
+  let milestoneId: string;
+  let largeTasks: Task[] = [];
+  const extraTaskIds: string[] = [];
+  const extraListIds: string[] = [];
 
   /** 本次运行创建的实体 id（afterAll 按 FK 依赖逆序清理） */
   const created: { boardId?: string; listId?: string; taskIds: string[] } = { taskIds: [] };
@@ -78,15 +79,7 @@ describe('Task 列表投影扁平化 + statusPriority 排序 — 真实 PG 集�
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[task-list-projection e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 与生产同构直连：TaskService 其余依赖用空 mock（本套件只走 findAll 路径，
     // 不触达事件/权限/事务）；accessQuery 返回 null = admin 语义（不过滤 board）
@@ -101,7 +94,6 @@ describe('Task 列表投影扁平化 + statusPriority 排序 — 真实 PG 集�
       ds.getRepository(entities.TaskActivity),
       ds.getRepository(BoardList),
       ds.getRepository(Board),
-      ds.getRepository(entities.Milestone),
       ds.getRepository(entities.TaskDependency),
       ds.getRepository(entities.Agent),
       ds.getRepository(entities.User),
@@ -117,6 +109,29 @@ describe('Task 列表投影扁平化 + statusPriority 排序 — 真实 PG 集�
       actorProfileService,
       {} as never, // auditService（未触达）
       // permissionService（未触达）：本套件只走 findAll，不触达 update 的锁内权限重跑
+      {} as never,
+    );
+    boardService = new BoardService(
+      ds.getRepository(Board),
+      ds.getRepository(BoardList),
+      ds.getRepository(Task),
+      ds.getRepository(entities.Topic),
+      ds.getRepository(entities.BoardMember),
+      ds.getRepository(entities.Agent),
+      ds.getRepository(entities.User),
+      ds.getRepository(entities.Actor),
+      {} as never,
+      {} as never,
+      taskService,
+      {} as never,
+      ds.getRepository(entities.DocSpace),
+      ds.getRepository(entities.Doc),
+      ds.getRepository(entities.Milestone),
+      ds.getRepository(entities.RoundtableSeat),
+      ds.getRepository(entities.Message),
+      actorProfileService,
+      {} as never,
+      ds,
       {} as never,
     );
 
@@ -176,12 +191,84 @@ describe('Task 列表投影扁平化 + statusPriority 排序 — 真实 PG 集�
        WHERE id = ANY($1)`,
       [created.taskIds],
     );
+
+    const largeList = await ds
+      .getRepository(BoardList)
+      .save({ boardId: board.id, name: `Large ${s}`, position: 1 });
+    largeListId = largeList.id;
+    extraListIds.push(largeList.id);
+    const milestone = await ds
+      .getRepository(entities.Milestone)
+      .save({ boardId: board.id, name: `Milestone ${s}` });
+    milestoneId = milestone.id;
+    largeTasks = await ds.getRepository(Task).save(
+      Array.from({ length: 350 }, (_, index) => ({
+        listId: largeList.id,
+        title: index === 349 ? `boardneedle ${s}` : `Bulk ${index} ${s}`,
+        status:
+          index === 346
+            ? TaskStatus.DONE
+            : index === 347
+              ? TaskStatus.ARCHIVED
+              : TaskStatus.BACKLOG,
+        labels:
+          index === 349
+            ? ['deep-only', 'shared']
+            : index === 346
+              ? ['closed-only']
+              : index === 348
+                ? ['deleted-only']
+                : ['shared'],
+        milestoneId: index === 349 ? milestone.id : null,
+        position: index === 349 ? 3 : 0,
+      })),
+    );
+    extraTaskIds.push(...largeTasks.map((task) => task.id));
+    await ds.query('UPDATE tasks SET created_at = $1 WHERE list_id = $2', [
+      '2024-02-01T00:00:00.000Z',
+      largeList.id,
+    ]);
+    await ds.getRepository(Task).softDelete(largeTasks[348].id);
+    await ds.getRepository(entities.TaskDependency).save([
+      {
+        taskId: largeTasks[0].id,
+        dependsOnTaskId: largeTasks[345].id,
+        type: TaskDependencyType.BLOCKS,
+      },
+      {
+        taskId: largeTasks[1].id,
+        dependsOnTaskId: largeTasks[346].id,
+        type: TaskDependencyType.BLOCKS,
+      },
+      {
+        taskId: largeTasks[2].id,
+        dependsOnTaskId: largeTasks[347].id,
+        type: TaskDependencyType.BLOCKS,
+      },
+      {
+        taskId: largeTasks[3].id,
+        dependsOnTaskId: largeTasks[348].id,
+        type: TaskDependencyType.BLOCKS,
+      },
+      {
+        taskId: largeTasks[4].id,
+        dependsOnTaskId: largeTasks[345].id,
+        type: TaskDependencyType.RELATES_TO,
+      },
+      {
+        taskId: largeTasks[5].id,
+        dependsOnTaskId: largeTasks[345].id,
+        type: TaskDependencyType.DUPLICATES,
+      },
+    ]);
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）
     for (const id of created.taskIds) await ds.getRepository(Task).delete({ id });
+    if (extraTaskIds.length) await ds.getRepository(Task).delete(extraTaskIds);
+    for (const id of extraListIds) await ds.getRepository(BoardList).delete(id);
+    if (milestoneId) await ds.getRepository(entities.Milestone).delete(milestoneId);
     if (created.listId) await ds.getRepository(BoardList).delete({ id: created.listId });
     if (created.boardId) await ds.getRepository(Board).delete({ id: created.boardId });
     await ds.destroy();
@@ -225,6 +312,107 @@ describe('Task 列表投影扁平化 + statusPriority 排序 — 真实 PG 集�
       TaskStatus.BLOCKED,
       TaskStatus.BACKLOG,
       TaskStatus.DONE,
+    ]);
+  });
+
+  it('finds a task beyond the first page by label, milestone or complete UUID without escaping its filters', async () => {
+    const needle = largeTasks[349];
+    const byLabel = await boardService.findListTasks(created.boardId!, largeListId, {
+      status: 'all',
+      labels: ['deep-only'],
+    });
+    expect(byLabel.total).toBe(1);
+    expect(byLabel.items[0].id).toBe(needle.id);
+    const byMilestone = await boardService.findListTasks(created.boardId!, largeListId, {
+      status: 'all',
+      milestoneId,
+    });
+    expect(byMilestone.items.map((item) => item.id)).toEqual([needle.id]);
+    const missing = await boardService.findListTasks(created.boardId!, largeListId, {
+      status: 'all',
+      withoutMilestone: true,
+    });
+    expect(missing.total).toBe(348);
+    const exact = await taskService.findAll({
+      boardId: created.boardId,
+      q: needle.id.toUpperCase(),
+      labels: ['deep-only'],
+    });
+    expect(exact.items.map((item) => item.id)).toEqual([needle.id]);
+    expect(
+      (
+        await taskService.findAll({
+          boardId: created.boardId,
+          q: needle.id,
+          status: TaskStatus.DONE,
+        })
+      ).total,
+    ).toBe(0);
+    expect(
+      (
+        await taskService.findAll({
+          boardId: created.boardId,
+          q: needle.id,
+          withoutMilestone: true,
+        })
+      ).total,
+    ).toBe(0);
+    expect(
+      (await taskService.findAll({ boardId: '00000000-0000-4000-8000-000000000999', q: needle.id }))
+        .total,
+    ).toBe(0);
+  });
+
+  it('returns the same explicit blocker facts from Board pages, keyword pages and the retained batch helper', async () => {
+    const legacy = new TaskDependencyService(
+      ds.getRepository(entities.TaskDependency),
+      ds.getRepository(Task),
+    );
+    const ids = largeTasks.slice(0, 6).map((task) => task.id);
+    expect(await legacy.hasBlockers(ids)).toEqual(
+      Object.fromEntries(ids.map((id, index) => [id, index === 0])),
+    );
+    for (let index = 0; index < ids.length; index++) {
+      const result = await boardService.findListTasks(created.boardId!, largeListId, {
+        status: 'all',
+        q: ids[index],
+      });
+      expect(result.items[0].hasBlockers).toBe(index === 0);
+    }
+    const search = await taskService.findAll({
+      boardId: created.boardId,
+      q: 'boardneedle',
+      labels: ['deep-only'],
+    });
+    expect(search.items).toHaveLength(1);
+    expect(search.items[0]).toMatchObject({ id: largeTasks[349].id, hasBlockers: false });
+    expect(search.items[0]).not.toHaveProperty('description');
+  });
+
+  it('keeps tied position/time pages stable with no duplicates and returns whole-board labels', async () => {
+    const ids: string[] = [];
+    for (let page = 1; page <= 4; page++) {
+      const result = await boardService.findListTasks(created.boardId!, largeListId, {
+        status: 'all',
+        page,
+        pageSize: 100,
+      });
+      expect(result.total).toBe(349);
+      ids.push(...result.items.map((item) => item.id));
+    }
+    const expected = largeTasks
+      .filter((_, index) => index !== 348 && index !== 349)
+      .map((task) => task.id)
+      .sort();
+    expect(ids).toEqual([...expected, largeTasks[349].id]);
+    expect(new Set(ids).size).toBe(349);
+    const board = await ds
+      .getRepository(Board)
+      .findOneOrFail({ where: { id: created.boardId }, relations: ['lists'] });
+    expect((await boardService.enrich(board)).taskLabels).toEqual([
+      'closed-only',
+      'deep-only',
+      'shared',
     ]);
   });
 });

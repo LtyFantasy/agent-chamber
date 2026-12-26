@@ -62,23 +62,15 @@ import { BoardPolicy } from '../src/common/policies/board.policy';
 import { OwnerProxyService } from '../src/common/services/owner-proxy.service';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
 import type { UnifiedActor } from '../src/common/types/actor.types';
-
-/** 本地开发库连接（既有真 PG e2e 惯例；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀（隔离本套件写入的数据；name 列有长度限制故截断到 50） */
 const RUN = `tpsd-${Date.now().toString(36)}`;
 
-describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N3）', () => {
+describeDb('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N3）', () => {
   let ds: DataSource;
   let policy: TaskPolicy;
-  let dbAvailable = false;
 
   const actorIds: string[] = [];
   const boardIds: string[] = [];
@@ -102,7 +94,6 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
   let privateTaskId: string;
   /** OPEN 板（creator=outsider）与其列/任务 */
   let openBoardId: string;
-  let openListId: string;
   let openTaskId: string;
 
   jest.setTimeout(60_000);
@@ -176,15 +167,7 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[task-policy-soft-delete e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     memberActor = await createActor('member');
     outsider = await createActor('outsider');
@@ -207,7 +190,6 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
 
     const open = await seedBoard('open', Visibility.OPEN, creatorActor.id);
     openBoardId = open.boardId;
-    openListId = open.listId;
     openTaskId = open.taskId;
 
     // 软删两块板（列与任务保持存活 —— 这正是"板已删但任务还在"的真实形态）
@@ -219,7 +201,6 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
   });
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 依赖顺序硬删：task → board_member → board_list → board → actor
     const q = (sql: string, params: unknown[]) => ds.query(sql, params);
     if (taskIds.length) await q(`DELETE FROM tasks WHERE id = ANY($1::uuid[])`, [taskIds]);
@@ -235,16 +216,7 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
     await ds.destroy();
   });
 
-  beforeEach(() => {
-    // 共享开发库卫生：PG 不可用时逐条 skip（不让环境问题伪装成"通过"）
-    if (!dbAvailable) {
-      // eslint-disable-next-line no-console
-      console.warn('[task-policy-soft-delete e2e] skipped: PG unavailable');
-    }
-  });
-
   it('前置：板确实软删、列与任务仍存活（否则后续断言测的是别的状态）', async () => {
-    if (!dbAvailable) return;
     const boardRepo = ds.getRepository(Board);
     expect(await boardRepo.findOne({ where: { id: privateBoardId } })).toBeNull();
     const raw = (await ds.query(`SELECT deleted_at FROM boards WHERE id = $1`, [
@@ -258,7 +230,6 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
   });
 
   it('S-N1 陷阱取证：findOne+relations 拿不到软删板；withDeleted 重载拿得到', async () => {
-    if (!dbAvailable) return;
     const listRepo = ds.getRepository(BoardList);
 
     // 旧写法（relations join）：软删板的 JOIN 被 `board.deleted_at IS NULL` 过滤 ⇒ board=null
@@ -287,17 +258,14 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
   });
 
   it('软删私有板：成员（editor）assignee → read 允许', async () => {
-    if (!dbAvailable) return;
     expect(await policy.can(memberActor, await loadTask(privateTaskId), 'read')).toBe(true);
   });
 
   it('软删私有板：外人 → read 拒（与单条 GET 404 同源）', async () => {
-    if (!dbAvailable) return;
     expect(await policy.can(outsider, await loadTask(privateTaskId), 'read')).toBe(false);
   });
 
   it('软删私有板：成员 assignee → write/delete 一律拒（只读冷藏）', async () => {
-    if (!dbAvailable) return;
     const task = await loadTask(privateTaskId);
     // ⚠️ 本断言是 addSelect('board.deletedAt') 的**活体守卫**：摘掉 addSelect 后
     // deletedAt 恒 undefined ⇒ 代码退回"正常板"分支 ⇒ editor 成员 write 变 true ⇒ 本行红。
@@ -306,14 +274,12 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
   });
 
   it('软删私有板：外人 write/delete 拒', async () => {
-    if (!dbAvailable) return;
     const task = await loadTask(privateTaskId);
     expect(await policy.can(outsider, task, 'write')).toBe(false);
     expect(await policy.can(outsider, task, 'delete')).toBe(false);
   });
 
   it('软删 OPEN 板：外人 read 仍允许（OPEN 语义不因软删改变），write/delete 拒', async () => {
-    if (!dbAvailable) return;
     const task = await loadTask(openTaskId);
     expect(await policy.can(outsider, task, 'read')).toBe(true);
     expect(await policy.can(outsider, task, 'write')).toBe(false);
@@ -323,7 +289,6 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
   });
 
   it('正向对照：未软删的同款私有板 + editor 成员 assignee → read/write 都放行', async () => {
-    if (!dbAvailable) return;
     // 新建一块**存活**的私有板（同 creator、同成员关系形状），证明上面的 false
     // 来自"板已删"而不是"该成员本来就没有权限"。
     const live = await seedBoard('live-private', Visibility.PRIVATE, creatorActor.id);
@@ -342,7 +307,6 @@ describe('TaskPolicy 软删板 / 真缺失语义（真实 PG，F4-2 / S-N1 / P-N
   });
 
   it('真缺失（list 行不存在）：全动作拒（fail-closed）', async () => {
-    if (!dbAvailable) return;
     // 不可达状态（FK 保证），但必须真库取证：查询真的返回空 ⇒ 走"真缺失"分支
     const ghost = { id: 'ghost-task', listId: '00000000-0000-4000-8000-00000000dead' } as Task;
     expect(await policy.can(memberActor, ghost, 'read')).toBe(false);

@@ -1,0 +1,21 @@
+import { type PerspectiveCamera } from "three";
+import type { Star, StarGroup } from "./layout.ts";
+export type Mode = "home" | "manual" | "approach" | "tour" | "paused" | "idle";
+export declare function flightRig(camera: PerspectiveCamera, notify: (mode: Mode) => void): {
+    stop: () => void;
+    reset: (instant?: boolean) => void;
+    next: (now?: number) => void;
+    readonly target: Star | null;
+    readonly moving: boolean;
+    readonly mode: Mode;
+    readonly active: boolean;
+    reduce(value: boolean): void;
+    frame(stars: Star[], initial?: boolean): void;
+    approach(item: Star | StarGroup): void;
+    tour(stars: Star[], start: string | null, now?: number): void;
+    togglePause(now?: number): void;
+    turn(dx: number, dy: number): void;
+    wheel(delta: number): void;
+    key(code: string, down: boolean): void;
+    advance(now: number, seconds: number): number;
+};

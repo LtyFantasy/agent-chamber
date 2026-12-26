@@ -356,3 +356,106 @@ describe('Api.attachments（MinIO 媒体附件 P0，plan §5.1）', () => {
     );
   });
 });
+
+describe('Api.docs.transfers binary and metadata contracts', () => {
+  beforeEach(() => mockRequest.mockReset());
+
+  it('uses separate export/import creation routes and unwraps a 202 metadata envelope', async () => {
+    mockRequest.mockResolvedValue({ status: 202, data: { code: 200, data: { id: 'job' } } });
+    const signal = new AbortController().signal;
+    expect(await Api.docs.transfers.createExport('space', 'stable-key', signal)).toEqual({
+      id: 'job',
+    });
+    expect(mockRequest).toHaveBeenLastCalledWith({
+      method: 'POST',
+      url: '/doc-spaces/space/transfers/exports',
+      data: { clientRequestId: 'stable-key' },
+      signal,
+    });
+    await Api.docs.transfers.createImport(
+      'space',
+      { clientRequestId: 'stable-import', fileName: 'old.json', sizeBytes: 8 },
+      signal,
+    );
+    expect(mockRequest).toHaveBeenLastCalledWith({
+      method: 'POST',
+      url: '/doc-spaces/space/transfers/imports',
+      data: { clientRequestId: 'stable-import', fileName: 'old.json', sizeBytes: 8 },
+      signal,
+    });
+  });
+
+  it('sends raw Blob parts without a total-time deadline, retaining octet-stream and AbortSignal', async () => {
+    mockRequest.mockResolvedValue({ data: { data: { nextPart: 3 } } });
+    const part = new Blob(['raw\u0000bytes']);
+    const signal = new AbortController().signal;
+    await Api.docs.transfers.uploadPart('space', 'job', 2, part, signal);
+    expect(mockRequest).toHaveBeenCalledWith({
+      method: 'PUT',
+      url: '/doc-spaces/space/transfers/job/parts/2',
+      data: part,
+      signal,
+      timeout: 0,
+      headers: { 'Content-Type': 'application/octet-stream' },
+    });
+    expect(mockRequest.mock.calls[0][0].data).toBe(part);
+  });
+
+  it('downloads raw Blob without a total-time deadline through the authenticated instance', async () => {
+    const blob = new Blob(['zip']);
+    mockRequest.mockResolvedValue({ data: blob });
+    const signal = new AbortController().signal;
+    expect(await Api.docs.transfers.content('space', 'job', signal)).toBe(blob);
+    expect(mockRequest).toHaveBeenCalledWith({
+      method: 'GET',
+      url: '/doc-spaces/space/transfers/job/content',
+      responseType: 'blob',
+      timeout: 0,
+      signal,
+    });
+    const interceptor = mockRequestUse.mock.calls[0][0];
+    setAuthHooks({ getToken: () => 'jwt-transfer', onUnauthorized: jest.fn() });
+    expect(interceptor({ headers: {} }).headers.Authorization).toBe('Bearer jwt-transfer');
+    setAuthHooks({ getToken: () => null, onUnauthorized: jest.fn() });
+  });
+
+  it('keeps default overwrite false and kind-specific retries on the same job', async () => {
+    mockRequest.mockResolvedValue({ data: { data: {} } });
+    await Api.docs.transfers.confirm('space', 'job', false);
+    expect(mockRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: '/doc-spaces/space/transfers/job/confirm',
+        data: { overwriteSpaceMeta: false },
+      }),
+    );
+    await Api.docs.transfers.retry('space', 'job', 'export');
+    expect(mockRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/doc-spaces/space/transfers/exports/job/retry',
+      }),
+    );
+    await Api.docs.transfers.retry('space', 'job', 'import');
+    expect(mockRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/doc-spaces/space/transfers/imports/job/retry',
+      }),
+    );
+  });
+
+  it('queries bounded results and failed-only pagination rather than fetching the whole job', async () => {
+    mockRequest.mockResolvedValue({ data: { data: {} } });
+    await Api.docs.transfers.items('space', 'job', 2, true);
+    expect(mockRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        url: '/doc-spaces/space/transfers/job/items',
+        params: { page: 2, pageSize: 50, status: 'failed' },
+      }),
+    );
+    await Api.docs.transfers.items('space', 'job', 1, false);
+    expect(mockRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { page: 1, pageSize: 50 } }),
+    );
+  });
+});

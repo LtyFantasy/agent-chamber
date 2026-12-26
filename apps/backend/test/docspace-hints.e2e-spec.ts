@@ -31,7 +31,7 @@
  * facets 回显、开关 roundtrip/422/merge、bundle settings 过滤。全部走真 TypeORM repo +
  * 真事务（hints 随幂等快照落库、route 引用查询、tag/category 池聚合都必须在真库验证）。
  *
- * DB 目标 = 本地开发库 chamber-postgres（env 可覆盖）。PG 不可达时整套降级跳过。
+ * DB 目标 = 本地开发库 chamber-postgres（env 可覆盖）。PG 不可达时整支套件在收集期报 skipped。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { validate } from 'class-validator';
@@ -73,15 +73,8 @@ import type { ActorProfileService } from '../src/common/services/actor-profile.s
 import type { AuditService } from '../src/modules/audit/audit.service';
 import type { AttachmentService } from '../src/modules/attachments/attachment.service';
 import type { UnifiedActor } from '../src/common/types/actor.types';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `hints-e2e-${Date.now()}`;
@@ -92,17 +85,12 @@ const testActor: UnifiedActor = {
   type: ActorType.HUMAN,
 };
 
-/** 断言 4xx 错误体的 code（NestJS HttpException.response 结构） */
-async function expectErrorCode(promise: Promise<unknown>, code: number): Promise<void> {
-  await expect(promise).rejects.toMatchObject({ response: { code } });
-}
-
 /** 取某 code 的 hint（不存在 → undefined；hints 键不出现时安全） */
 function hintOf(hints: DocHint[] | undefined, code: DocHint['code']): DocHint | undefined {
   return hints?.find((hint) => hint.code === code);
 }
 
-describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成', () => {
+describeDb('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成', () => {
   let ds: DataSource;
   let docService: DocService;
   let docSpaceService: DocSpaceService;
@@ -112,6 +100,9 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
   let docBundleService: DocBundleService;
   let hintDedup: HintDedupService;
   let dbAvailable = false;
+  // DocService 在提交后通过 setImmediate 发起巡检，真实 routeRepo.save 会与下个用例
+  // 或 afterAll 的 DELETE 争抢同一组路由行。保留真实读写，并把完成情况交给 Jest。
+  const rechecks: Array<ReturnType<RouteHealthService['recheckSpace']>> = [];
 
   let spaceAllOnId: string; // 六族全开 + canonicalTags + pathTypes + overviewFilter
   let spaceAllOffId: string; // 无 hintToggles（族全关）
@@ -151,15 +142,14 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[docspace-hints e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
     dbAvailable = true;
 
-    const eventStub = { create: jest.fn(async () => ({})) } as unknown as EventService;
+    const eventStub = {
+      create: jest.fn(async () => ({})),
+      persist: jest.fn(async () => ({})),
+      publish: jest.fn(),
+    } as unknown as EventService;
     const auditStub = { log: jest.fn(async () => undefined) } as unknown as AuditService;
     // hint 去重窗口：生产语义 = 五个 service 共享同一实例（跨面窗口一致）
     hintDedup = new HintDedupService();
@@ -171,6 +161,13 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
       ds.getRepository(DocSpace),
       { sectionExistsByHeadingPath: async () => true } as unknown as DocService,
     );
+
+    const recheck = routeHealthService.recheckSpace.bind(routeHealthService);
+    jest.spyOn(routeHealthService, 'recheckSpace').mockImplementation((spaceId) => {
+      const pending = recheck(spaceId);
+      rechecks.push(pending);
+      return pending;
+    });
 
     docService = new DocService(
       ds.getRepository(Doc),
@@ -291,8 +288,16 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
       .execute();
   }, 30000);
 
+  afterEach(async () => {
+    // 越过服务刚排入的 immediate，等本用例所有巡检结束。任何失败都必须使套件失败。
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const settled = await Promise.allSettled(rechecks.splice(0));
+    for (const result of settled) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+  });
+
   afterAll(async () => {
-    if (!dbAvailable) return;
     const ids = [spaceAllOnId, spaceAllOffId, spaceDirtyId, spaceOffWithVocabId].filter(Boolean);
     if (ids.length > 0) {
       await ds
@@ -332,7 +337,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
 
   describe('hintToggles 配置面', () => {
     it('PATCH roundtrip：六族 boolean 落 settings jsonb 并可读回', async () => {
-      if (!dbAvailable) return;
       const updated = await docSpaceService.update(spaceAllOffId, {
         hintToggles: { metadata: true, routes: true },
       });
@@ -344,7 +348,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('merge 语义：出现即整键替换 / 显式 null 删键 / 未传保留', async () => {
-      if (!dbAvailable) return;
       await docSpaceService.update(spaceAllOffId, { hintToggles: { metadata: true, tags: true } });
       // 整键替换（不是逐键合并）
       await docSpaceService.update(spaceAllOffId, { hintToggles: { routes: true } });
@@ -358,7 +361,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('422：未知族键 / 非 boolean 值（带修复凭据），且零写入', async () => {
-      if (!dbAvailable) return;
       await docSpaceService.update(spaceAllOffId, { hintToggles: { metadata: true } });
 
       await expect(
@@ -386,7 +388,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('DTO 层格式闸门：非对象 → 校验失败（service 之前拦截）', async () => {
-      if (!dbAvailable) return;
       const errors = await validate(
         plainToInstance(UpdateDocSpaceDto, { hintToggles: 'metadata' }),
       );
@@ -398,7 +399,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('bundle settings 过滤：合法 hintToggles 保留、脏键/异形值剔除（fail-open 不阻断导入）', async () => {
-      if (!dbAvailable) return;
       const overwrite = (
         docBundleService as unknown as {
           overwriteSpaceMeta: (
@@ -424,7 +424,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
 
   describe('族关（默认面）', () => {
     it('族全关 + 无归一：写路径零 hints（hints 键不出现，禁空数组）', async () => {
-      if (!dbAvailable) return;
       // 前置用例会写本空间开关 → 先回到「未配」态（缺省 = 全关）
       await docSpaceService.update(spaceAllOffId, { hintToggles: null });
       // ⚠️ 本用例只覆盖「无归一」形态：所有挂族闸门的 hint 都被关掉，且本空间未声明
@@ -440,7 +439,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('族全关 + alias tag 命中：响应**只有** tags_normalized（m4：无族事实回显）', async () => {
-      if (!dbAvailable) return;
       // 本空间族全关（无 hintToggles 键），但声明了 canonicalTags ⇒ alias 归一照常发生。
       // tags_normalized 是「动作已发生」的事实回显，**不挂族闸门**（D1 定形）——
       // 它是族关面唯一的 hints 来源。
@@ -470,7 +468,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('脏 hintToggles（非 boolean / 未知键）：只留合法族，其余静默剔除（读侧形状闸门）', async () => {
-      if (!dbAvailable) return;
       const space = await ds.getRepository(DocSpace).findOneOrFail({ where: { id: spaceDirtyId } });
       const facets = await docService.findFacets(spaceDirtyId, space.settings);
       expect(facets.vocabulary?.hintToggles).toEqual({ routes: true });
@@ -481,7 +478,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
 
   describe('写侧 hints 矩阵', () => {
     it('metadata 族：落库后无分类/无标签/空摘要 → 三条 suggestion', async () => {
-      if (!dbAvailable) return;
       const result = await docService.upsert(
         spaceAllOnId,
         { path: `docs/meta-${RUN}.md`, content: '# 标题\n\n正文', summary: '' },
@@ -493,7 +489,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('pathType 族：最长前缀优先（memory/daily/ → diary 而非 memory）', async () => {
-      if (!dbAvailable) return;
       const result = await docService.upsert(
         spaceAllOnId,
         {
@@ -512,11 +507,11 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
         pathPrefix: 'memory/daily/',
         expected: 'diary',
         actual: 'note',
+        suggestedTool: 'patch_doc_metadata',
       });
     });
 
     it('tags 族：词表外 tag 有近义 → 只出候选不判同；词表内 tag 已被归一吸收不再判', async () => {
-      if (!dbAvailable) return;
       // 先造池：写入 canonical 值
       await docService.upsert(
         spaceAllOnId,
@@ -553,11 +548,11 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
       expect(hint?.data).toEqual({
         tag: 'openvikings',
         candidates: [{ value: 'openviking', count: expect.any(Number) }],
+        suggestedTool: 'patch_doc_metadata',
       });
     });
 
     it('tags_normalized：alias 归一事实回显（无族、status=normalized）', async () => {
-      if (!dbAvailable) return;
       const result = await docService.upsert(
         spaceAllOnId,
         {
@@ -575,7 +570,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('categories 族：自动建近义分类 → 出候选（created 信号 A6）', async () => {
-      if (!dbAvailable) return;
       // 既有分类
       await docSpaceService.createCategory(spaceAllOnId, { name: 'Design' });
       // 近义判据 = trigram Jaccard ≥ 0.5（宁高勿低防误报）：Design/Designs ≈ 0.67 过线，
@@ -599,7 +593,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('≤3 截断 + D6 优先级：多族同触发只留最高优先级三条', async () => {
-      if (!dbAvailable) return;
       const result = await docService.upsert(
         spaceAllOnId,
         {
@@ -627,11 +620,13 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
   // 族 advisory）维持原语义（unchanged 出口照发）。
   //
   // 种子原则：全部就地播种，且**只复用既有池值**（'openviking'/'openvikings'）——
-  // 上面 546-549 与 610-612 的精确断言锁定 candidates 形状，引入新的近义 tag 会
-  // 让它们变红（测试间污染）。
+  // 本文件两处 candidates 精确断言（hint.data 的 `candidates: [{ value: 'openviking', … }]`
+  // 与 `.candidates).toEqual([…])`）锁定候选集形状，引入新的近义 tag 会让它们变红（测试间污染）。
   //
-  // 这四条用例**不写 `if (!dbAvailable) return;`**：静默跳过的用例不可能红，
-  // 计数凭证没有判别力（plan 三、流程铁律 3）——PG 不可达时直接红。
+  // 这四条用例不设「库不在就 return」的守卫：静默跳过的用例不可能红，计数凭证没有判别力
+  // （plan 三、流程铁律 3）。现行口径由 `describeDb` 在收集期判定——库不在 ⇒ 整支套件报
+  // skipped（报告里看得见）；库在 ⇒ 这些 `expect(dbAvailable).toBe(true)` 硬断言保证套件
+  // 真的连上了库（连接没建起来就红，而不是跑完记 passed）。
   describe('写侧 hint 作用域收窄（批 1）', () => {
     it('Wayward 回归：patch_metadata 未携带 tags → 不对存量 tags 跑 tag_near_dup', async () => {
       expect(dbAvailable).toBe(true);
@@ -715,6 +710,7 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
       expect(hint?.data).toEqual({
         tag: 'openvikings',
         candidates: [{ value: 'openviking', count: expect.any(Number) }],
+        suggestedTool: 'patch_doc_metadata',
       });
     });
 
@@ -806,7 +802,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     }
 
     it('upsert 改 heading → route_anchor_broken（事务内 in-memory chunks 比对，A4）', async () => {
-      if (!dbAvailable) return;
       const { docId, path } = await seedRouteDoc();
       await docRouteService.create(
         spaceAllOnId,
@@ -827,7 +822,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('引用路由 >20 条 → route_anchor_recheck 以 check_skipped 发出（未检查 ≠ 健康）', async () => {
-      if (!dbAvailable) return;
       const path = `docs/route-cap-${RUN}.md`;
       const created = await docService.upsert(
         spaceAllOnId,
@@ -855,7 +849,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('move → route_anchor_recheck（复用 impact.docRoutes，dryRun 同发，A3）', async () => {
-      if (!dbAvailable) return;
       const { docId, path } = await seedRouteDoc();
       await docRouteService.create(
         spaceAllOnId,
@@ -883,7 +876,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('dryRun 预演不占窗口：连发两次 dryRun 都带 hints（正式路径同理）', async () => {
-      if (!dbAvailable) return;
       const { docId } = await seedRouteDoc();
       await docRouteService.create(
         spaceAllOnId,
@@ -907,7 +899,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('delete → route_anchor_broken（docId 锚断 = 语义判定，无 cap）', async () => {
-      if (!dbAvailable) return;
       const { docId } = await seedRouteDoc();
       await docRouteService.create(
         spaceAllOnId,
@@ -921,7 +912,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('route_target_excluded：primaryDoc 被空间 overviewFilter 排除（type 维度）', async () => {
-      if (!dbAvailable) return;
       const created = await docService.upsert(
         spaceAllOnId,
         {
@@ -952,7 +942,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
 
   describe('读侧 hints（search）', () => {
     it('query_looks_like_path：形似路径且本空间存在该 doc → suggestion', async () => {
-      if (!dbAvailable) return;
       const path = `docs/read-target-${RUN}.md`;
       await docService.upsert(
         spaceAllOnId,
@@ -974,7 +963,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('suggest_relaxing：零命中 + 显式筛选 → 只回显真实用过的可筛参数', async () => {
-      if (!dbAvailable) return;
       const res = await docSearchService.search(
         [spaceAllOnId],
         { q: `绝无此词-${RUN}`, type: 'memory', sort: 'createdAt_desc', limit: 5 },
@@ -997,8 +985,27 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
       expect(typeof res.hint).toBe('string');
     });
 
+    it('hintFormat=v2：同码已镜像 → 省略 hint/hintCode，hints[] 与 v1 语义一致', async () => {
+      // 本用例是 v1/v2 迁移契约的真库证据：PG 不可用必须失败（不得静默跳过冒充覆盖）。
+      expect(dbAvailable).toBe(true);
+      const q = `绝无此词-v2-${RUN}`;
+      // v1 缺省：双写在册
+      const v1 = await docSearchService.search([spaceAllOnId], { q, limit: 5 });
+      expect(v1.hintCode).toBe('zero_hit');
+      expect(hintOf(v1.hints, 'zero_hit')?.data).toEqual({ q });
+
+      const v2 = await docSearchService.search(
+        [spaceAllOnId],
+        { q, limit: 5 },
+        { hintFormat: 'v2' },
+      );
+      expect(v2).not.toHaveProperty('hint');
+      expect(v2).not.toHaveProperty('hintCode');
+      // hints[] 内容不变（旧三态双写豁免去重窗口，逐响应等价）
+      expect(v2.hints).toEqual(v1.hints);
+    });
+
     it('未传 hintContext（全局检索面）→ 零读侧 hints（A1：不泄漏不额外查询）', async () => {
-      if (!dbAvailable) return;
       const res = await docSearchService.search([spaceAllOnId], {
         q: `绝无此词-${RUN}`,
         limit: 5,
@@ -1010,7 +1017,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('read 族关 → 零读侧 hints（族关零行为变化）', async () => {
-      if (!dbAvailable) return;
       await docSpaceService.update(spaceAllOnId, {
         hintToggles: { ...allFamiliesOn, read: false },
       });
@@ -1031,7 +1037,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
 
   describe('去重窗口与边界', () => {
     it('同 (actor,code,doc) 二次触发 → hints 省略（窗口压制）', async () => {
-      if (!dbAvailable) return;
       const path = `docs/dedup-${RUN}.md`;
       const created = await docService.upsert(
         spaceAllOnId,
@@ -1062,7 +1067,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('normalized 态不参与去重：两次请求都回显 tags_normalized', async () => {
-      if (!dbAvailable) return;
       const path = `docs/dedup-norm-${RUN}.md`;
       const created = await docService.upsert(
         spaceAllOnId,
@@ -1089,7 +1093,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('unchanged 边界：upsert 内容未变 → 零 hints；patchMetadata unchanged → metadata 族 hints 仍在', async () => {
-      if (!dbAvailable) return;
       const path = `docs/unchanged-${RUN}.md`;
       const created = await docService.upsert(
         spaceAllOnId,
@@ -1116,7 +1119,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
     });
 
     it('幂等重放：返回首次 hints 快照；replay 不消耗窗口', async () => {
-      if (!dbAvailable) return;
       const path = `docs/idem-${RUN}.md`;
       const key = `hints-idem-${RUN}`;
       const first = await docService.upsert(
@@ -1142,7 +1144,6 @@ describe('DocSpace hints 信封 + hint 族开关（2 期）— 真实 PG 集成'
 
   describe('facets vocabulary 回显', () => {
     it('回显 hintToggles 现状（与三词表键并列）', async () => {
-      if (!dbAvailable) return;
       const space = await ds.getRepository(DocSpace).findOneOrFail({ where: { id: spaceAllOnId } });
       const facets = await docService.findFacets(spaceAllOnId, space.settings);
       expect(facets.vocabulary?.hintToggles).toEqual(space.settings.hintToggles);

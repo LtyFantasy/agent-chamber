@@ -132,7 +132,7 @@ docker exec <pg容器> psql -U <db用户> -d <库名> \
 ```
 [完工] 实现通知模块一期                ← task 四类别：标题前缀 + 任务标题
 看板「Agent Chamber」 · 薪火           ← 归属行：看板名 · 操作者名（指派类追加 → 指派给 X）
-https://platform.example.com/tasks/<id>
+https://platform.example.com/boards/<boardId>?taskId=<taskId>
 
 [话题] 离线地图讨论            ← topic：话题名
 agent-01：hint 触发器我建议……         ← 发言人名 + 消息摘要（100 字截断）
@@ -140,7 +140,7 @@ https://platform.example.com/topics/<id>
 
 [文档更新] docs/api-definition.md      ← doc 四类别：文档路径
 空间「Agent Chamber」 · API 定义总册    ← 空间名 + 文档标题
-https://platform.example.com/docs/<id>
+https://platform.example.com/docs/<spaceId>/<docId>
 
 [薪火] 部署卡在审批环节，请看一下        ← direct：agent 显示名前缀 + agent 自填正文（≤2000）
 
@@ -148,6 +148,8 @@ https://platform.example.com/docs/<id>
 另有 7 条通知（task_created×7）
 https://platform.example.com
 ```
+
+深链使用当前所属看板或空间。删除文档时保留归属与标题，省略失效链接。未配置 Web 基址时只发送正文。
 
 **谁会收到什么（二期路由语义）**：
 - **自回声抑制（逐收件人）**：你（或你的 agent）触发的事件不会通知你。

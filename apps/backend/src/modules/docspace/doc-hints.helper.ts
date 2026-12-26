@@ -49,6 +49,9 @@
  *   - **data 是结构化建议值**，message 一律取自 `DOC_HINT_MESSAGES` 单源
  *     （check_skipped 变体除外，见 `DOC_HINT_ROUTE_RECHECK_SKIPPED_MESSAGE`）——
  *     禁止在本文件手写 message 字面量；`DOC_HINT_PROFILE.resolveMessage` 是唯一解析口。
+ *   - **动作键遵守 shared `HintActionData` 契约**：tool-only（只有 `suggestedTool`）=
+ *     需要 Agent 补内容/判断，不是可直接调用；一旦给 `suggestedParams`，必须是目标
+ *     工具完整且正确的参数。没有可执行下一步的码不造动作字段。
  *   - **近义判定只出候选不判同**：tag_near_dup / category_near_dup 绝不自动改写
  *     落库值（合法性不变原则）。
  *   - **比较型 hint 的评估作用域 = 本请求携带的数据**（批 1）：tag_near_dup 只在
@@ -86,8 +89,13 @@ import type {
   DocSpaceCanonicalTag,
   DocSpaceHintToggles,
   DocSpacePathType,
+  HintActionData,
 } from '@agent-chamber/shared';
-import { DOC_HINT_MESSAGES, DOC_HINT_ROUTE_RECHECK_SKIPPED_MESSAGE } from '@agent-chamber/shared';
+import {
+  DOC_HINT_MESSAGES,
+  DOC_HINT_ROUTE_RECHECK_SKIPPED_MESSAGE,
+  DOC_ROUTES_MAX_PAGE_SIZE,
+} from '@agent-chamber/shared';
 // 通用内核（阶段一抽核到 modules/hints/）：排序 / 去重 / 截尾 / 候选构造都不在本文件——
 // 本文件只保留 docspace 才认识的判定，并把领域语义装配成内核 profile（见 DOC_HINT_PROFILE）
 import { makeHintCandidate, type HintCandidate as KernelHintCandidate } from '../hints/hint-core';
@@ -388,15 +396,18 @@ export function buildMetadataHints(
   state: { categoryId: string | null; tags: string[]; summary: string | null },
   resourceKey: string,
 ): HintCandidate[] {
+  // tool-only 动作：补写元数据所需的**内容**（分类名 / summary / tags）必须由调用方判断，
+  // 平台不伪造；故只给候选工具，不给半成品 suggestedParams。
+  const action: HintActionData = { suggestedTool: 'patch_doc_metadata' };
   const out: HintCandidate[] = [];
   if (!state.categoryId) {
-    out.push(makeHintCandidate('missing_category', 'suggestion', resourceKey));
+    out.push(makeHintCandidate('missing_category', 'suggestion', resourceKey, { ...action }));
   }
   if (!state.summary || state.summary.trim() === '') {
-    out.push(makeHintCandidate('empty_summary', 'suggestion', resourceKey));
+    out.push(makeHintCandidate('empty_summary', 'suggestion', resourceKey, { ...action }));
   }
   if (state.tags.length === 0) {
-    out.push(makeHintCandidate('empty_tags', 'suggestion', resourceKey));
+    out.push(makeHintCandidate('empty_tags', 'suggestion', resourceKey, { ...action }));
   }
   return out;
 }
@@ -421,10 +432,14 @@ export function buildPathTypeMismatchHint(
   if (!matched) return null;
   if (docType !== null && docType === matched.docType) return null;
 
+  // tool-only：docType 改成什么（或反过来改空间 pathTypes 声明）需要调用方判断，
+  // 平台不伪造 `docType`；只给候选工具。
+  const action: HintActionData = { suggestedTool: 'patch_doc_metadata' };
   return makeHintCandidate('path_type_mismatch', 'check_failed', resourceKey, {
     pathPrefix: matched.pathPrefix,
     expected: matched.docType,
     actual: docType,
+    ...action,
   });
 }
 
@@ -552,10 +567,13 @@ export function buildTagNearDupHints(
 
     const candidates = findNearDuplicates(tag, comparablePool);
     if (candidates.length === 0) continue;
+    // tool-only：选哪个既有 tag 复用需要 Agent 判断，平台不伪造改写值
+    const action: HintActionData = { suggestedTool: 'patch_doc_metadata' };
     out.push(
       makeHintCandidate('tag_near_dup', 'suggestion', resourceKey, {
         tag,
         candidates: candidates.map((entry) => ({ value: entry.value, count: entry.count })),
+        ...action,
       }),
     );
   }
@@ -594,12 +612,15 @@ export function buildCategoryNearDupHint(
   const candidates = findNearDuplicates(created, pool);
   if (candidates.length === 0) return null;
 
+  // tool-only：复用哪个既有分类需要 Agent 判断，平台不伪造改写值/参数
+  const action: HintActionData = { suggestedTool: 'patch_doc_metadata' };
   return makeHintCandidate('category_near_dup', 'suggestion', resourceKey, {
     created,
     candidates: candidates.map((entry) => ({
       name: entry.value,
       slug: (entry.extra?.slug as string | undefined) ?? null,
     })),
+    ...action,
   });
 }
 
@@ -695,9 +716,13 @@ export function buildRouteAnchorBrokenHint(
   resourceKey: string,
 ): HintCandidate | null {
   if (routeIds.length === 0) return null;
+  // tool-only：新 headingPath 需要人/Agent 判断，且 update_doc_route 的写时校验会按合并
+  // 视图重跑——平台不伪造 `primaryHeadingPath` 这类半成品参数。
+  const action: HintActionData = { suggestedTool: 'update_doc_route' };
   return makeHintCandidate('route_anchor_broken', 'check_failed', resourceKey, {
     routeIds,
     anchors,
+    ...action,
   });
 }
 
@@ -730,7 +755,17 @@ export function buildQueryLooksLikePathHint(
   docId: string,
   resourceKey: string,
 ): HintCandidate {
-  return makeHintCandidate('query_looks_like_path', 'suggestion', resourceKey, { path, docId });
+  // 可直接调用：docId 是本次存在性轻查的真实结果（不是 path 反推），read_doc 的
+  // docId 通道不需要 spaceName/path，故 suggestedParams 是完整可执行参数。
+  const action: HintActionData = {
+    suggestedTool: 'read_doc',
+    suggestedParams: { docId },
+  };
+  return makeHintCandidate('query_looks_like_path', 'suggestion', resourceKey, {
+    path,
+    docId,
+    ...action,
+  });
 }
 
 /**
@@ -765,10 +800,12 @@ export function buildSuggestRelaxingHint(
  * **教学定位**（不是每次提醒）：触发判据在 service 层（截断 ∧ 调用方未显式传 maxTokens），
  * 本函数只负责「已判定为截断」后的候选构造——纯函数、零 IO、永不抛。
  *
- * `data` 四字段是消费方的结构化出口（**不要解析 message**）：
- * `{ section, returnedCount, totalCount, suggestedTool, suggestedParams }`。
+ * `data` = 领域声明键 + 可选动作键（消费方**不要解析 message**）。
  * `suggestedParams.catalog = true` 是**最便宜的下一步**：catalog 模式豁免 maxTokens 截断
  * （目录完整性是它自己的契约），一次请求就能拿到全目录。
+ *
+ * **动作定位用 spaceId 而非 spaceName**：spaceName 可能重名，提示必须给出一个确定可调用
+ * 的定位参数；`spaceId` 就是本次请求的去重资源键，零额外查询。
  *
  * @param spaceId 空间 ID（**去重资源键** = spaceId：同一空间 24h 内提醒一次）
  * @param returnedCount 实际返回的文档条目数（`docsReturned`）
@@ -779,12 +816,16 @@ export function buildDocsOverviewTruncatedHint(
   returnedCount: number,
   totalCount: number,
 ): HintCandidate {
+  // 可直接调用：catalog=true 是该工具的真实开关，spaceId 是确定定位通道
+  const action: HintActionData = {
+    suggestedTool: 'get_docs_overview',
+    suggestedParams: { spaceId, catalog: true },
+  };
   return makeHintCandidate('docs_overview_truncated', 'suggestion', spaceId, {
     section: 'docs',
     returnedCount,
     totalCount,
-    suggestedTool: 'get_docs_overview',
-    suggestedParams: { catalog: true },
+    ...action,
   });
 }
 
@@ -796,10 +837,11 @@ export function buildDocsOverviewTruncatedHint(
  * 预算触发、catalog 投影豁免它；routes 段的 50 条上限是**响应防爆**闸（与投影/预算无关），
  * 故 catalog 模式下照常截断、照常触发本码（这是本码存在的唯一理由——catalog 补不齐 routes）。
  *
- * `data` 五字段是消费方的结构化出口（**不要解析 message**）：
- * `{ section, returnedCount, totalCount, suggestedTool, suggestedParams }`。
- * `suggestedParams.page/pageSize` 是**分页拉全**的起点（`list_doc_routes` 单页上限 100）；
- * 需要按意图/分组定位时再加 `q`/`category`。教学定位与兄弟码一致（24h 窗口，见注册表）。
+ * `data` = 领域声明键 + 可选动作键（消费方**不要解析 message**）。
+ * `suggestedParams.page/pageSize` 是分页起点（`pageSize` 上限 = shared
+ * `DOC_ROUTES_MAX_PAGE_SIZE`）；需要按意图/分组定位时再加 `q`/`category`。
+ *
+ * **动作定位用 spaceId 而非 spaceName**：重名空间下只有 spaceId 能保证参数可直接调用。
  *
  * @param spaceId 空间 ID（**去重资源键** = spaceId：同一空间 24h 内提醒一次）
  * @param returnedCount 实际内嵌的路由条数（= `routes.length`，截断后恒为上限值）
@@ -810,11 +852,15 @@ export function buildDocsOverviewRoutesTruncatedHint(
   returnedCount: number,
   totalCount: number,
 ): HintCandidate {
+  // 可直接调用：page/pageSize 是 list_doc_routes 的真实分页参数（上限 = shared 常量）
+  const action: HintActionData = {
+    suggestedTool: 'list_doc_routes',
+    suggestedParams: { spaceId, page: 1, pageSize: DOC_ROUTES_MAX_PAGE_SIZE },
+  };
   return makeHintCandidate('docs_overview_routes_truncated', 'suggestion', spaceId, {
     section: 'routes',
     returnedCount,
     totalCount,
-    suggestedTool: 'list_doc_routes',
-    suggestedParams: { page: 1, pageSize: 100 },
+    ...action,
   });
 }

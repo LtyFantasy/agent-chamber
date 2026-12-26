@@ -32,7 +32,7 @@
  * - 软删文档 → 版本读 404（版本挂在文档生命周期下）
  *
  * DB 目标 = 本地开发库 chamber-postgres（docker-compose 默认参数，env 可覆盖）。
- * PG 不可达时整套降级跳过（warn 提示）——保持 test:e2e 在无库环境仍可全绿。
+ * PG 不可达时由 describeDb 在收集期判定，整支套件报 skipped（test:e2e 在无库环境仍 exit 0，但报告里计为 skipped）。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -51,15 +51,8 @@ import { AuditLog } from '../src/database/entities/audit-log.entity';
 import type { EventService } from '../src/modules/event/event.service';
 import type { RouteHealthService } from '../src/modules/docspace/route-health.service';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `ver-e2e-${Date.now()}`;
@@ -71,10 +64,9 @@ const RUN = `ver-e2e-${Date.now()}`;
  */
 const testActor = { id: '00000000-0000-4000-8000-0000000000a3', type: ActorType.HUMAN };
 
-describe('DocService doc history — 真实 PG 集成（版本插入/剪枝/读取）', () => {
+describeDb('DocService doc history — 真实 PG 集成（版本插入/剪枝/读取）', () => {
   let ds: DataSource;
   let service: DocService;
-  let dbAvailable = false;
 
   let spaceId: string;
   let docId: string;
@@ -91,19 +83,14 @@ describe('DocService doc history — 真实 PG 集成（版本插入/剪枝/读�
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      // PG 不可达 → 整套降级跳过（本套件是环境依赖型集成测试）
-      console.warn(
-        `[docspace-version e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // EventService / RouteHealthService 打桩：本套件只测版本管线
-    const eventStub = { create: jest.fn().mockResolvedValue({}) } as unknown as EventService;
+    const eventStub = {
+      create: jest.fn().mockResolvedValue({}),
+      persist: jest.fn(async () => ({})),
+      publish: jest.fn(),
+    } as unknown as EventService;
     const routeHealthStub = {
       recheckSpace: jest.fn().mockResolvedValue({ rechecked: 0, broken: 0 }),
     } as unknown as RouteHealthService;
@@ -147,7 +134,6 @@ describe('DocService doc history — 真实 PG 集成（版本插入/剪枝/读�
   });
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 兜底硬删（RUN 后缀隔离，只清本次数据；软删行与版本行一并物理清理）
     const versionRepo = ds.getRepository(DocVersion);
     await versionRepo

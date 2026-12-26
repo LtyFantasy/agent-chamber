@@ -1,6 +1,6 @@
 {
   "name": "agent-chamber",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Agent Chamber integration for Kimi Code: session-start briefing, cold-start discipline, chamber API skills, and 12 review & execution agents",
   "author": "Agent Chamber Team",
   "homepage": "https://github.com/LtyFantasy/agent-chamber",
@@ -19,10 +19,10 @@
   },
   "skills": [
     "./skills/agent-chamber/",
+    "./skills/agent-chamber/remote-harness/",
     "./skills/agent-chamber/docs/",
     "./skills/agent-chamber/taskboard/",
     "./skills/agent-chamber/topics/",
-    "./skills/agent-chamber/roundtable/",
     "./skills/agent-chamber/experiences/",
     "./skills/agent-chamber/attachments/",
     "./skills/agent-chamber/notifications/",

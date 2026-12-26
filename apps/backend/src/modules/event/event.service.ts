@@ -6,7 +6,7 @@
  *   - 统一事件持久化与按 actor 授权的增量轮询
  *
  * [代码职责]
- *   - 持久化事件后广播 SSE/EventEmitter2；在 SQL 分页前按资源白名单过滤 poll
+ *   - 单条 create 或事务内 persist，提交后 publish 广播 SSE/EventEmitter2；在 SQL 分页前按资源白名单过滤 poll
  *
  * [权威文档]
  *   - 主文档: DocSpace Agent Chamber docs/architecture.md §3.2.4 — 统一事件层
@@ -15,11 +15,12 @@
  * [关键不变量]
  *   - admin 短路；其余以 Topic / Board / payload.spaceId / 本人做 OR，并与 cursor 做 AND
  *   - DocSpace 使用 JSONB 文本比较，不 cast UUID；可见性过滤必须先于 take 分页
- *   - cursor 由 DB 序列发号；nextCursor 原样回传，首次空结果锚定全局 MAX
+ *   - 写事件放在业务事务末尾，数据库先排队再发号；nextCursor 原样回传，首次空结果使用查询可见行之前的全局 MAX
  *
  * [关联代码]
  *   - apps/backend/src/common/services/access-query.service.ts — 统一可读资源白名单
  *   - apps/backend/src/modules/sse/sse.service.ts — 同一授权规则的推送；连接快照/偏好过滤另有合同
+ *   - apps/backend/src/database/migrations/1792900000000-OrderEventAppends.ts — 分配游标前按事务排队
  *   - apps/backend/test/event-poll-docspace.e2e-spec.ts — 真实 JSONB SQL、分页与游标分组
  *
  * [持久踩坑]
@@ -34,11 +35,13 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Brackets } from 'typeorm';
-import { ErrorCode, UserRole } from '@agent-chamber/shared';
+import { Repository, Brackets, EntityManager } from 'typeorm';
+import { excludesRoundtable } from '../../common/services/access-query-topic';
+import { Topic } from '../../database/entities/topic.entity';
+import { ErrorCode, ResourceType, TopicKind, UserRole } from '@agent-chamber/shared';
 import { Event } from '../../database/entities/event.entity';
 import { CreateEventDto } from './dto';
 import { SseService } from '../sse/sse.service';
@@ -103,7 +106,7 @@ export class EventService {
       qb.where('event.cursor > :cursor', { cursor: effectiveCursor });
     }
 
-    // Admin 不过滤事件；未认证或普通 actor 按可访问资源 + 个人事件过滤
+    // Admin 跳过 ACL；未认证或普通 actor 按可访问资源 + 个人事件过滤
     if (actor?.role !== UserRole.ADMIN) {
       const [accessibleTopicIds, accessibleBoardIds, accessibleDocSpaceIds] = await Promise.all([
         this.accessQuery.getAccessibleTopicIds(actor),
@@ -145,38 +148,90 @@ export class EventService {
       }
     }
 
+    // 停用类型在 ACL 的 OR 组外过滤，包括 admin 和本人。看板、任务和文档仍按
+    // 自身授权返回，历史关联 ID 由响应投影隐藏。旧话题事件可能只有 resource_id。
+    const source = `COALESCE(event.topic_id, CASE
+      WHEN event.resource_type = '${ResourceType.TOPIC}' THEN event.resource_id
+      WHEN event.resource_type = '${ResourceType.MESSAGE}' THEN
+        (SELECT m.topic_id FROM messages m WHERE m.id = event.resource_id) END)`;
+    qb.andWhere(
+      `(event.resource_type IN ('${ResourceType.BOARD}', '${ResourceType.TASK}', '${ResourceType.DOC}') OR ${excludesRoundtable(source)})`,
+    );
+
+    // 缺省游标不能过滤掉历史行，只用作空页兜底。先取水位，再读可见行：
+    // 若在空页 SELECT 之后才取 MAX，期间提交的新事件会被消费方永久跳过。
+    const emptyPageCursor = effectiveCursor ?? (await this.resolveMaxCursor());
     const events = await qb.getMany();
 
     /** nextCursor（消费方下一轮直接回传，**恒为数字字符串**，永不为 null）：
      *  - 有事件 → 最后一条的 cursor（本页真实推进到的位点）
      *  - 无事件 → 本次生效的 cursor 值（`'now'` 已解析成当时的 MAX）；连 cursor 都没传
-     *    （= 从最早开始）→ **回库取当前 MAX** 作为锚点，保证下次调用「从现在起」
+     *    （= 从最早开始）→ 返回读取本页之前的全局 MAX，不跳过空页之后刚提交的事件
      *
      * 历史实现这里造的是「当前墙钟微秒串」——在「游标 = DB 序列」的新语义下那是**伪造位点**
      * （可能大于一切真实 cursor，导致消费方永久静默）。故一律改走同源取值 B-52。
      */
-    const nextCursor =
-      events.length > 0
-        ? events[events.length - 1].cursor
-        : (effectiveCursor ?? (await this.resolveMaxCursor()));
+    const nextCursor = events.length > 0 ? events[events.length - 1].cursor : emptyPageCursor;
 
     return { events, nextCursor };
   }
 
-  async create(dto: CreateEventDto) {
+  /** 独立事件沿用先提交、再通知的入口。 */
+  async create(dto: CreateEventDto): Promise<Event> {
+    const saved = await this.save(this.eventRepo, dto);
+    this.publish(saved);
+    return saved;
+  }
+
+  /**
+   * 与业务数据一起写入，只能使用调用方的事务连接。事件 INSERT 会持有发号锁至事务结束，
+   * 所以在其它业务写入和加锁完成后再调用。事务成功返回后，由调用方执行 publish。
+   */
+  async persist(manager: EntityManager, dto: Omit<CreateEventDto, 'cursor'>): Promise<Event> {
+    if (!manager.queryRunner?.isTransactionActive) {
+      throw new Error('Event persistence requires an active transaction');
+    }
+    return this.save(manager.getRepository(Event), dto);
+  }
+
+  private async save(repo: Repository<Event>, dto: CreateEventDto): Promise<Event> {
     // ⚠️ **cursor 不再由应用层造值**（B-52）：旧实现 `Date.now()*1000 + rand(0..999)` 在同毫秒
     // 并发下不单调，消费方的 `cursor > last` 会永久跳过落后者。新语义 = 取值权归 DB 序列
     // `seq_events_cursor`（实体 default + RETURNING，见 event.entity.ts 的 ①）。
     // 这里**只在调用方显式传了非空 cursor 时透传**：空串会触发 PG 22P02（invalid input
     // syntax for type bigint），故 `''` 与「未传」同款处理——整键不落，交给 DB default。
     const { cursor, ...rest } = dto;
-    const event = this.eventRepo.create({
+    // create 与 persist 都先用当前连接检查，再写入并广播。独立资源可继续
+    // 发布事件，但不能用已停用的关联话题授权 SSE 连接或生成通知。
+    const topicId =
+      rest.topicId ?? (rest.resourceType === ResourceType.TOPIC ? rest.resourceId : null);
+    if (
+      topicId &&
+      (await repo.manager.exists(Topic, {
+        where: { id: topicId, kind: TopicKind.ROUNDTABLE },
+        withDeleted: true,
+      }))
+    ) {
+      if (rest.resourceType === ResourceType.TOPIC || rest.resourceType === ResourceType.MESSAGE) {
+        throw new NotFoundException({
+          message: 'Topic not found',
+          code: ErrorCode.TOPIC_NOT_FOUND,
+        });
+      }
+      delete rest.topicId;
+    }
+    const event = repo.create({
       ...rest,
       ...(typeof cursor === 'string' && cursor.length > 0 ? { cursor } : {}),
     });
-    const saved = await this.eventRepo.save(event);
+    return repo.save(event);
+  }
+
+  /** 只发布已提交的行。SSE 与 poll 共享事件 id，断线或漏收后可用 poll 补读去重。 */
+  publish(saved: Event): void {
     // SSE 广播（B-51 修复：载荷顶层带 topicId/boardId/actorId，SseService 按连接 actor 过滤）
     this.sseService.emit({
+      id: saved.id,
       type: saved.eventType,
       resourceType: saved.resourceType,
       resourceId: saved.resourceId,
@@ -199,7 +254,6 @@ export class EventService {
     // **规则 = 每个 void promise 必须自带 `.catch`（或被调函数内部自吞）**（这才是旧"铁规②"的
     // 真正适用面）。本行仍不包 try/catch：落库已成功，emit 的同步段无需兜，防炸依赖上面这条规则。
     this.eventEmitter.emit('event.created', saved);
-    return saved;
   }
 
   /**

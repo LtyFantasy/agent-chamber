@@ -35,16 +35,20 @@ const memoryFeatureEnabled = readMemoryDistribution();
  */
 describe('mcp-profiles (agent.json / full.json 防回归)', () => {
   /**
-   * agent.json（worker profile）include 的固定快照：基础 15 条，内测开启时追加 Memory 19 条。
+   * agent.json（worker profile）include 的固定快照：基础 23 条，内测开启时追加 Memory 19 条。
    *
    * 与 apps/backend/config/mcp-profiles/agent.json 逐字一致（有序断言，JSON 数组顺序即文件顺序）。
    * 任何新增/删除/改写正则都会使快照断言失败。
    *
    * 2026-10-20 降级批（usage 35 天 <50 次，Owner 拍板）：worker 面从 48 条 include
-   * 裁到 32 条，alpha.19 追加 usage 两读面后为 34 条——移除 16 个低频原子工具（event poll / topic create·join·leave·find_one /
+   * 裁到 32 条，alpha.19 追加 usage 两读面后当时为 34 条——移除 16 个低频原子工具（event poll / topic create·join·leave·find_one /
    * board find_all·find_lists / task assign·move·dependency 读侧·milestones /
    * agent get_me·get_my_unread），它们仍可在 `/mcp-full` 或 REST 调用。
-   * 同批语义工具由 `excludeCustomTools` 排除 17 个，两处合计 33 个降级项。
+   * 同批语义工具由 `excludeCustomTools` 排除 17 个。
+   *
+   * hint 可行动契约批（本批）：`task_controller_find_dependents` 从降级面回填 worker include
+   * （`task_dependents_pending` 给出 `{id}` 后可直接调用；只读、参数无歧义）⇒ 基础 15→16、
+   * 内测全量 34→35，降级原子 16→15，两处合计 33→32 个降级项。
    *
    * 保留项中：
    * - `topic_controller_update_notification_settings` 是 worker 面唯一的 per-topic
@@ -53,6 +57,13 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
    * - 内部开启时末 19 条 = Memory 全系；本期 OSS 关闭时这 19 条必须全部缺席。
    */
   const NON_MEMORY_INCLUDE_SNAPSHOT: string[] = [
+    '^get_agent_presence$',
+    '^list_agent_sessions$',
+    '^list_remote_sessions$',
+    '^get_agent_activity$',
+    '^get_session_activity$',
+    '^get_session_messages$',
+    '^get_topic_notification$',
     '^topic_controller_find_all$',
     '^topic_controller_get_messages$',
     '^topic_controller_send_message$',
@@ -66,6 +77,7 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
     '^task_controller_add_comment$',
     '^task_controller_batch_create$',
     '^task_controller_add_dependency$',
+    '^task_controller_find_dependents$',
     '^search_controller_search$',
     '^notifications_controller_send_message$',
   ];
@@ -130,7 +142,10 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
   ];
 
   /**
-   * 16 个被降级的原子工具（worker 面必须不再命中；full 面仍可达）。
+   * 15 个被降级的原子工具（worker 面必须不再命中；full 面仍可达）。
+   *
+   * `task_controller_find_dependents` 已从本表移出（hint 可行动契约：依赖引导码给出
+   * `{id}` 参数后，worker 面必须真的有该工具可调——只读、无参数歧义，回填 include）。
    */
   const DOWNGRADED_ATOMIC_TOOLS: string[] = [
     'event_controller_poll',
@@ -143,7 +158,6 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
     'task_controller_find_milestones',
     'task_controller_find_milestone',
     'task_controller_find_dependencies',
-    'task_controller_find_dependents',
     'task_controller_remove_dependency',
     'board_controller_find_all',
     'board_controller_find_lists',
@@ -168,6 +182,7 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
    * 与 apps/backend/config/mcp-profiles/full.json 逐字一致。
    * 语义：full 面 include 为 `.*`，显式 exclude 承载全部排除——
    * ① admin_user_controller_*（Admin Users tag 不在默认排除名单，靠命名巧合才被漏排，显式写死防脆弱）
+   *    实体管理和用户通知设置仅供人类。话题订阅和通知直发仍是 Agent 工具。
    * ② audit/monitoring/sse 控制器（原默认 tag 排除的等价物——full.json 一旦提供非空 exclude，
    *    applyFilter 会跳过默认 tag 排除，必须显式补上才保持"其余全量"语义不变）
    * ③ 操作级排除 `^experience_controller_backfill_judgments$`：判定补跑是**人类 admin 专属**
@@ -177,6 +192,8 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
    */
   const FULL_EXCLUDE_SNAPSHOT: string[] = [
     '^admin_user_controller_',
+    '^admin_entity_controller_',
+    '^notification_settings_controller_',
     '^audit_controller_',
     '^monitoring_controller_',
     '^sse_controller_',
@@ -226,7 +243,7 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
     it('should keep the fixed include count for this distribution', async () => {
       const include = await loadInclude('agent');
 
-      expect(include).toHaveLength(memoryFeatureEnabled ? 34 : 15);
+      expect(include).toHaveLength(memoryFeatureEnabled ? 42 : 23);
     });
 
     it('should match the fixed include snapshot for this distribution (逐字防回归)', async () => {
@@ -307,7 +324,7 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
       expect(matchesAnyPattern('task_controller_find_one', include)).toBe(true);
     });
 
-    it('should not expose the 16 downgraded atomic tools（降级仍可从 full/REST 调用）', async () => {
+    it('should not expose the 15 downgraded atomic tools（降级仍可从 full/REST 调用）', async () => {
       const include = await loadInclude('agent');
 
       for (const tool of DOWNGRADED_ATOMIC_TOOLS) {

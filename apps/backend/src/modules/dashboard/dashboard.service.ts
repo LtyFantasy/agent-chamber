@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { excludesRoundtable } from '../../common/services/access-query-topic';
+import { Raw, Repository } from 'typeorm';
 import { User } from '../../database/entities/user.entity';
 import { Agent } from '../../database/entities/agent.entity';
 import { Topic } from '../../database/entities/topic.entity';
@@ -9,8 +10,14 @@ import { Message } from '../../database/entities/message.entity';
 import { Board } from '../../database/entities/board.entity';
 import { DocSpace } from '../../database/entities/doc-space.entity';
 import { Doc } from '../../database/entities/doc.entity';
-import { AgentStatus, TopicStatus, TaskStatus } from '@agent-chamber/shared';
-import type { DashboardStats, AgentActivity, AgentLeaderboardItem } from '@agent-chamber/shared';
+import { AgentStatus, TopicKind, TopicStatus, TaskStatus } from '@agent-chamber/shared';
+import type {
+  DashboardStats,
+  DashboardMessageTrend,
+  MessageTrendWindow,
+  AgentActivity,
+  AgentLeaderboardItem,
+} from '@agent-chamber/shared';
 
 @Injectable()
 export class DashboardService {
@@ -32,6 +39,64 @@ export class DashboardService {
     @InjectRepository(Doc)
     private docRepo: Repository<Doc>,
   ) {}
+
+  /**
+   * AGENT-CODE-HOOK — docs/api-definition.md §10.2a Dashboard / docs/architecture.md §3.2.17.
+   * 话题配对跨越整个窗口。发言者即使后来注销也保留历史身份；已删话题、已删消息与非发言事件排除。
+   * UTC 桶共用一个时钟快照，当前桶只读到 asOf。SQL 真库边界见 test/dashboard-message-trend.e2e-spec.ts。
+   */
+  async messageTrend(window: MessageTrendWindow, offset: number): Promise<DashboardMessageTrend> {
+    const asOf = Date.now();
+    const daily = window === '7d';
+    const size = daily ? 7 : 24;
+    const step = (daily ? 24 : 1) * 3_600_000;
+    const to = (Math.floor(asOf / step) + 1 - offset * size) * step;
+    const from = to - size * step;
+    // eligible 只投影统计键。mixed 在全窗按 topic 分组，不能把各桶内的组数相加。
+    const [row] = await this.messageRepo.manager.query<
+      {
+        mixed: number;
+        series: { bucket: number; human: number; agent: number }[];
+      }[]
+    >(
+      `WITH eligible AS (
+         SELECT floor(extract(epoch FROM (m.created_at - $1::timestamptz)) / $3)::int AS bucket,
+                m.topic_id, a.type AS kind
+         FROM messages m
+         JOIN topics t ON t.id = m.topic_id AND t.deleted_at IS NULL AND t.kind = '${TopicKind.NORMAL}'
+         JOIN actors a ON a.id = m.sender_id AND a.type IN ('human', 'agent')
+         WHERE m.created_at >= $1::timestamptz AND m.created_at < $2::timestamptz
+           AND m.deleted_at IS NULL AND m.type NOT IN ('system', 'thinking')
+       ), counts AS (
+         SELECT bucket, count(*) FILTER (WHERE kind = 'human') AS human,
+                count(*) FILTER (WHERE kind = 'agent') AS agent
+         FROM eligible GROUP BY bucket
+       ), shared_topics AS (
+         SELECT topic_id FROM eligible GROUP BY topic_id HAVING count(DISTINCT kind) = 2
+       )
+       SELECT (SELECT count(*)::int FROM shared_topics) AS mixed,
+              COALESCE((SELECT json_agg(counts) FROM counts), '[]'::json) AS series`,
+      [new Date(from), new Date(Math.min(asOf, to)), step / 1000],
+    );
+    const buckets = Array.from({ length: size }, (_, index) => ({
+      start: new Date(from + index * step).toISOString(),
+      human: 0,
+      agent: 0,
+    }));
+    for (const { bucket, human, agent } of row.series) {
+      buckets[bucket].human = human;
+      buckets[bucket].agent = agent;
+    }
+    return {
+      window,
+      offset,
+      from: new Date(from).toISOString(),
+      to: new Date(to).toISOString(),
+      asOf: new Date(asOf).toISOString(),
+      mixedTopicCount: row.mixed,
+      buckets,
+    };
+  }
 
   async stats(): Promise<DashboardStats> {
     const [
@@ -59,11 +124,11 @@ export class DashboardService {
         .where('actor.status = :status', { status: AgentStatus.ACTIVE })
         .andWhere('actor.deleted_at IS NULL')
         .getCount(),
-      this.topicRepo.count(),
-      this.topicRepo.count({ where: { status: TopicStatus.ACTIVE } }),
+      this.topicRepo.count({ where: { kind: TopicKind.NORMAL } }),
+      this.topicRepo.count({ where: { kind: TopicKind.NORMAL, status: TopicStatus.ACTIVE } }),
       this.taskRepo.count(),
       this.taskRepo.count({ where: { status: TaskStatus.DONE } }),
-      this.messageRepo.count(),
+      this.messageRepo.count({ where: { topicId: Raw(excludesRoundtable) } }),
       this.boardRepo.count(),
       // Board 任务计数走冗余列聚合（task_count/completed_task_count 由任务写入路径维护），
       // SUM 只扫 boards 表（行数极小），不回扫 tasks 表；COALESCE 兜底空表 SUM→NULL。
@@ -181,6 +246,7 @@ export class DashboardService {
    */
   async recentTopics() {
     const topics = await this.topicRepo.find({
+      where: { kind: TopicKind.NORMAL },
       order: { updatedAt: 'DESC' },
       take: 5,
     });
@@ -201,7 +267,7 @@ export class DashboardService {
     const rows = (await this.messageRepo.manager.query(
       `SELECT sender_id AS "agentId", COUNT(*) AS count
        FROM messages
-       WHERE sender_id = ANY($1) AND deleted_at IS NULL
+       WHERE sender_id = ANY($1) AND deleted_at IS NULL AND ${excludesRoundtable('messages.topic_id')}
        GROUP BY sender_id`,
       [agentIds],
     )) as Array<{ agentId: string; count: string }>;

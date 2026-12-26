@@ -615,9 +615,10 @@ it('a canceled old detail GET really returning after save cannot roll back the a
   });
 });
 it.each(['success', 'failure'])(
-  'late task A save %s cannot change task B or emit a late callback/toast',
+  'late task A save %s preserves B and publishes only the successful original write fact',
   async (outcome) => {
     const pending = deferred<typeof task>();
+    getTask.mockResolvedValue({ ...task, boardId: 'board-a', listId: 'list-a' });
     (Api.tasks.update as jest.Mock).mockReturnValue(pending.promise);
     const { client } = harness();
     const changed = jest.fn();
@@ -641,7 +642,15 @@ it.each(['success', 'failure'])(
       else pending.reject(new Error('late failure'));
     });
     expect(screen.getByDisplayValue('B draft')).toBeInTheDocument();
-    expect(changed).not.toHaveBeenCalled();
+    if (outcome === 'success')
+      expect(changed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: 'task-a',
+          before: { boardId: 'board-a', listId: 'list-a' },
+          after: { boardId: 'board-a', listId: 'list-a' },
+        }),
+      );
+    else expect(changed).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
     if (outcome === 'success')
       expect(client.getQueryState(['tasks', 'detail', 'task-a'])?.isInvalidated).toBe(true);
@@ -695,4 +704,51 @@ it('double Save clicks share one pending write', async () => {
   fireEvent.click(save);
   fireEvent.click(save);
   await waitFor(() => expect(Api.tasks.update).toHaveBeenCalledTimes(1));
+});
+
+it('comment success marks existing Activity stale without requesting the hidden tab', async () => {
+  const { client, element } = harness();
+  client.setQueryDefaults(['tasks', 'activities'], { staleTime: 300000 });
+  client.setQueryData(['tasks', 'activities', 'task-a'], []);
+  (Api.tasks.getActivities as jest.Mock).mockReset().mockResolvedValue([]);
+  (Api.tasks.addComment as jest.Mock).mockResolvedValue({});
+  render(element());
+  await screen.findByDisplayValue('Server title');
+  fireEvent.click(screen.getByRole('tab', { name: 'tasks.tab.activities' }));
+  expect(Api.tasks.getActivities).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('tab', { name: 'tasks.tab.comments' }));
+  fireEvent.change(screen.getByPlaceholderText('tasks.comment.placeholder'), {
+    target: { value: 'Progress update' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'common.submit' }));
+  await waitFor(() =>
+    expect(client.getQueryState(['tasks', 'activities', 'task-a'])?.isInvalidated).toBe(true),
+  );
+  expect(Api.tasks.getActivities).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('tab', { name: 'tasks.tab.activities' }));
+  await waitFor(() => expect(Api.tasks.getActivities).toHaveBeenCalledTimes(1));
+});
+
+it('a terminal-state save stales existing relation summaries without fetching hidden tabs', async () => {
+  const { client, element } = harness();
+  client.setQueryData(['tasks', 'dependencies', 'previous-task'], { blocks: [], dependsOn: [] });
+  client.setQueryData(['tasks', 'blockers', 'previous-task'], []);
+  render(element());
+  await screen.findByDisplayValue('Server title');
+  fireEvent.change(screen.getByRole('option', { name: 'tasks.status.todo' }).parentElement!, {
+    target: { value: 'done' },
+  });
+  (Api.tasks.update as jest.Mock).mockResolvedValue({
+    ...task,
+    status: 'done',
+    updatedAt: nextToken,
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  await waitFor(() =>
+    expect(client.getQueryState(['tasks', 'blockers', 'previous-task'])?.isInvalidated).toBe(true),
+  );
+  expect(client.getQueryState(['tasks', 'dependencies', 'previous-task'])?.isInvalidated).toBe(
+    true,
+  );
+  expect(Api.tasks.getDependencies).not.toHaveBeenCalled();
 });

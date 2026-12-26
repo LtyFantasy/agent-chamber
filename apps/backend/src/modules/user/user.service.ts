@@ -47,6 +47,11 @@
  *         修复：select 显式包含 actor.displayName / actor.avatarUrl。
  *         见 memory/2026-07-02.md §1
  *
+ * [关联代码]
+ *   - dto/admin-entity-query.dto.ts + admin-entity.service.ts — GET /admin/entities
+ *     （人类 + Agent 统一目录）；本文件的 findDirectoryUsersByIds / toDirectoryItem
+ *     是该目录的**人类侧取数与投影**，与 toProfile 共用字段事实但不含 preferences
+ *
  * [修改检查]
  *   □ 已读 [设计文档] 确认修改符合设计意图
  *   □ 如果设计文档已过时，同步更新文档（铁律 #11）
@@ -72,6 +77,8 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import type { PaginatedResponse, User as UserDto } from '@agent-chamber/shared';
+import type { AdminHumanEntityItem } from '@agent-chamber/shared';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 import { CreateUserByAdminDto } from './dto/create-user-by-admin.dto';
 import { UpdateUserByAdminDto } from './dto/update-user-by-admin.dto';
 import { AuditService } from '../audit/audit.service';
@@ -277,16 +284,13 @@ export class UserService {
 
     const [users, total] = await qb.getManyAndCount();
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items: users.map((user) => this.toProfile(user)),
+    // 信封构造单源（B0801 契约收口：7 键统一由 builder 产出，本节不再手抄字面量）
+    return buildPaginatedResponse(
+      users.map((user) => this.toProfile(user)),
       total,
       page,
       pageSize,
-      totalPages,
-      hasNext: page < totalPages,
-      hasPrev: page > 1,
-    };
+    );
   }
 
   /**
@@ -339,16 +343,31 @@ export class UserService {
       role: user.role,
     }));
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items,
-      total,
-      page,
-      pageSize,
-      totalPages,
-      hasNext: page < totalPages,
-      hasPrev: page > 1,
-    };
+    // 信封构造单源（B0801 契约收口：7 键统一由 builder 产出，本节不再手抄字面量）
+    return buildPaginatedResponse(items, total, page, pageSize);
+  }
+
+  /**
+   * 按 id 批量取人类账号（admin 实体目录的人类侧取数面）。
+   *
+   * `innerJoinAndSelect` 而非 `leftJoinAndSelect`：软删标记只在 actors 行上，
+   * TypeORM 把软删条件塞进 LEFT JOIN 的 ON 子句，左连接下软删 actor 的行不会丢
+   * （actor 列全 NULL，显式 `deleted_at IS NULL` 被 NULL 空虚满足）。
+   * 详见 findAll 处的 LEFTJOIN-SOFTDEL 说明。
+   *
+   * 空数组短路：`IN ()` 在 PG 是语法错误，且 admin 目录常常拿到全 agent 的一页。
+   *
+   * @param ids 人类 actor id 列表（= users.id）
+   * @returns user 实体数组（含 actor；空入参 → 空数组）
+   */
+  async findDirectoryUsersByIds(ids: string[]): Promise<User[]> {
+    if (ids.length === 0) return [];
+    return this.userRepo
+      .createQueryBuilder('user')
+      .innerJoinAndSelect('user.actor', 'actor')
+      .where('actor.deleted_at IS NULL')
+      .andWhere('user.id IN (:...ids)', { ids })
+      .getMany();
   }
 
   /**
@@ -562,6 +581,34 @@ export class UserService {
       .andWhere('actor.deleted_at IS NULL')
       .getCount();
     return count > 0;
+  }
+
+  /**
+   * 人类条目的窄投影（GET /admin/entities 的 human 行）。
+   *
+   * 复用 {@link toProfile} 作为字段事实单源（displayName 回落 username、status 走 actor
+   * getter 等规则不重抄），但对外形状有两点刻意差异：
+   * - 头像键名统一成 `avatarUrl`（agent 条目同名，前端不必按 kind 分支取字段）；
+   * - **不含 preferences**（个人偏好不属于目录信息）。
+   *
+   * @param user 已加载 actor 的 User 实体
+   * @param agentCount 该用户名下未软删的 Agent 数（调用方批量统计）
+   * @returns 目录 human 条目
+   */
+  toDirectoryItem(user: User, agentCount: number): AdminHumanEntityItem {
+    const profile = this.toProfile(user);
+    return {
+      kind: 'human',
+      id: profile.id,
+      name: profile.name,
+      email: profile.email,
+      role: profile.role,
+      status: profile.status,
+      avatarUrl: profile.avatar ?? null,
+      createdAt: profile.createdAt,
+      lastLoginAt: profile.lastLoginAt,
+      agentCount,
+    };
   }
 
   private toProfile(user: User) {

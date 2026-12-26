@@ -1,0 +1,50 @@
+{
+  "version": "2.0.0",
+  "channels": {
+    "windows-x64": {
+      "publicKey": "MCowBQYDK2VwAyEAmBWcNM2tWCY+FK8ppRZpFm7B/0wSZD0tgqZ0Afp3Iz4=",
+      "manifest": {
+        "schema": 1,
+        "platform": "win32-x64",
+        "version": "2.0.6",
+        "bytes": 10723840,
+        "sha256": "7079cb0dbb07bfb4457b0d8989410da13c51f4644c3b83e068450be54a8abdc4",
+        "signature": "tN0rpcxx6htg+gUUUoJcfAptXEmuZafqngjkrVYd1/G9pS4IdEGLwEwlMZIhyjcHMryHHHv8t2v9KFCMNEiaDA=="
+      },
+      "sdk": {
+        "bytes": 24148459,
+        "sha256": "bb7a80570f18be82dfd90b57ba35ad27c8d0651d0c56a15d868aa5f72ec0ea11"
+      }
+    },
+    "linux-x64": {
+      "publicKey": "MCowBQYDK2VwAyEAvCKsSy/MiuytGL3cxxpbohum9HzLG98qgr6Rw2Q8tvU=",
+      "manifest": {
+        "schema": 1,
+        "platform": "linux-x64",
+        "version": "2.0.6",
+        "bytes": 10834680,
+        "sha256": "f3a56c7645b4f9fae6784886130f55ccbbea6b845b6b5143409db2e24d3056be",
+        "signature": "Xi3LnzZp9cWZO0ULPXqRsL+rXlu3BpURhXbutrvkcYzhk5KwjwEh3unruSHn3v2Y/vOKEmhrHsbwgcxpvQ8kAA=="
+      },
+      "sdk": {
+        "bytes": 34755625,
+        "sha256": "1785cb752a8e2ecb5096a2ce1bd8106732f9d330a3439258f950633847b03baa"
+      }
+    },
+    "macos-arm64": {
+      "publicKey": "MCowBQYDK2VwAyEAX3VMazEd3YH5Z+iBXuLy3ioYKsqUzUwPoZAj4jypAR4=",
+      "manifest": {
+        "schema": 1,
+        "platform": "darwin-arm64",
+        "version": "2.0.6",
+        "bytes": 10785488,
+        "sha256": "d989fd24fc0a7ed1d18345e5bdc3da067a751f7f12725f967362deb399cc8233",
+        "signature": "FSr+thk1073d+D5QvQYbVfqW+yXHLaQXO5dPcW1xXw1TGUyivFHXjisY43FhBtFrXK7J7ZjA+X2vi40FGIpyBA=="
+      },
+      "sdk": {
+        "bytes": 18514078,
+        "sha256": "5d85ed58fbd3d5ca1825c2f9b2ec0d01bfe92751d291e1bac22dd300121f5dcf"
+      }
+    }
+  }
+}

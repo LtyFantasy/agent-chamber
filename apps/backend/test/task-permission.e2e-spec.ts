@@ -87,11 +87,13 @@ describe('TaskController permission (e2e, B-58)', () => {
     mockRepos.BoardList.createQueryBuilder = jest.fn((...args: any[]) => {
       const qb = baseBoardListQb(...args);
       qb.getOne.mockImplementation(async () =>
-        listReloadQueue.length === 0
-          ? null
-          : listReloadQueue.length === 1
-            ? listReloadQueue[0]
-            : listReloadQueue.shift(),
+        qb.setLock.mock.calls.length
+          ? mockRepos.BoardList.findOne({ where: { id: qb.where.mock.calls.at(-1)?.[1]?.id } })
+          : listReloadQueue.length === 0
+            ? null
+            : listReloadQueue.length === 1
+              ? listReloadQueue[0]
+              : listReloadQueue.shift(),
       );
       return qb;
     });
@@ -242,6 +244,70 @@ describe('TaskController permission (e2e, B-58)', () => {
       role: opts.memberRole ?? 'editor',
     });
   };
+
+  describe('GET /tasks/:id edit permission', () => {
+    const detail = () =>
+      request(app.getHttpServer())
+        .get(`/tasks/${taskId}`)
+        .set('Authorization', `Bearer ${authToken}`);
+    const detailWithPermission = () => detail().query({ includeEditPermission: 'true' });
+
+    it('omits canEdit unless requested and rejects malformed boolean values', async () => {
+      mockMemberTaskContext();
+
+      const defaultResult = await detail().expect(200);
+      const falseResult = await detail().query({ includeEditPermission: 'false' }).expect(200);
+      expect(defaultResult.body.data).not.toHaveProperty('canEdit');
+      expect(falseResult.body.data).toEqual(defaultResult.body.data);
+      await detail().query({ includeEditPermission: 'yes' }).expect(400);
+      await detail().query('includeEditPermission=true&includeEditPermission=false').expect(400);
+    });
+
+    it('returns canEdit for a board editor', async () => {
+      mockMemberTaskContext();
+      const res = await detailWithPermission().expect(200);
+      expect(res.body.data.canEdit).toBe(true);
+    });
+
+    it('returns canEdit for the board creator without a membership row', async () => {
+      mockNonMemberTaskContext();
+      mockListReload(makeList({ board: makeActorOwnedBoard() }));
+      const res = await detailWithPermission().expect(200);
+      expect(res.body.data.canEdit).toBe(true);
+    });
+
+    it('returns canEdit when the human owns the board creator agent', async () => {
+      mockNonMemberTaskContext();
+      mockListReload(makeList({ board: makePrivateBoard({ creatorType: 'agent' }) }));
+      mockRepos.Agent.exists.mockResolvedValue(true);
+
+      const res = await detailWithPermission().expect(200);
+      expect(res.body.data.canEdit).toBe(true);
+      expect(mockRepos.Agent.exists).toHaveBeenCalledWith({
+        where: { id: otherCreatorId, ownerId: effectiveActorId },
+      });
+    });
+
+    it('returns canEdit false to a read-only member whose PATCH is forbidden', async () => {
+      mockMemberTaskContext({ memberRole: 'member' });
+      const res = await detailWithPermission().expect(200);
+      expect(res.body.data.canEdit).toBe(false);
+
+      const rejected = await request(app.getHttpServer())
+        .patch(`/tasks/${taskId}`)
+        .set('Authorization', `Bearer ${authToken}`)
+        .send({ title: 'should not persist' })
+        .expect(403);
+      expect(rejected.body.code).toBe(ErrorCode.PERMISSION_DENIED);
+    });
+
+    it('returns the existing 404 when the requested task is missing', async () => {
+      mockRepos.Task.findOne.mockResolvedValue(null);
+      const res = await detailWithPermission().expect(404);
+      expect(res.body.code).toBe(ErrorCode.TASK_NOT_FOUND);
+      expect(res.body.data).toBeNull();
+    });
+  });
 
   // ==================== 非成员拒绝（每个补挂端点至少一条） ====================
 
@@ -576,10 +642,11 @@ describe('TaskController permission (e2e, B-58)', () => {
     mockMemberTaskContext();
     mockRepos.Task.findOne.mockResolvedValue(makeTask());
     mockRepos.TaskDependency.createQueryBuilder.mockReturnValue({
-      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      select: jest.fn().mockReturnThis(),
+      innerJoin: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
-      getMany: jest.fn().mockResolvedValue([]),
+      getRawMany: jest.fn().mockResolvedValue([]),
     });
 
     return request(app.getHttpServer())
@@ -598,23 +665,26 @@ describe('TaskController permission (e2e, B-58)', () => {
   // 「service 单测绿但接线错了」这一类问题：跨板门的四个调用点分落 task.service /
   // board.service，各自的单测会把对方的门 mock 掉，**接错不会红**，只有过 HTTP 才证明得了。
 
-  it('私有板非成员 assignee：GET /tasks/:id → 404（F4-2：被指派不是授权来源）', async () => {
-    mockRepos.Board.findOne.mockResolvedValue(makePrivateBoard());
-    mockRepos.BoardList.findOne.mockResolvedValue(makeList());
-    mockListReload(makeList());
-    // 当前 actor 就是 assignee（必须用 effectiveActorId，否则这条退化成普通"非成员"用例），
-    // 但既非成员也非 creator ⇒ read 都不成立 ⇒ 404
-    mockRepos.Task.findOne.mockResolvedValue(makeTask({ assigneeId: effectiveActorId }));
-    mockRepos.BoardMember.findOne.mockResolvedValue(null);
+  it.each(['', '?includeEditPermission=true'])(
+    '私有板非成员 assignee：GET /tasks/:id%s → 404（F4-2）',
+    async (query) => {
+      mockRepos.Board.findOne.mockResolvedValue(makePrivateBoard());
+      mockRepos.BoardList.findOne.mockResolvedValue(makeList());
+      mockListReload(makeList());
+      // 当前 actor 确实是 assignee，但既非成员也非创建者，读取仍返回 404。
+      mockRepos.Task.findOne.mockResolvedValue(makeTask({ assigneeId: effectiveActorId }));
+      mockRepos.BoardMember.findOne.mockResolvedValue(null);
 
-    return request(app.getHttpServer())
-      .get(`/tasks/${taskId}`)
-      .set('Authorization', `Bearer ${authToken}`)
-      .expect(404)
-      .expect((res: any) => {
-        expect(res.body.code).toBe(ErrorCode.TASK_NOT_FOUND);
-      });
-  });
+      return request(app.getHttpServer())
+        .get(`/tasks/${taskId}${query}`)
+        .set('Authorization', `Bearer ${authToken}`)
+        .expect(404)
+        .expect((res: any) => {
+          expect(res.body.code).toBe(ErrorCode.TASK_NOT_FOUND);
+          expect(res.body.data).toBeNull();
+        });
+    },
+  );
 
   it('私有板非成员 assignee：PATCH /tasks/:id → 403（write 合取 boardRead）', async () => {
     mockRepos.Board.findOne.mockResolvedValue(makePrivateBoard());
@@ -635,6 +705,12 @@ describe('TaskController permission (e2e, B-58)', () => {
 
   it('非 editor 成员 assignee：PATCH /tasks/:id → 200（assignee ∧ boardRead 成立）', async () => {
     mockNonEditorMemberContext();
+
+    const detail = await request(app.getHttpServer())
+      .get(`/tasks/${taskId}?includeEditPermission=true`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200);
+    expect(detail.body.data.canEdit).toBe(true);
 
     return request(app.getHttpServer())
       .patch(`/tasks/${taskId}`)
@@ -667,6 +743,28 @@ describe('TaskController permission (e2e, B-58)', () => {
           expect(res.body.data.listId).toBe(otherListId);
         })
     );
+  });
+
+  it('move accepts a stable anchor over HTTP and rejects null anchors as a format error', async () => {
+    mockNonEditorMemberContext();
+    mockListLookupById({
+      [listId]: makeList({ id: listId, board: makePrivateBoard() }),
+      [otherListId]: makeList({ id: otherListId, boardId, board: makePrivateBoard() }),
+    });
+    mockRepos.Task.find.mockResolvedValue([makeTask({ id: otherTaskId, listId: otherListId })]);
+    await request(app.getHttpServer())
+      .post(`/tasks/${taskId}/move`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ listId: otherListId, beforeTaskId: null })
+      .expect(400);
+    await request(app.getHttpServer())
+      .post(`/tasks/${taskId}/move`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .send({ listId: otherListId, beforeTaskId: otherTaskId })
+      .expect(201)
+      .expect((res: any) =>
+        expect(res.body.data).toMatchObject({ listId: otherListId, position: 0 }),
+      );
   });
 
   it('跨板 move 进无权私有板 → 403（目标板 write 门）', async () => {
@@ -776,6 +874,7 @@ describe('TaskController permission (e2e, B-58)', () => {
       }),
     });
 
+    mockRepos.Task.find.mockResolvedValue([{ id: otherTaskId, listId }]);
     return request(app.getHttpServer())
       .delete(`/boards/lists/${listId}`)
       .set('Authorization', `Bearer ${authToken}`)
@@ -798,9 +897,10 @@ describe('TaskController permission (e2e, B-58)', () => {
       .post(`/boards/lists/${listId}/reorder`)
       .set('Authorization', `Bearer ${authToken}`)
       .send({ tasks: [{ id: otherTaskId, position: 0 }] })
-      .expect(201);
+      .expect(404);
 
-    // 写入循环用 taskRepo.update（TypeORM UPDATE 不追加 deleted_at IS NULL）⇒ 判定查询
+    // 缺失任务现在拒绝整批，预读仍必须 withDeleted 以保证权限判据覆盖软删输入。
+    // 判定查询
     // 必须 withDeleted，否则软删任务 id 会漏门（HTTP 层再钉一次，与 board.service 单测双保险）
     expect(mockRepos.Task.find).toHaveBeenCalledWith(
       expect.objectContaining({ withDeleted: true }),
@@ -850,17 +950,22 @@ describe('TaskController permission (e2e, B-58)', () => {
 
   it('PATCH /tasks/:id - 带 expectedUpdatedAt（与库内一致）→ 200（DTO 接收面 + 锁路径放行）', async () => {
     mockMemberTaskContext();
-    mockLockedRowRead(makeTask());
+    mockLockedRowRead(makeTask({ dueDate: new Date('2027-01-12T08:00:00.000Z') }));
 
     return (
       request(app.getHttpServer())
         .patch(`/tasks/${taskId}`)
         .set('Authorization', `Bearer ${authToken}`)
         // 与 makeTask() 的 updatedAt（2024-01-01）逐字一致 = GET 详情后原样回传的形态
-        .send({ title: 'renamed via lock', expectedUpdatedAt: '2024-01-01T00:00:00.000Z' })
+        .send({
+          title: 'renamed via lock',
+          dueDate: null,
+          expectedUpdatedAt: '2024-01-01T00:00:00.000Z',
+        })
         .expect(200)
         .expect((res: any) => {
           expect(res.body.data.title).toBe('renamed via lock');
+          expect(res.body.data.dueDate).toBeNull();
           // 锁 token 非实体字段：不得经 toPlain() 展开泄漏进响应
           expect(res.body.data.expectedUpdatedAt).toBeUndefined();
         })

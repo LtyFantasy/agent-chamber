@@ -1,6 +1,21 @@
+/**
+ * =============================================================================
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * =============================================================================
+ * [功能概念] 任务列表筛选输入
+ * [代码职责] 校验完整筛选格式；未设置里程碑与具体里程碑互斥由 Service 判定。
+ * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.3b、§7.10、§7.29；docs/spec.md Task。
+ * [修改检查]
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
+ * =============================================================================
+ */
 import {
   IsOptional,
   IsString,
+  IsBoolean,
   IsUUID,
   IsArray,
   IsInt,
@@ -15,6 +30,10 @@ import {
 import { Type, Transform } from 'class-transformer';
 import { TaskStatus, QueryTaskInput } from '@agent-chamber/shared';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+
+// URL 查询传一个字符串。枚举只限制单项，不能把整个 CSV 限成单选框。
+const statusChoice = Object.values(TaskStatus).join('|');
+export const TASK_STATUS_FILTER_PATTERN = `^(?:all|(?:${statusChoice})(?:,(?:${statusChoice}))*)?$`;
 
 /**
  * 自定义校验：status 必须是合法 TaskStatus、TaskStatus 数组或特殊值 'all'
@@ -70,6 +89,16 @@ export class QueryTaskDto implements QueryTaskInput {
   })
   milestoneId?: string;
 
+  /** Strict parsing avoids treating the query string "false" as true. */
+  @IsOptional()
+  @IsBoolean()
+  @Transform(({ value }) => (value === 'true' ? true : value === 'false' ? false : value))
+  @ApiPropertyOptional({
+    description: 'Only tasks without a milestone; mutually exclusive with milestoneId',
+    type: Boolean,
+  })
+  withoutMilestone?: boolean;
+
   @IsOptional()
   @IsTaskStatusOrAll()
   @Transform(({ value }) => {
@@ -79,7 +108,8 @@ export class QueryTaskDto implements QueryTaskInput {
     return parts.length === 1 ? parts[0] : parts;
   })
   @ApiPropertyOptional({
-    enum: [...Object.values(TaskStatus), 'all'],
+    type: String,
+    pattern: TASK_STATUS_FILTER_PATTERN,
     description:
       'Filter by task status. Supports a single value, comma-separated values, or "all". Accepted values: backlog, todo, in_progress, review, done, blocked, archived, all. Omit to not filter (return all statuses). Note: differs from GET /boards/:id/lists/:listId/tasks which defaults to backlog+in_progress.',
     example: 'todo,in_progress',
@@ -146,17 +176,18 @@ export class QueryTaskDto implements QueryTaskInput {
 
   /**
    * 排序方式（opt-in，默认 createdAt 不变）：
-   * - createdAt：创建时间倒序（默认，web 看板分页依赖，前端不重排）
+   * - createdAt：创建时间倒序（默认），再按 id ASC 稳定分页
+   * - position：完整列位置 ASC、createdAt DESC、id ASC（Board 列读取）
    * - statusPriority：状态优先级 in_progress > todo > blocked > backlog > 其余
    *   （review/done/archived 恒末位），次键 updatedAt DESC，第三键 id ASC 兜底稳定分页
    */
   @IsOptional()
-  @IsIn(['createdAt', 'statusPriority'])
+  @IsIn(['createdAt', 'statusPriority', 'position'])
   @ApiPropertyOptional({
-    enum: ['createdAt', 'statusPriority'],
+    enum: ['createdAt', 'statusPriority', 'position'],
     description:
-      'Sort order. createdAt (default): newest first. statusPriority: in_progress > todo > blocked > backlog > others (review/done/archived always last), then updatedAt DESC, then id ASC for stable pagination.',
+      'createdAt (default): createdAt DESC/id ASC. position: position ASC/createdAt DESC/id ASC. statusPriority: status group, updatedAt DESC/id ASC. Search rank precedes createdAt/statusPriority ordering.',
     example: 'statusPriority',
   })
-  sort?: 'createdAt' | 'statusPriority';
+  sort?: 'createdAt' | 'statusPriority' | 'position';
 }

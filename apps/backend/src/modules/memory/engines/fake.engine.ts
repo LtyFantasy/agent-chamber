@@ -11,6 +11,7 @@
  *   - 五个**投影读面**的内存实现（alpha.5 的 graph / detail / history / representation +
  *     alpha.6 的 relations）+ **usage 两读面**：由同一份 `memories` 确定性派生（图 / 梯 / 史 / 正文 / 关系建议
  *     五者必须自洽）
+ *   - fake 不形成群，目录为空，群详情统一为未找到。
  *   - `healthCheck()`：**恒 ok**（进程内替身没有"存储不可用"这一态；探针失败面由
  *     `ScriptedEngine` 与 tracker/probe 单测覆盖）
  *   - `reset()`：测试夹具（`beforeEach` 清空；**不对外暴露任何 HTTP 语义**）
@@ -83,6 +84,10 @@ import type {
   HumentLadderSlot,
   HumentMemoryGraphView,
   HumentMemoryGraphViewQuery,
+  HumentMemoryGroupDirectory,
+  HumentMemoryGroupDirectoryQuery,
+  HumentMemoryGroupView,
+  HumentMemoryGroupViewQuery,
   HumentMemoryRelations,
   HumentMemoryRepresentation,
   HumentMemoryViewDetail,
@@ -118,6 +123,8 @@ import type {
   MemoryReadResult,
   MemoryRecallResult,
   NominateMemoryInput,
+  StoredAdmissionInput,
+  MemoryStoredAdmission,
   RecallMemoryInput,
 } from './memory-engine.interface';
 
@@ -225,6 +232,8 @@ function notFound(what: string, latencyMs = 0): MemoryEngineResult<never> {
  */
 export class FakeEngine implements MemoryEngine {
   readonly name: MemoryEngineName = 'fake';
+  /** Test engine deployment identity; no Hument opaque ID algorithm is reproduced. */
+  readonly namespace = 'fake:in-process';
 
   /** 提名幂等表（键 = `chamber-<账本id>`） */
   private readonly nominations = new Map<string, FakeNominationRecord>();
@@ -245,6 +254,31 @@ export class FakeEngine implements MemoryEngine {
     this.nominations.clear();
     this.memories.clear();
     this.corrections.clear();
+  }
+
+  /** Default fake has no acknowledged unknown jobs; dedicated fixtures must explicitly supply that history. */
+  async reformNomination(
+    _target: MemoryEngineTarget,
+    _input: { nominationId: string; operationKey: string },
+  ): Promise<MemoryEngineResult<MemoryNominationResult>> {
+    return {
+      ok: false,
+      failure: {
+        kind: 'http',
+        httpStatus: 409,
+        engineCode: 'formation_state_conflict',
+        message: 'No acknowledged unknown parent in this fixture.',
+        latencyMs: 0,
+      },
+    };
+  }
+
+  /** No fake acknowledgement is invented for a job that this engine never made unknown. */
+  async inspectFormation(
+    _target: MemoryEngineTarget,
+    _jobId: string,
+  ): Promise<MemoryEngineResult<Record<string, unknown>>> {
+    return notFound('formation');
   }
 
   /**
@@ -345,6 +379,14 @@ export class FakeEngine implements MemoryEngine {
     for (const record of this.nominations.values()) {
       if (record.nominationId === memory.nominationId) return { ok: true, value: record.result };
     }
+    return notFound('nomination');
+  }
+
+  /** Fake has no immutable original admission store; never invent producer or admission proof. */
+  async inspectStoredAdmission(
+    _target: MemoryEngineTarget,
+    _input: StoredAdmissionInput,
+  ): Promise<MemoryEngineResult<MemoryStoredAdmission>> {
     return notFound('nomination');
   }
 
@@ -621,6 +663,23 @@ export class FakeEngine implements MemoryEngine {
         redaction: 'memory-projection-safe-v1',
       },
     };
+  }
+
+  /** Fake 只有独立记忆，不合成群或成员归属。 */
+  async getGroupDirectory(
+    _target: MemoryEngineTarget,
+    _query: HumentMemoryGroupDirectoryQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupDirectory>> {
+    return { ok: true, value: { groups: [], group_page: { next_cursor: '' } } };
+  }
+
+  /** Fake 没有可读取的群。 */
+  async getGroupView(
+    _target: MemoryEngineTarget,
+    _groupId: string,
+    _query: HumentMemoryGroupViewQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupView>> {
+    return notFound('group');
   }
 
   /** 单条记忆的分节详情 + 五槽分辨率阶梯（GET；只读） */

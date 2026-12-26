@@ -16,6 +16,7 @@
  *     `createLedgerRow` 顺手接收 `correctionTargetMemoryId` 落库（续跑同参的锚点）
  *
  * [权威文档]
+ *   - 线上 DocSpace DEPLOY.md 的 Memory 自动启动恢复暂停；docs/spec.md §3.2.32 的配置开关。
  *   - 线上 DocSpace docs/api-definition.md §19 — 形成、更正、重试与项目冲突合同
  *   - docs/architecture.md §3.2.14 / docs/spec.md §3.2.32 — 数据身份短锁协议与状态不变量
  *
@@ -55,6 +56,10 @@
  *     （R1/R9/R12）；`nominatorType=system` 与真孤儿一律空值对（消费方退 id 前 8 位）。
  *   - **`recovery_path` 不在账本表上**（它在 `memory_formation_events`），故账本投影的
  *     `recoveryPath` 由 `latestRecoveryPaths` **一次批量查**得出（禁止逐行查 = N+1）。
+ *   - **独立运维暂停**：`MEMORY_STARTUP_RECOVERY_ENABLED=false` 只短路 bootstrap hook，
+ *     不得放入共享 runStartupScan/resumeProject；显式 recover/费用与来源权限保持原合同。
+ *   - 原 active rejected 普通父行的 full 读面给显式 retry_rejected 费用确认提示；
+ *     不认证 Hub 准入资格，不改变 metadata 或 correction，已有 operation 由冻结快照覆盖。
  *   - **启动扫描 = fire-and-forget**：`onApplicationBootstrap` 里 `void ...catch()`，
  *     **绝不允许**扫描失败阻断应用启动（memory 是可选增强）；GET 路径**零副作用**。
  *   - **更正目标三优先级回退链**（`completeCorrectionLink`）：调用方直传 > 新行落库
@@ -89,9 +94,18 @@ import {
   Injectable,
   Logger,
   OnApplicationBootstrap,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
+import { MemoryReformationExecution } from '../../database/entities/memory-reformation-execution.entity';
+import {
+  effectiveAdmissionParent,
+  effectiveAdmissionParentSql,
+  mergeAdmissionProof,
+} from './memory-admission-proof';
+import { buildNominationIdempotencyKey } from './engines/hument.engine';
+import { MemoryReformationService, admissionPayloadDigest } from './memory-reformation.service';
 import {
   ErrorCode,
   ActorType,
@@ -105,6 +119,11 @@ import {
   type MemoryFormationState,
   type MemoryUnavailableReason,
 } from '@agent-chamber/shared';
+import {
+  MEMORY_CONFIG,
+  MEMORY_ENGINE_FALLBACK,
+  type MemoryConfig,
+} from '../../config/memory.config';
 import { MemoryProject } from '../../database/entities/memory-project.entity';
 import {
   MemoryNomination,
@@ -155,6 +174,7 @@ import {
   MEMORY_RECOVERY_SCAN_LIMIT,
   MEMORY_SOURCE_REFS_MAX,
   memoryNominationConflict,
+  MEMORY_HINT,
   memoryNominationNotFound,
   memoryProjectConflict,
   memoryProjectNotFound,
@@ -175,6 +195,7 @@ import type {
   MemorySourceRefDto,
   NominateMemoryDto,
   QueryNominationsDto,
+  RetryMemoryNominationDto,
 } from './dto/nomination.dto';
 
 const logger = new Logger('MemoryFormation');
@@ -236,6 +257,10 @@ const NO_NOMINATOR_LABEL: MemoryNominatorLabel = Object.freeze({
 
 /** 一次形成尝试的产物（`correction` 服务复用） */
 export interface FormationAttemptOutcome {
+  /** Literal original-key evidence, absent for incomplete/legacy engine receipts. */
+  admissionProof?: Record<string, unknown>;
+  /** Original parent job receipt, never overwritten by child. */
+  engineJobId?: string;
   formationState: MemoryFormationState;
   recoveryPath: MemoryRecoveryPath | null;
   /** 采纳的引擎记忆 id（仅 committed 非空） */
@@ -294,6 +319,11 @@ export class MemoryFormationService implements OnApplicationBootstrap {
     // 与 agent 名回退链都收口在 ActorProfileService，见 resolveNominatorLabels）
     private readonly actorProfiles: ActorProfileService,
     @Inject(MEMORY_ENGINE_TOKEN) private readonly engine: MemoryEnginePort | null,
+    @Optional() private readonly reformation?: MemoryReformationService,
+    /** Existing config token/fallback; only the automatic lifecycle hook consumes this independent pause. */
+    @Optional()
+    @Inject(MEMORY_CONFIG)
+    private readonly memoryConfig: MemoryConfig = MEMORY_ENGINE_FALLBACK,
   ) {}
 
   /**
@@ -302,6 +332,13 @@ export class MemoryFormationService implements OnApplicationBootstrap {
    * 失败只打 warn：memory 是可选增强，扫描失败不得影响应用启动。
    */
   onApplicationBootstrap(): void {
+    if (this.memoryConfig.startupRecoveryEnabled === false) {
+      // Fixed safe INFO lets operators verify the actual PID's automatic-scan pause without exposing Source/key/body.
+      logger.log(
+        'automatic startup memory recovery disabled (MEMORY_STARTUP_RECOVERY_ENABLED=false)',
+      );
+      return;
+    }
     if (this.engine === null) return;
     void this.runStartupScan()
       .then((summary) => {
@@ -380,6 +417,8 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       sourceLocators: prepared.sourceLocators,
     });
     await this.applyAttempt(project, row, outcome, 0);
+    const current = await this.reformation?.response(actor, project, row);
+    if (current) return current;
     return this.toHttpResult(project, row, {
       replay: false,
       recoveryPath: outcome.recoveryPath,
@@ -390,7 +429,12 @@ export class MemoryFormationService implements OnApplicationBootstrap {
   }
 
   /** 单行显式续跑（`POST /memory/nominations/:id/retry`） */
-  async retry(actor: UnifiedActor, ledgerId: string): Promise<FormationHttpResult> {
+  async retry(
+    actor: UnifiedActor,
+    ledgerId: string,
+    dto: RetryMemoryNominationDto = {},
+  ): Promise<FormationHttpResult> {
+    this.reformation?.validate(dto);
     const row = await this.findLedgerOrThrow(ledgerId);
     const project = await this.projectService.findProjectOrThrow(row.projectId);
     if (project.status !== MEMORY_PROJECT_STATUS.ACTIVE) {
@@ -415,6 +459,9 @@ export class MemoryFormationService implements OnApplicationBootstrap {
         { ledgerId, formationState: row.formationState },
       );
     }
+
+    const explicit = await this.reformation?.retry(actor, project, row, dto);
+    if (explicit) return explicit;
 
     // 中断的更正：新行已 committed 但 correct 未落地 ⇒ 续跑的其实是 correct（§6"中断同参续跑"）。
     // ⚠️ 这里**不直传** oldMemoryId（续跑拿不到首跑的 DTO）：目标取自新行落库的
@@ -447,6 +494,8 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       sourceLocators: this.locatorsOf(row),
     });
     await this.applyAttempt(project, row, outcome, retryCount);
+    const current = await this.reformation?.response(actor, project, row);
+    if (current) return current;
     return this.toHttpResult(project, row, {
       replay: false,
       recoveryPath: outcome.recoveryPath,
@@ -544,6 +593,9 @@ export class MemoryFormationService implements OnApplicationBootstrap {
     // 提名者归属**一次批量解析**（禁逐行查 = N+1；两档投影都给，见 resolveNominatorLabels）
     const nominatorLabels = await this.resolveNominatorLabels(rows);
 
+    const executionViews = !metadataOnly
+      ? await this.reformation?.projections(actor, project, rows)
+      : undefined;
     let cursor = 0;
     const items = rows.map((row) => {
       const refCount = (row.sourceRefs ?? []).length;
@@ -553,13 +605,16 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       // `latestRecoveryPaths` 现在返回 `{recoveryPath, diagnostics}` 记录——**不能**再把整个
       // 对象当真值传下去（那样 `recoveryPath` 会变成对象，hint 与响应静默错档）
       const attempt = recoveryPaths.get(row.id);
-      return this.toNominationDto(row, {
+      const dto = this.toNominationDto(row, {
         full,
         includeContent: false,
         recoveryPath: attempt?.recoveryPath ?? null,
         engineDiagnostics: attempt?.diagnostics ?? null,
         nominator: nominatorLabels.get(row.nominatorId) ?? NO_NOMINATOR_LABEL,
       });
+      const operation = full ? executionViews?.get(row.id) : undefined;
+      if (operation) this.reformation!.decorate(row, dto, operation);
+      return dto;
     });
 
     const start = (page - 1) * pageSize;
@@ -596,13 +651,17 @@ export class MemoryFormationService implements OnApplicationBootstrap {
     const nominatorLabels = await this.resolveNominatorLabels([row]);
     const attempt = recoveryPaths.get(ledgerId);
 
-    return this.toNominationDto(withContent, {
+    const dto = this.toNominationDto(withContent, {
       full,
       includeContent: true,
       recoveryPath: attempt?.recoveryPath ?? null,
       engineDiagnostics: attempt?.diagnostics ?? null,
       nominator: nominatorLabels.get(row.nominatorId) ?? NO_NOMINATOR_LABEL,
     });
+    const operation = full ? await this.reformation?.find(project, row) : null;
+    if (operation && (await this.reformation!.readable(actor, project, row, operation)))
+      this.reformation!.decorate(row, dto, operation);
+    return dto;
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -810,9 +869,11 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       };
       const mapping = mapFormationState(signal);
       const resolved = await this.resolveAliasMirror(project, mapping);
-      // 终拒 / unknown 的引擎证据（`diagnostics.failure` 只在这两个 outcome 下出现）
+      // 终拒 / unknown 的引擎证据（`diagnostics.failure` 只在这两个 outcome 下出现）；
+      // 值域单源 = shared `MEMORY_FORMATION_OUTCOME`，不写字面量（magic-string lint）。
       const engineDiagnostics =
-        value.outcome === 'rejected' || value.outcome === 'unknown'
+        value.outcome === MEMORY_FORMATION_OUTCOME.REJECTED ||
+        value.outcome === MEMORY_FORMATION_OUTCOME.UNKNOWN
           ? buildEngineDiagnostics({
               engineReasonCode: value.reasonCode,
               errorDetail: value.errorDetail,
@@ -821,6 +882,22 @@ export class MemoryFormationService implements OnApplicationBootstrap {
             })
           : undefined;
       return {
+        ...(value.admissionEvidence &&
+        typeof value.admissionEvidence.duplicate === 'boolean' &&
+        typeof value.admissionEvidence.replay === 'boolean'
+          ? {
+              admissionProof: {
+                key: buildNominationIdempotencyKey(row.id),
+                payloadDigest: admissionPayloadDigest(project, row, payload),
+                engineNamespace: this.engine?.namespace,
+                workspaceId: project.engineWorkspaceId,
+                actorId: project.engineActorId,
+                credentialRef: project.engineCredentialRef,
+                receipt: value.admissionEvidence,
+              },
+            }
+          : {}),
+        engineJobId: value.jobId,
         formationState: resolved.formationState,
         recoveryPath: resolved.recoveryPath,
         memoryIds: mapping.memoryIds,
@@ -879,60 +956,137 @@ export class MemoryFormationService implements OnApplicationBootstrap {
     outcome: FormationAttemptOutcome,
     retryCount: number,
   ): Promise<void> {
-    // 不变量：**非 committed 一律不写 ids**（含 alias / no_memory / committing / 失败面）
-    const acceptedIds =
-      outcome.formationState === MEMORY_FORMATION_STATE.COMMITTED ? outcome.memoryIds : [];
-
-    await this.nominations.query(
-      `UPDATE memory_nominations
-          SET formation_state = $2,
-              deferred = $3,
-              engine_nomination_id = COALESCE($4, engine_nomination_id),
-              engine_canonical_nomination_id = COALESCE($5, engine_canonical_nomination_id),
-              engine_memory_ids = CASE WHEN $6::boolean THEN $7::jsonb ELSE engine_memory_ids END
-        WHERE id = $1`,
-      [
-        row.id,
-        outcome.formationState,
-        outcome.deferred,
-        outcome.engineNominationId,
-        outcome.engineCanonicalNominationId,
-        acceptedIds.length > 0,
-        acceptedIds.length > 0 ? JSON.stringify(acceptedIds) : null,
-      ],
-    );
-
-    // 内存态同步（响应直接用，省一次读；`updated_at` 由上面的裸 SQL 保持不动）
-    row.formationState = outcome.formationState;
-    row.deferred = outcome.deferred;
-    if (outcome.engineNominationId) row.engineNominationId = outcome.engineNominationId;
-    if (outcome.engineCanonicalNominationId) {
-      row.engineCanonicalNominationId = outcome.engineCanonicalNominationId;
-    }
-    if (acceptedIds.length > 0) row.engineMemoryIds = acceptedIds;
-
-    await this.formationEvents.save(
-      this.formationEvents.create({
-        projectId: project.id,
-        ledgerId: row.id,
-        category: row.category,
-        outcome: toTelemetryOutcome(outcome.signal),
-        reasonCode: outcome.engineCode ?? null,
-        latencyMs: outcome.latencyMs,
-        // 与配额语义**同口径**（`MemoryEngineFailureKind` 值域 = timeout|unreachable|http|invalid_response）：
-        // "消耗了一次配额尝试" ⇔ 引擎**答了回执**——`timeout`（无回执）与 `unreachable`（请求没到）
-        // 一律 false；`http`（含 409）与 `invalid_response`（2xx 但体不可解析）都算答了，照实 true。
-        quotaConsumed:
-          outcome.signal.failureKind !== 'timeout' && outcome.signal.failureKind !== 'unreachable',
-        // 一期引擎未回传用量，且"无回执即无用量事实"——一律 NULL，禁写 0
-        inputTokens: null,
-        outputTokens: null,
-        retryCount,
-        recoveryPath: outcome.recoveryPath,
-        // append-only：每行只携带**本次尝试**的诊断；没有就落 NULL（不回填、不 UPDATE）
-        diagnostics: outcome.engineDiagnostics ?? null,
-      }),
-    );
+    // The project/owner/operation serial point also covers pre-existing parent requests already in flight.
+    await this.nominations.manager.transaction('READ COMMITTED', async (manager) => {
+      await manager
+        .getRepository(MemoryProject)
+        .findOne({ where: { id: project.id }, lock: { mode: 'pessimistic_write' } });
+      const proofRow = await manager
+        .getRepository(MemoryNomination)
+        .createQueryBuilder('entry')
+        .addSelect('entry.admissionProof')
+        .where('entry.id=:id', { id: row.id })
+        .getOne();
+      if (proofRow) row.admissionProof = proofRow.admissionProof;
+      const parentId =
+        effectiveAdmissionParent(row) ??
+        outcome.engineCanonicalNominationId ??
+        outcome.engineNominationId;
+      const executions = manager.getRepository(MemoryReformationExecution);
+      // Project serialization makes this navigation read stable; owner lock precedes the operation lock even for aliases.
+      const candidate =
+        !row.correctionOf && this.engine?.namespace && parentId
+          ? await executions.findOne({
+              where: {
+                projectId: project.id,
+                engineNamespace: this.engine.namespace,
+                workspaceId: project.engineWorkspaceId!,
+                actorId: project.engineActorId!,
+                scope: 'actor_private',
+                canonicalParentId: parentId,
+              },
+            })
+          : null;
+      const lockedOwner = await manager.getRepository(MemoryNomination).findOne({
+        where: { id: candidate?.canonicalLedgerId ?? row.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const locked =
+        candidate && candidate.canonicalLedgerId !== row.id
+          ? await manager.getRepository(MemoryNomination).findOneBy({ id: row.id })
+          : lockedOwner;
+      const operation = candidate
+        ? await executions.findOne({
+            where: { id: candidate.id },
+            lock: { mode: 'pessimistic_write' },
+          })
+        : null;
+      // Merge private sources before parent_history's early return; never let stored-first swallow late wire.
+      if (proofRow && outcome.admissionProof) {
+        try {
+          row.admissionProof = mergeAdmissionProof(proofRow.admissionProof, outcome.admissionProof);
+        } catch {
+          throw memoryNominationConflict('Conflicting immutable original admission evidence.', {
+            ledgerId: row.id,
+            hintCode: MEMORY_HINT.REFORM_EVIDENCE_INVALID,
+          });
+        }
+        await manager.query('UPDATE memory_nominations SET admission_proof=$2::jsonb WHERE id=$1', [
+          row.id,
+          JSON.stringify(row.admissionProof),
+        ]);
+        if (locked) locked.admissionProof = row.admissionProof;
+      }
+      const events = manager.getRepository(MemoryFormationEvent);
+      await events.save(
+        events.create({
+          projectId: project.id,
+          ledgerId: row.id,
+          category: row.category,
+          executionId: operation?.id ?? null,
+          actionKind: operation ? 'parent_history' : 'parent_submit',
+          outcome: toTelemetryOutcome(outcome.signal),
+          reasonCode: outcome.engineCode ?? null,
+          latencyMs: outcome.latencyMs,
+          quotaConsumed:
+            outcome.signal.failureKind !== 'timeout' &&
+            outcome.signal.failureKind !== 'unreachable',
+          inputTokens: null,
+          outputTokens: null,
+          retryCount,
+          recoveryPath: outcome.recoveryPath,
+          diagnostics: outcome.engineDiagnostics ?? null,
+        }),
+      );
+      if (operation) {
+        // History is append-only; a late parent cannot replace current child state, IDs or response evidence.
+        if (locked) Object.assign(row, locked);
+        const currentId = operation.latestAttemptEventId ?? operation.acceptedEventId;
+        const current = currentId ? await events.findOneBy({ id: currentId }) : null;
+        row.formationState =
+          operation.phase === 'committed'
+            ? 'committed'
+            : operation.phase === 'no_memory'
+              ? 'no_memory'
+              : operation.phase === 'unknown'
+                ? 'unknown'
+                : operation.phase === MEMORY_FORMATION_STATE.REJECTED
+                  ? 'rejected'
+                  : 'submitted';
+        if (row.id !== operation.canonicalLedgerId) row.engineMemoryIds = [];
+        outcome.formationState = row.formationState;
+        outcome.recoveryPath = (current?.recoveryPath as MemoryRecoveryPath) ?? null;
+        outcome.engineDiagnostics = (current?.diagnostics as MemoryEngineDiagnostics) ?? undefined;
+        outcome.engineCode = undefined;
+        outcome.unavailableReason = undefined;
+        return;
+      }
+      const acceptedIds =
+        outcome.formationState === MEMORY_FORMATION_STATE.COMMITTED ? outcome.memoryIds : [];
+      await manager.query(
+        `UPDATE memory_nominations SET formation_state=$2, deferred=$3,
+        engine_nomination_id=COALESCE($4,engine_nomination_id), engine_canonical_nomination_id=COALESCE($5,engine_canonical_nomination_id),
+        engine_memory_ids=CASE WHEN $6::boolean THEN $7::jsonb ELSE engine_memory_ids END,
+        engine_job_id=COALESCE($8,engine_job_id) WHERE id=$1`,
+        [
+          row.id,
+          outcome.formationState,
+          outcome.deferred,
+          outcome.engineNominationId,
+          outcome.engineCanonicalNominationId,
+          acceptedIds.length > 0,
+          acceptedIds.length > 0 ? JSON.stringify(acceptedIds) : null,
+          outcome.engineJobId ?? null,
+        ],
+      );
+      row.formationState = outcome.formationState;
+      row.deferred = outcome.deferred;
+      if (outcome.engineNominationId) row.engineNominationId = outcome.engineNominationId;
+      if (outcome.engineCanonicalNominationId)
+        row.engineCanonicalNominationId = outcome.engineCanonicalNominationId;
+      if (outcome.engineJobId) row.engineJobId = outcome.engineJobId;
+      if (acceptedIds.length > 0) row.engineMemoryIds = acceptedIds;
+    });
   }
 
   /**
@@ -1077,6 +1231,9 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       .createQueryBuilder('nomination')
       .where('nomination.project_id = :projectId', { projectId: project.id })
       .andWhere('nomination.deleted_at IS NULL')
+      .andWhere(
+        `NOT EXISTS (SELECT 1 FROM memory_reformation_executions ex WHERE ex.project_id = nomination.project_id AND (ex.canonical_ledger_id=nomination.id OR ex.canonical_parent_id = ${effectiveAdmissionParentSql('nomination')}))`,
+      )
       .andWhere('nomination.status = :status', { status: MEMORY_NOMINATION_STATUS.ACTIVE })
       .andWhere('nomination.formation_state IN (:...states)', {
         states: [...MEMORY_SCAN_FORMATION_STATES],
@@ -1187,7 +1344,9 @@ export class MemoryFormationService implements OnApplicationBootstrap {
        )
        SELECT l.ledger_id, ev.recovery_path, ev.diagnostics
          FROM latest l
-         JOIN memory_formation_events ev ON ev.id = l.id`,
+         JOIN memory_nominations n ON n.id = l.ledger_id
+         LEFT JOIN memory_reformation_executions ex ON ex.project_id = n.project_id AND (ex.canonical_ledger_id=n.id OR ex.canonical_parent_id = ${effectiveAdmissionParentSql('n')})
+         LEFT JOIN memory_formation_events ev ON ev.id = CASE WHEN ex.id IS NULL OR ex.canonical_ledger_id <> n.id THEN l.id ELSE ex.accepted_event_id END`,
       [ledgerIds],
     )) as Array<{
       ledger_id: string;
@@ -1503,6 +1662,21 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       // `includeContent` 档。`?? ''` 是防御：`full` 而漏 addSelect 时退化成空摘要而不是崩。
       contentExcerpt: extractContentExcerpt(row.content ?? ''),
     };
+    /** An original rejected claim exposes the same action guidance as retry; reads never certify Hub eligibility. */
+    if (
+      row.status === MEMORY_NOMINATION_STATUS.ACTIVE &&
+      !row.correctionOf &&
+      row.formationState === MEMORY_FORMATION_STATE.REJECTED
+    ) {
+      Object.assign(
+        dto,
+        buildFormationHint({
+          formationState: row.formationState,
+          recoveryPath: options.recoveryPath,
+          ledgerId: row.id,
+        }),
+      );
+    }
     // 正文只在详情给（列表的完整投影 = 元数据 + 主张三要素 + 来源 + 摘要，**不含正文**——
     // 列表带正文 = 每次翻页搬运全量正文，而 `content` 是 select:false 的理由正在此）
     if (options.includeContent) dto.content = row.content;

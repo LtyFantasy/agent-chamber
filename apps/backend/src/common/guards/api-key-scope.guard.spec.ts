@@ -8,7 +8,7 @@
  * - 非 http 上下文（WS）直通——WS 的 scope 判定在 runner.gateway 内显式做
  * - 403 message 三要素齐备（所需 scope 名 / 恢复指引 / 无法自助）
  */
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 import type { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ErrorCode } from '@agent-chamber/shared';
@@ -49,6 +49,23 @@ describe('ApiKeyScopeGuard', () => {
     keyPrefix: 'ask_efgh',
     permissions: { scopes: ['read', 'write'] },
   };
+
+  it('omits directory filters on refusal and logs nothing on success', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    try {
+      const req = { method: 'GET', originalUrl: '/api/agent-presence/sessions?cwd=private' };
+      expect(guard.canActivate(makeContext({ ...req, agent: readOnlyAgent }, plainHandler))).toBe(
+        true,
+      );
+      expect(warn).not.toHaveBeenCalled();
+      const denied = makeContext({ ...req, agent: { permissions: {} } }, plainHandler);
+      expect(() => guard.canActivate(denied)).toThrow(ForbiddenException);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('sessions?[redacted]'));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   describe('只读 key 的判定矩阵', () => {
     it('GET → 放行（方法判定 read）', () => {

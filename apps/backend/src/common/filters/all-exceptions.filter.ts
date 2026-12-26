@@ -1,9 +1,11 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [设计文档]
  *   - 主文档: docs/spec.md (错误码体系)
+ *   - 断流边界: docs/spec.md §4.1，plans/docspace-unified-zip.md §3
+ *   - P0 21a36d68: 已提交、已结束或已关闭的响应不可再写 JSON。未提交的错误仍按业务码映射。
  *   - 补充: docs/architecture.md §3.2 (全局异常过滤器)
  *
  * [踩坑索引] P2-#4(4xx 带 stack 记 error 泄露用户输入) SQLSTATE-MAP(PG 映射单源已迁 pg-error.util.ts)
@@ -42,6 +44,7 @@ import { ErrorCode } from '@agent-chamber/shared';
 import { EntityNotFoundError } from 'typeorm';
 import { redactUrl } from '../utils/redact-url';
 import { describePgError } from '../utils/pg-error.util';
+import { canSendHttpError } from '../utils/http-error-response';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -108,6 +111,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
           case HttpStatus.NOT_FOUND:
             code = ErrorCode.NOT_FOUND;
             break;
+          // charset 类 415 由 JSON 解析层归一中间件转成 UnsupportedMediaTypeException；
+          // 这里兜底的是「其它来源的 415」——没有显式 code 时不得退化成 INTERNAL_ERROR。
+          case HttpStatus.UNSUPPORTED_MEDIA_TYPE:
+            code = ErrorCode.UNSUPPORTED_MEDIA_TYPE;
+            break;
           case HttpStatus.TOO_MANY_REQUESTS:
             code = ErrorCode.RATE_LIMITED;
             break;
@@ -145,6 +153,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       this.logger.warn(logMessage);
     }
 
+    // Nest does not catch a throw from this last-resort filter. Keep the
+    // diagnostic above, but never try to replace a response already in flight.
+    if (!canSendHttpError(response)) return;
     response.status(status).json({
       code,
       message,

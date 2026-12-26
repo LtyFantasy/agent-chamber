@@ -7,6 +7,7 @@
  * list_doc_spaces HTTP 失败、get_doc_facets HTTP 失败（状态码透传）。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { getDocFacetsTool } from './get-doc-facets';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -53,9 +54,7 @@ beforeEach(() => {
 describe('get_doc_facets', () => {
   it('happy path：精确匹配 → 返回 facets 信封（含 vocabStatus 与 vocabulary 回显）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(facetsEnvelope());
 
     const result = await getDocFacetsTool.handler({ spaceName: 'My Docs' }, ctx());
@@ -91,12 +90,12 @@ describe('get_doc_facets', () => {
   it('三层匹配：前缀/子串/大小写不敏感均可解析', async () => {
     for (const needle of ['Proj', 'Docs Space', 'docs space']) {
       const request = mockRequest();
-      request.mockResolvedValueOnce({
-        items: [
+      request.mockResolvedValueOnce(
+        spacePage([
           { id: 'sp-1', name: 'Project Docs Space', slug: 'pds' },
           { id: 'sp-2', name: 'Other', slug: 'other' },
-        ],
-      });
+        ]),
+      );
       request.mockResolvedValueOnce(facetsEnvelope());
 
       const result = await getDocFacetsTool.handler({ spaceName: needle }, ctx());
@@ -107,9 +106,7 @@ describe('get_doc_facets', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await getDocFacetsTool.handler({ spaceName: 'Ghost' }, ctx());
 
@@ -121,12 +118,12 @@ describe('get_doc_facets', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project A', slug: 'project-a' },
         { id: 'sp-2', name: 'Project B', slug: 'project-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await getDocFacetsTool.handler({ spaceName: 'Project' }, ctx());
 
@@ -161,9 +158,7 @@ describe('get_doc_facets', () => {
 
   it('get_doc_facets HTTP 失败 → isError（状态码透传，不包装）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(new PlatformApiError({ status: 404, message: 'not found' }));
 
     const result = await getDocFacetsTool.handler({ spaceName: 'My Docs' }, ctx());

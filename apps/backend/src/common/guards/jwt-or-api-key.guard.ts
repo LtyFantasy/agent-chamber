@@ -1,21 +1,20 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
- *   - 主文档: docs/architecture.md §3.2.1 (Account / Auth / Agent)
- *
- * [踩坑索引]
- *
- * [铁律关联] #9(代理层透传) #21(双层校验)
- *
- * [详细踩坑]（最多 5 条）
- *   （暂无）
- *
+ * [功能概念] 双通道认证的单一所选主体。
+ * [代码职责] 与全局 JwtAuthGuard 一样，非空 X-API-Key 优先；否则验证会话 JWT。
+ * [权威文档] Agent Chamber / docs/api-definition.md §2.1；docs/architecture.md §7.2.1。
+ * [关键不变量]
+ *   - key 失败不回退 JWT；成功清理另一通道，actorTracker/CurrentActor/权限主体一致。
+ *   - JWT 验签后、查用户前必须 hasSessionSubject；local 失败保留原 401/UNAUTHORIZED。
+ *   - 不改变全局 guard/Scopes 顺序或 Public SVG/签名 URL 的独立认证合同。
+ * [关联代码] common/guards/jwt-auth.guard.ts；common/utils/throttler-trackers.ts。
  * [修改检查]
- *   □ 已读 [设计文档] 确认修改符合设计意图
- *   □ 如果设计文档已过时，同步更新文档（铁律 #12）
- *   □ 如需修复 bug，先执行完整的根因分析流程（影响面评估 → 测试覆盖 → 验证）
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
 import { Injectable, CanActivate, ExecutionContext, UnauthorizedException } from '@nestjs/common';
@@ -29,19 +28,9 @@ import { ApiKeyAuthService } from '../services/api-key-auth.service';
 import { hasSessionSubject } from '../utils/session-token-shape';
 
 /**
- * JWT 优先、API Key 兜底的认证 guard（Bearer / X-API-Key 双通道）。
- *
- * M1 圆桌计划决策 4：API Key 分支已抽至 ApiKeyAuthService（严格语义：校验失败抛
- * 具体 code），本 guard 保留宽松语义——Bearer 失败或 API Key 校验抛错（含过期/
- * 吊销/agent 非 active 等全部拒绝路径）一律落入本分支的 catch，统一回
- * `Authentication required`（UNAUTHORIZED），与抽取前的 inline boolean 链行为等价。
- * 注意：ApiKeyAuthService 会同步写 lastUsedAt + 异步写 lastActiveAt（抽取前
- * JwtOrApiKeyGuard 只写 lastUsedAt，此为抽取统一带来的唯一差异，语义为「活跃时间
- * 更准确」，无客户端可见行为变化）。
- *
- * P2 批 2（security B1-A）：Bearer 分支在 DB 查询前加 session 形状断言
- * （`hasSessionSubject`）——无 sub 的 token 直接视为"JWT 未通过"，不查库，避免
- * `findOne({id: undefined})` 静默丢条件命中首条用户（认证绕过）。
+ * Key-first local authentication. A selected key's failure never falls back to Bearer;
+ * this local-only guard keeps its existing coarse Authentication required error envelope.
+ * ApiKeyAuthService owns key lifecycle checks and usage/active-time updates.
  */
 @Injectable()
 export class JwtOrApiKeyGuard implements CanActivate {
@@ -53,10 +42,30 @@ export class JwtOrApiKeyGuard implements CanActivate {
     private readonly apiKeyAuth: ApiKeyAuthService,
   ) {}
 
+  /**
+   * Authenticate exactly one channel and remove stale context from the other.
+   * @param context HTTP request context.
+   * @returns true after authentication; failures throw the existing local 401 envelope.
+   */
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers.authorization as string;
     const apiKeyHeader = request.headers['x-api-key'] as string;
+
+    if (apiKeyHeader) {
+      try {
+        // Match the global guard's raw truthiness: whitespace is a selected (invalid) key.
+        const agent = await this.apiKeyAuth.authenticate(apiKeyHeader);
+        delete request.user;
+        request.agent = agent;
+        return true;
+      } catch {
+        throw new UnauthorizedException({
+          message: 'Authentication required',
+          code: ErrorCode.UNAUTHORIZED,
+        });
+      }
+    }
 
     if (authHeader?.startsWith('Bearer ')) {
       try {
@@ -68,7 +77,7 @@ export class JwtOrApiKeyGuard implements CanActivate {
         // 无 sub / 空 sub / 非字符串 sub 的 token（附件签名 token、refresh token、
         // 任意第三方 JWT）会让 `where: { id: undefined }` 被 TypeORM 静默丢条件，
         // 命中 users 表首条用户 = 认证绕过（评审实证）。断言不成立时**不查库**，
-        // 本分支视为"JWT 未通过"，落入下方 API Key 兜底 → 最终 401（宽松语义不变）。
+        // 本分支视为"JWT 未通过"，最终返回既有 local 401 信封。
         if (hasSessionSubject(payload)) {
           const user = await this.userRepo.findOne({
             where: { id: payload.sub },
@@ -80,6 +89,7 @@ export class JwtOrApiKeyGuard implements CanActivate {
             !user.actor?.deletedAt &&
             !user.deletedAt
           ) {
+            delete request.agent;
             request.user = {
               userId: user.id,
               email: user.email,
@@ -90,16 +100,7 @@ export class JwtOrApiKeyGuard implements CanActivate {
           }
         }
       } catch {
-        // JWT failed, try API key
-      }
-    }
-
-    if (apiKeyHeader) {
-      try {
-        request.agent = await this.apiKeyAuth.authenticate(apiKeyHeader);
-        return true;
-      } catch {
-        // API key failed
+        // The selected JWT failed; preserve the existing local 401 envelope.
       }
     }
 

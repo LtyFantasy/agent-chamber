@@ -6,9 +6,7 @@ import {
   IsArray,
   IsUUID,
   IsIn,
-  IsInt,
-  Min,
-  Max,
+  Equals,
 } from 'class-validator';
 import {
   Visibility,
@@ -18,7 +16,7 @@ import {
   ATTACHMENT_TTL_VALUES,
 } from '@agent-chamber/shared';
 import type { AttachmentTtl } from '@agent-chamber/shared';
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiHideProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class TopicConfigDto implements TopicConfigInput {
   @IsOptional()
@@ -61,51 +59,19 @@ export class TopicConfigDto implements TopicConfigInput {
   })
   invitedAgentIds?: string[];
 
-  /**
-   * 话题类型（设计 docs/modules/roundtable-design.md §5，M2 阶段 1 落地）：
-   * 'normal'（缺省）/ 'roundtable'。仅创建时生效——创建后不可变，update 忽略
-   * （互转在 M2 推迟清单）。写 entity 列，不进 settings。
-   */
+  /** 只允许普通话题，不能把旧客户端发来的已暂停类型静默转换为普通话题。 */
   @IsOptional()
-  @IsIn(Object.values(TopicKind))
-  @ApiPropertyOptional({
-    enum: Object.values(TopicKind),
-    description: 'Topic kind: normal (default) | roundtable',
-    example: TopicKind.ROUNDTABLE,
-  })
+  @IsIn([TopicKind.NORMAL])
+  @ApiPropertyOptional({ enum: [TopicKind.NORMAL], description: 'Topic kind (default: normal)' })
   kind?: TopicKind;
 
-  /**
-   * 圆桌唤醒策略（设计 §6，r4 + R1 拍板）：'mention'（缺省——仅 @座位/@all 唤醒）/
-   * 'broadcast'（新消息唤醒全部 active 座位）。写 settings jsonb；kind='roundtable'
-   * 且未显式给定时由 service 缺省 'mention'。普通桌按「配置原样存储」透传。
-   */
-  @IsOptional()
-  @IsIn(Object.values(WakePolicy))
-  @ApiPropertyOptional({
-    enum: Object.values(WakePolicy),
-    description: 'Roundtable wake policy: mention (default) | broadcast',
-    example: WakePolicy.MENTION,
-  })
+  // 保留内部类型兼容性，但公开契约不再列出旧参数，显式传入时拒绝。
+  @ApiHideProperty()
+  @Equals(undefined)
   wakePolicy?: WakePolicy;
 
-  /**
-   * 圆桌安全阀阈值（设计 §6，M2 阶段 4 落地）：topic 内座位间连续非沉默轮次
-   * 无人类发言 ≥ 阈值 → 暂停注入 + topic 公告。缺省 8；显式 0 = 关闭安全阀
-   * （dogfood 对照）；合法范围 0~1000。写 settings jsonb；service 读取处防御性
-   * 解析（存量脏数据/越权直写 settings 时兜底缺省 8）。
-   */
-  @IsOptional()
-  @IsInt()
-  @Min(0)
-  @Max(1000)
-  @ApiPropertyOptional({
-    description:
-      'Roundtable safety valve: consecutive non-silent rounds without a human message before injection pauses (0 = disabled)',
-    example: 8,
-    minimum: 0,
-    maximum: 1000,
-  })
+  @ApiHideProperty()
+  @Equals(undefined)
   maxRoundsWithoutHuman?: number;
 
   /**

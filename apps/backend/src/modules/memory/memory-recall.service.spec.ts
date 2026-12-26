@@ -60,6 +60,7 @@ import { MemoryAccessService } from './memory-access.service';
 import { MemoryProjectService } from './memory-project.service';
 import { MemoryFormationService } from './memory-formation.service';
 import { MemoryRecallService } from './memory-recall.service';
+import { HumentEngine } from './engines/hument.engine';
 import { MEMORY_DECISION_AUTHORITY, MEMORY_TRUST_LEVEL } from './dto/memory-contract';
 import type {
   HumentRecallItem,
@@ -393,11 +394,61 @@ describe('MemoryRecallService（召回与记忆详情）', () => {
     });
   });
 
+  describe('alpha.20 malformed wire delivery 不能回退敏感 ledger', () => {
+    it.each([
+      ['missing body', { items: [{ memory_id: 'mem-1', disclosure: {} }] }],
+      ['non-string body', { items: [{ memory_id: 'mem-1', disclosure: {}, body: null }] }],
+      ['invalid disclosure', { items: [{ memory_id: 'mem-1', disclosure: false, body: 'wire' }] }],
+      [
+        'marker without disclosure',
+        { privacy_delivery: {}, items: [{ memory_id: 'mem-1', body: 'wire' }] },
+      ],
+      ['invalid marker', { privacy_delivery: null, items: [{ memory_id: 'mem-1', body: 'wire' }] }],
+    ])('%s ⇒ 真适配器 invalid_response → 服务 502，无原文回显', async (_label, payload) => {
+      // 真 HTTP normalizer 与服务错误映射串起来，防只测 fake failure 而漏掉降级路径。
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            recall_id: 'r',
+            trace: {},
+            ...payload,
+          }),
+          { status: 200 },
+        ),
+      );
+      try {
+        const engine = new HumentEngine({ baseUrl: 'http://hub.local:8099', timeoutMs: 90000 });
+        const original = '敏感冻结正文：private-contact-13800000000';
+        const { service, nominations, recallEvents } = buildService({
+          engine,
+          contents: [{ id: LEDGER_ID, content: original }],
+        });
+        const failure = await service.recall(agentActor(), PROJECT_ID, recallDto()).then(
+          () => null,
+          (error: unknown) => error,
+        );
+        expect(failure).toMatchObject({
+          status: 502,
+          response: { code: ErrorCode.MEMORY_ENGINE_ERROR },
+        });
+        expect(JSON.stringify(failure)).not.toContain(original);
+        expect(JSON.stringify(failure)).not.toContain('wire');
+        expect(nominations.query).not.toHaveBeenCalled();
+        expect(lastRecallEvent(recallEvents)).toMatchObject({
+          outcome: 'unavailable',
+          itemCount: 0,
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  });
+
   // ══════════════════════════════════════════════════════════════════════
   // 成功路径：映射 → 权限过滤 → 装配
   // ══════════════════════════════════════════════════════════════════════
   describe('recall 的成功路径', () => {
-    it('正文取**账本冻结原文**（不是引擎条目 body），并带信任框三件套', async () => {
+    it('legacy alpha.19 无 disclosure 时取账本冻结原文，并带信任框三件套', async () => {
       const { service } = buildService({
         recallResult: {
           ok: true,
@@ -435,6 +486,60 @@ describe('MemoryRecallService（召回与记忆详情）', () => {
         decisionAuthority: MEMORY_DECISION_AUTHORITY,
       });
       expect(response.usageNote.length).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ['redacted', '联系方式：[已隐藏]'],
+      ['withheld', ''],
+      ['norisk', '引擎形成的摘要正文'],
+    ])('alpha.20 %s 交付正文逐字保留，不能被敏感 ledger 覆盖', async (mode, body) => {
+      const original = '敏感冻结正文：private-contact-13800000000';
+      const { service } = buildService({
+        contents: [{ id: LEDGER_ID, content: original }],
+        recallResult: {
+          ok: true,
+          value: {
+            recallId: 'r',
+            trace: {},
+            items: [recallItem('mem-1', { body, disclosure: { mode }, score: 7 })],
+          },
+        },
+      });
+      const response = await service.recall(agentActor(), PROJECT_ID, recallDto());
+      expect(response.items).toHaveLength(1);
+      expect(response.items[0]).toMatchObject({ body, score: 7, ledgerId: LEDGER_ID });
+      expect(JSON.stringify(response)).not.toContain(original);
+      expect(response).toMatchObject({
+        trustLevel: MEMORY_TRUST_LEVEL,
+        decisionAuthority: MEMORY_DECISION_AUTHORITY,
+        emptyReason: MEMORY_RECALL_EMPTY_REASON.NONE,
+      });
+    });
+
+    it.each(['source hidden', 'unmapped'])('disclosure 不绕过 %s 过滤', async (reason) => {
+      const { service, recallEvents } = buildService({
+        visible: () => reason !== 'source hidden',
+        recallResult: {
+          ok: true,
+          value: {
+            recallId: 'r',
+            trace: {},
+            items: [
+              recallItem(reason === 'unmapped' ? 'mem-other-project' : 'mem-1', {
+                body: '引擎交付正文',
+                disclosure: {},
+              }),
+            ],
+          },
+        },
+      });
+      const response = await service.recall(agentActor(), PROJECT_ID, recallDto());
+      expect(response.items).toEqual([]);
+      expect(response.filteredByPermission).toBe(reason === 'source hidden');
+      expect(lastRecallEvent(recallEvents)).toMatchObject({
+        filteredCount: reason === 'source hidden' ? 1 : 0,
+        unmappedCount: reason === 'unmapped' ? 1 : 0,
+      });
     });
 
     it('纯著述（无来源）⇒ derivation=authorship', async () => {

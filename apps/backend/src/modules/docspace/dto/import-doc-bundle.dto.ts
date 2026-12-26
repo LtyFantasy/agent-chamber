@@ -37,6 +37,7 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  ValidateBy,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -422,7 +423,14 @@ export class BundleMediaItemDto {
   @IsOptional()
   @IsInt()
   @Min(0)
-  @Max(DOC_BUNDLE_MEDIA_ITEM_MAX_BYTES)
+  @ValidateBy({
+    name: 'includedMediaSize',
+    validator: {
+      validate: (value: number, arguments_) =>
+        !!(arguments_?.object as BundleMediaItemDto)?.skipped ||
+        value <= DOC_BUNDLE_MEDIA_ITEM_MAX_BYTES,
+    },
+  })
   sizeBytes?: number;
 
   @ApiPropertyOptional({ description: 'SHA-256 of the decoded bytes (lowercase hex)' })
@@ -471,7 +479,7 @@ export class BundleMediaOmittedItemDto {
   attachmentId: string;
 
   @ApiProperty({ description: 'Why it was not packed', enum: ['topic_bound'] })
-  @IsIn(['topic_bound'])
+  @IsIn(['topic_bound', 'unsupported_media_type'])
   reason: string;
 }
 
@@ -535,7 +543,18 @@ export class ImportDocBundleDto {
   })
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(DOC_BUNDLE_MEDIA_MAX_ITEMS)
+  // Exporters may append arbitrarily many tiny skipped markers within the existing 10MiB body cap.
+  // Only actual included payloads consume the independent 32-media budget.
+  @ValidateBy({
+    name: 'includedMediaLimit',
+    validator: {
+      validate: (value: unknown) =>
+        !Array.isArray(value) ||
+        value.filter((item) => !item?.skipped).length <= DOC_BUNDLE_MEDIA_MAX_ITEMS,
+      defaultMessage: () =>
+        `media must include no more than ${DOC_BUNDLE_MEDIA_MAX_ITEMS} payloads (skipped markers are separate)`,
+    },
+  })
   @ValidateNested({ each: true })
   @Type(() => BundleMediaItemDto)
   media?: BundleMediaItemDto[];

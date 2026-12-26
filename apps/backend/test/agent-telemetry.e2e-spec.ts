@@ -41,7 +41,7 @@
  *   date-only to 含当日（< to+1d UTC 半开）。
  *
  * 与 agent-deletion-impact.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres
- * （8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按 FK 依赖
+ * （8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按 FK 依赖
  * 逆序硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -73,15 +73,8 @@ import { BoardList } from '../src/database/entities/board-list.entity';
 import { Task } from '../src/database/entities/task.entity';
 import { RoundtableSeat } from '../src/database/entities/roundtable-seat.entity';
 import { User } from '../src/database/entities/user.entity';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据（清理范围） */
 const RUN = `telemetry-${Date.now()}`;
@@ -89,10 +82,9 @@ const RUN = `telemetry-${Date.now()}`;
 /** 本套件内建 agent 序号（同一 RUN 下多测试各自建 owner/agent，username 需唯一） */
 let createSeq = 0;
 
-describe('Agent 遥测：stats 真聚合 + heartbeat 全列快照 upsert — 真实 PG 集成', () => {
+describeDb('Agent 遥测：stats 真聚合 + heartbeat 全列快照 upsert — 真实 PG 集成', () => {
   let ds: DataSource;
   let service: AgentService;
-  let dbAvailable = false;
 
   /** 本次运行创建的实体 id（afterAll 按 FK 依赖逆序清理；多测试累积，全部硬删） */
   const created: {
@@ -130,15 +122,7 @@ describe('Agent 遥测：stats 真聚合 + heartbeat 全列快照 upsert — 真
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[agent-telemetry e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 与生产同构直连：AgentService 七参构造（R3——三个既有真 PG 套件同构，
     // 构造签名变更会同时炸四个套件，必须零改动）
@@ -162,7 +146,6 @@ describe('Agent 遥测：stats 真聚合 + heartbeat 全列快照 upsert — 真
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）
     for (const id of created.taskIds) await ds.getRepository(Task).delete({ id });
     for (const id of created.listIds) await ds.getRepository(BoardList).delete({ id });
@@ -245,7 +228,6 @@ describe('Agent 遥测：stats 真聚合 + heartbeat 全列快照 upsert — 真
   }
 
   it('stats 三计数真值 + dailyActivity UTC 分桶（软删消息不计数、topic join、行无 tokenUsage 键）', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgent();
 
     // ── 造 topic + participant（status active）+ 4 条消息（含 1 条软删）——
@@ -400,7 +382,6 @@ describe('Agent 遥测：stats 真聚合 + heartbeat 全列快照 upsert — 真
   }, 30000);
 
   it('heartbeat ×2 快照语义：每 agent 恒一行、第二次清空第一次独有字段、meta 折叠、lastActiveAt 前进', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgent();
 
     // ── 第一拍：全量 payload ──
@@ -499,7 +480,6 @@ describe('Agent 遥测：stats 真聚合 + heartbeat 全列快照 upsert — 真
   }, 30000);
 
   it('stats 窗口语义：非法 ISO / from>to / 跨度>90d → 400；date-only to 含当日', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgent();
 
     // 非法 ISO → 400 VALIDATION_ERROR（service 层窗口解析，R7：文案即下一步指令）

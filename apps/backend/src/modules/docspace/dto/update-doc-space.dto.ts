@@ -53,6 +53,7 @@ import {
   DocSpaceCanonicalTag,
   DocSpaceHintToggles,
   DocSpacePathType,
+  DOC_SPACE_DESCRIPTION_MAX_LENGTH,
   DOC_SPACE_DOC_TYPES_MAX,
   DOC_SPACE_DOC_TYPE_MAX_LENGTH,
   DOC_SPACE_CANONICAL_TAGS_MAX,
@@ -168,7 +169,7 @@ export class UpdateDocSpaceDto implements UpdateDocSpaceInput {
   @IsString()
   @MinLength(1)
   // 空间图例（v1.41）：description 承载长 markdown 图例（INDEX），cap 放宽到 20000
-  @MaxLength(20000)
+  @MaxLength(DOC_SPACE_DESCRIPTION_MAX_LENGTH)
   // 显式 type：`string | null` 联合类型经 reflect-metadata 推成 Object，仅给 nullable 不足以
   // 修正（Swagger/automcp 仍输出 type:object，MCP 通道传字符串必 400；守卫见 swagger-schema.spec.ts）
   @ApiPropertyOptional({

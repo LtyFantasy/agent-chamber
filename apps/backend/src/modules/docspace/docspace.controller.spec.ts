@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { DocSpaceController } from './docspace.controller';
 import { DocSpaceService } from './docspace.service';
+import { DocSpaceDescriptionService } from './docspace-description.service';
 import { DocBundleService } from './doc-bundle.service';
 import { PermissionService } from '../../common/services/permission.service';
 import { AuditService } from '../audit/audit.service';
@@ -62,6 +63,7 @@ describe('DocSpaceController', () => {
       controllers: [DocSpaceController],
       providers: [
         { provide: DocSpaceService, useValue: mockService },
+        { provide: DocSpaceDescriptionService, useValue: { patch: jest.fn() } },
         { provide: PermissionService, useValue: mockPermService },
         { provide: AuditService, useValue: mockAuditService },
         { provide: BoardService, useValue: mockBoardService },
@@ -646,6 +648,43 @@ describe('DocSpaceController', () => {
       expect(permService.ensureCan).toHaveBeenCalledWith(space, mockActor, 'write');
       expect(bundleService.importBundle).toHaveBeenCalledWith('space-1', bundle, mockActor, false);
     });
+
+    it('editor default import is allowed, but privileged overwrite is rejected before any business stage', async () => {
+      service.findById.mockResolvedValue({
+        id: 'space-1',
+        creatorId: 'different-user',
+        settings: {},
+      });
+      bundleService.importBundle.mockResolvedValue({});
+      await controller.importBundle('space-1', bundle as never, nonAdminActor, false);
+      expect(bundleService.importBundle).toHaveBeenCalledTimes(1);
+      bundleService.importBundle.mockClear();
+      await expect(
+        controller.importBundle('space-1', bundle as never, nonAdminActor, true),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(bundleService.importBundle).not.toHaveBeenCalled();
+    });
+
+    it.each(['creator', 'owner-proxy'] as const)(
+      '%s may explicitly overwrite space curation',
+      async (mode) => {
+        service.findById.mockResolvedValue({
+          id: 'space-1',
+          creatorId: mode === 'creator' ? nonAdminActor.id : 'owned-agent',
+          settings: {},
+        });
+        if (mode === 'owner-proxy')
+          (controller as any).ownerProxy.isOwnerProxy.mockResolvedValue(true);
+        bundleService.importBundle.mockResolvedValue({});
+        await controller.importBundle('space-1', bundle as never, nonAdminActor, true);
+        expect(bundleService.importBundle).toHaveBeenCalledWith(
+          'space-1',
+          bundle,
+          nonAdminActor,
+          true,
+        );
+      },
+    );
 
     it('overwriteSpaceMeta=true 显式透传', async () => {
       const space = { id: 'space-1', settings: { visibility: Visibility.OPEN } };

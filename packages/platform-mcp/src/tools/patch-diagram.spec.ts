@@ -6,6 +6,7 @@
  * 422 DIAGRAM_PATCH_FAILED 透传、422 diagnostics 透传（details 键）、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { patchDiagramTool } from './patch-diagram';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -120,9 +121,7 @@ describe('patch_diagram', () => {
 
   it('happy path（spaceName + path 双通道定位）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd2' }],
     });

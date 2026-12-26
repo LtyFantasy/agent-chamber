@@ -1,8 +1,11 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
+ * [功能概念] Task 继承 Board 的权限
+ * [代码职责] 载入任务归属并复用 Board/owner 代理谓词；锁内读取沿用传入 manager。
+ * [关键不变量] 同一事务连接完成列、成员与 owner 代理读取；软删板和 assignee 合取语义不变。
+ * [权威文档]
  *   - 主文档: docs/architecture.md §7.2 (统一权限模型)
  *   - 补充: docs/architecture.md §3.2.3 (Board / Task)
  *
@@ -28,14 +31,15 @@
  *       common/services/api-key-auth.service.ts:128 同款死代码注释）。
  *
  * [修改检查]
- *   □ 已读 [设计文档] 确认修改符合设计意图
- *   □ 如果设计文档已过时，同步更新文档（铁律 #12）
- *   □ 修复 Bug 见 change-checklists.md §8
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对关键不变量与关联调用的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步文档侧 AGENT-DOC-HOOK
+ *   □ 修复缺陷已完成根因、风险匹配测试与验证
  * =============================================================================
  */
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { Task } from '../../database/entities/task.entity';
 import { BoardList } from '../../database/entities/board-list.entity';
 import { UnifiedActor } from '../types/actor.types';
@@ -94,10 +98,14 @@ export class TaskPolicy {
    * 写法与 common/services/actor-profile.service.ts:98-102 的 R1 先例同款。
    *
    * @param listId 任务所属列 id（调用方已保证非空）
+   * @param manager 可选事务上下文，锁内读取必须复用当前连接
    * @returns 载入的列（含 board 关系与 board.deletedAt）；行不存在返回 null
    */
-  private async reloadListWithBoard(listId: string): Promise<BoardList | null> {
-    return this.listRepo
+  private async reloadListWithBoard(
+    listId: string,
+    manager?: EntityManager,
+  ): Promise<BoardList | null> {
+    return (manager?.getRepository(BoardList) ?? this.listRepo)
       .createQueryBuilder('list')
       .withDeleted()
       .leftJoinAndSelect('list.board', 'board')
@@ -106,7 +114,13 @@ export class TaskPolicy {
       .getOne();
   }
 
-  async can(actor: UnifiedActor | null, task: Task, action: ResourceAction): Promise<boolean> {
+  /** Evaluate the existing Task predicate using the transaction repository when supplied. */
+  async can(
+    actor: UnifiedActor | null,
+    task: Task,
+    action: ResourceAction,
+    manager?: EntityManager,
+  ): Promise<boolean> {
     if (actor?.role === UserRole.ADMIN) return true;
 
     // ── ① orphan task（无 listId）──
@@ -119,13 +133,13 @@ export class TaskPolicy {
     if (!task.listId) return action === 'read';
 
     // ── ② 定主键重载（含软删行，见 reloadListWithBoard 的钝器说明）──
-    const list = await this.reloadListWithBoard(task.listId);
+    const list = await this.reloadListWithBoard(task.listId, manager);
 
     // ── ③ 软删板：只读冷藏（无 restore 语义，恢复需 DBA）──
     // read 仍走 BoardPolicy ⇒ OPEN 语义不变（外人仍可读），PRIVATE 则成员可读、外人拒。
     // write/delete 一律拒：板已退出使用面，任何写都是往冷藏区注入数据。
     if (list?.board?.deletedAt) {
-      if (action === 'read') return this.boardPolicy.can(actor, list.board, 'read');
+      if (action === 'read') return this.boardPolicy.can(actor, list.board, 'read', manager);
       return false;
     }
 
@@ -148,7 +162,7 @@ export class TaskPolicy {
     if (action === 'write') {
       const isAssignee = actor !== null && task.assigneeId === actor.id;
       // Batch 2: 委托 BoardPolicy（editor 经 board_members 放行，不再读 jsonb）
-      const canWriteBoard = await this.boardPolicy.can(actor, list.board, 'write');
+      const canWriteBoard = await this.boardPolicy.can(actor, list.board, 'write', manager);
       if (canWriteBoard) return true;
       // F4-2：assignee 通道 **合取** boardRead ——「被指派」不是授权来源，被指派者至少要
       // 能读该板；否则「外人被指派即可写私板任务」。
@@ -157,7 +171,7 @@ export class TaskPolicy {
       // （同文件 :95-99 的 OPEN ∨ creator ∨ member ∨ ownerProxy）——故只有 assignee 通道
       // 需要这次合取，board 通道上再查一次 read 是纯浪费，还会让语义看起来像两次独立判定。
       if (!isAssignee) return false;
-      return this.boardPolicy.can(actor, list.board, 'read');
+      return this.boardPolicy.can(actor, list.board, 'read', manager);
     }
 
     // delete: 被分配者（且能读板） 或 Board 创建者（editor 不能删除他人任务；owner 代理视同创建者）
@@ -168,13 +182,14 @@ export class TaskPolicy {
       // F4-2：assignee 通道同样合取 boardRead（理由同 write）。isBoardCreator 与
       // ownerProxy 两路已蕴含 read（creator 在 board.policy.ts:97 的 read 短路内），
       // 不再重复查询。
-      if (isAssignee && (await this.boardPolicy.can(actor, list.board, 'read'))) return true;
+      if (isAssignee && (await this.boardPolicy.can(actor, list.board, 'read', manager)))
+        return true;
       if (isBoardCreator) return true;
       if (!isOwnerProxyCandidate(actor)) return false;
-      return this.ownerProxy.isOwnerProxy(list.board.creatorId, actor);
+      return this.ownerProxy.isOwnerProxy(list.board.creatorId, actor, manager);
     }
 
     // read: 继承 board visibility
-    return this.boardPolicy.can(actor, list.board, 'read');
+    return this.boardPolicy.can(actor, list.board, 'read', manager);
   }
 }

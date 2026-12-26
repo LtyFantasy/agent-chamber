@@ -5,7 +5,7 @@
  * ① `serializeRepeatedParams` 的重复键形态（后端数组参数契约，plan §2）——并**用真实
  *    axios `getUri` 对照**默认方括号形态，把"为什么必须显式传序列化器"钉成可执行断言；
  * ② `buildExperienceQueryParams` 的取值规则（空串/空数组不发键、元素归一化）；
- * ③ 展示映射与派生量（quality → Badge 变体、env 行序、四节模板、chip 校验、分页派生）。
+ * ③ 展示映射（quality → Badge 变体、env 行序、四节模板、chip 校验）。
  */
 
 import axios from 'axios';
@@ -15,7 +15,6 @@ import {
   buildExperienceQueryParams,
   experienceEnvRows,
   experienceIntentBadgeVariant,
-  experiencePagination,
   experienceQualityBadgeVariant,
   newClientRequestId,
   normalizeElements,
@@ -149,24 +148,6 @@ describe('展示映射与派生量', () => {
     expect(validateExperienceChip('x', ['a', 'b'], 2)).toBe('too_many');
     expect(validateExperienceChip('A', ['a'], 20)).toBeNull();
     expect(validateExperienceChip('ECONNREFUSED', [], 20)).toBeNull();
-  });
-
-  it('分页派生：totalPages 至少 1，hasPrev/hasNext 按边界判定', () => {
-    expect(experiencePagination(0, 1, 20)).toEqual({
-      totalPages: 1,
-      hasPrev: false,
-      hasNext: false,
-    });
-    expect(experiencePagination(45, 2, 20)).toEqual({
-      totalPages: 3,
-      hasPrev: true,
-      hasNext: true,
-    });
-    expect(experiencePagination(45, 3, 20)).toEqual({
-      totalPages: 3,
-      hasPrev: true,
-      hasNext: false,
-    });
   });
 
   it('newClientRequestId：每次调用新值且长度在 DTO 约束内', () => {

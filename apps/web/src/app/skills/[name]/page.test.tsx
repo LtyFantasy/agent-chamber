@@ -220,5 +220,7 @@ describe('SkillDetailPage', () => {
     // 省略 -n 时 install-skill.sh 按默认 skill 名下载，会把默认 skill 装进本次 -d 目录
     expect(command).toContain('-n agent-chamber');
     expect(command).toContain('-d ~/.agents/skills/agent-chamber');
+    // 省略 -u 时脚本回落到写死的 PLATFORM_URL，自托管部署会跨域拉 Skill
+    expect(command).toMatch(/-u https?:\/\/[^\s]+/);
   });
 });

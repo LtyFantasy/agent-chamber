@@ -46,7 +46,6 @@ export interface AgentDetail extends Agent {
  *
  * 权限语义 = 与 DELETE 同权（调用者即删除者）：聚合计数会向只读协作者泄露
  * 该 agent 的活跃痕迹，故不开放 'read'。删除确认弹窗展示用：
- * - seatCount > 0 → 圆桌座位不会自动释放，删除后该 Agent 无法再发言；
  * - openTaskCount > 0 → 未完成任务不会自动改派。
  */
 export interface AgentDeletionImpact {
@@ -56,8 +55,8 @@ export interface AgentDeletionImpact {
   messageCount: number;
   /** 参与话题数：participant status IN ('invited','active') */
   topicCount: number;
-  /** 绑定座位数：roundtable_seats.config->>'bindActorId' = 该 agent 且 status != 'removed'（对齐座位唯一约束语义） */
-  seatCount: number;
+  /** 仅兼容旧版本响应，当前版本不返回。 */
+  seatCount?: number;
 }
 
 /**

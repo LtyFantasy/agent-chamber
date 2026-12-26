@@ -1,6 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { Repository } from 'typeorm';
 import {
   ForbiddenException,
   NotFoundException,
@@ -49,6 +49,14 @@ describe('MilestoneService', () => {
         {
           provide: getRepositoryToken(Milestone),
           useValue: {
+            manager: {
+              transaction: jest.fn(async (work) =>
+                work({
+                  getRepository: (entity: unknown) =>
+                    entity === Milestone ? milestoneRepo : entity === Task ? taskRepo : boardRepo,
+                }),
+              ),
+            },
             find: jest.fn(),
             findOne: jest.fn(),
             findAndCount: jest.fn(),
@@ -69,6 +77,7 @@ describe('MilestoneService', () => {
         {
           provide: getRepositoryToken(Task),
           useValue: {
+            exists: jest.fn().mockResolvedValue(false),
             find: jest.fn(),
             update: jest.fn(),
           },
@@ -355,7 +364,7 @@ describe('MilestoneService', () => {
     });
 
     it('should only calculate stats for filtered milestones', async () => {
-      const items = [{ id: 'ms-1', name: 'v1.3.0' }] as Milestone[];
+      const items = [{ id: 'ms-1', name: 'v1.3.0', boardId: 'board-1' }] as Milestone[];
       const qb = createMockQueryBuilder(items, 1);
       milestoneRepo.createQueryBuilder.mockReturnValue(qb);
       taskRepo.find.mockResolvedValue([
@@ -367,7 +376,7 @@ describe('MilestoneService', () => {
       const result = await service.findAll({});
 
       expect(taskRepo.find).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { milestoneId: In(['ms-1']) } }),
+        expect.objectContaining({ where: [{ milestoneId: 'ms-1', list: { boardId: 'board-1' } }] }),
       );
       expect(result.items[0].stats).toEqual({ total: 1, done: 1, inProgress: 0, open: 0 });
     });
@@ -541,6 +550,8 @@ describe('MilestoneService', () => {
         expect.objectContaining({ id: 'board-1' }),
         actor,
         'write',
+        undefined,
+        expect.objectContaining({ getRepository: expect.any(Function) }),
       );
     });
 
@@ -548,6 +559,26 @@ describe('MilestoneService', () => {
       milestoneRepo.findOne.mockResolvedValue(null);
 
       await expect(service.update('ms-1', {}, actor)).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects a board transfer when tasks remain linked, after checking the destination', async () => {
+      milestoneRepo.findOne.mockResolvedValue({
+        id: 'ms-1',
+        boardId: 'board-1',
+        creatorId: actor.id,
+      } as Milestone);
+      taskRepo.exists.mockResolvedValue(true);
+      await expect(service.update('ms-1', { boardId: 'board-2' }, actor)).rejects.toMatchObject({
+        response: { code: ErrorCode.RESOURCE_CONFLICT },
+      });
+      expect(milestoneRepo.findOne).toHaveBeenCalledWith({
+        where: { id: 'ms-1' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(permService.ensureCan).toHaveBeenCalledTimes(1);
+      expect(taskRepo.exists).toHaveBeenCalledWith({ where: { milestoneId: 'ms-1' } });
+      expect(milestoneRepo.save).not.toHaveBeenCalled();
+      expect(mockAuditService.log).not.toHaveBeenCalled();
     });
 
     it('should throw BOARD_NOT_FOUND when boardId changed to non-existent board', async () => {
@@ -764,6 +795,32 @@ describe('MilestoneService', () => {
       expect(milestone.verifiedAt).toBeInstanceOf(Date);
     });
 
+    it('重复验收保留首次 verifiedAt，同版本仍能编辑说明', async () => {
+      const milestone = releaseMilestone(MilestoneStatus.VERIFIED);
+      const first = new Date('2026-01-01T00:00:00Z');
+      milestone.verifiedAt = first;
+      milestoneRepo.findOne.mockResolvedValue(milestone);
+      milestoneRepo.save.mockImplementation((m) => Promise.resolve(m as Milestone));
+      await service.update(
+        'ms-1',
+        { status: MilestoneStatus.VERIFIED, version: milestone.version!, name: 'note' },
+        actor,
+      );
+      expect(milestone.verifiedAt).toBe(first);
+      expect(milestone.name).toBe('note');
+    });
+
+    it.each([MilestoneStatus.DEPLOYED, MilestoneStatus.VERIFIED])(
+      '禁止替换 %s 版本号',
+      async (status) => {
+        milestoneRepo.findOne.mockResolvedValue(releaseMilestone(status));
+        await expect(service.update('ms-1', { version: '1.42.1' }, actor)).rejects.toMatchObject({
+          status: 400,
+        });
+        expect(milestoneRepo.save).not.toHaveBeenCalled();
+      },
+    );
+
     it('非 verified 流转不写 verifiedAt', async () => {
       const milestone = releaseMilestone(MilestoneStatus.DEV);
       milestoneRepo.findOne.mockResolvedValue(milestone);
@@ -930,6 +987,8 @@ describe('MilestoneService', () => {
         expect.objectContaining({ id: 'board-1' }),
         actor,
         'write',
+        undefined,
+        expect.objectContaining({ getRepository: expect.any(Function) }),
       );
     });
 

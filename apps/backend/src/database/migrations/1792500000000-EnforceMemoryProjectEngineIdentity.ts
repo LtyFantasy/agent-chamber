@@ -52,7 +52,10 @@ export class EnforceMemoryProjectEngineIdentity1792500000000 implements Migratio
     `);
     if (conflicts.length > 0) {
       // 最多展示 20 个 UUID，额外取一行只用于响亮标记截断，避免升级日志无界放大。
-      const ids = conflicts.slice(0, 20).map(({ id }) => id).join(', ');
+      const ids = conflicts
+        .slice(0, 20)
+        .map(({ id }) => id)
+        .join(', ');
       const truncated = conflicts.length > 20 ? ' (truncated to 20 ids; more conflicts exist)' : '';
       throw new Error(
         `uq_memory_projects_engine_triple: duplicate current engine identities; ` +

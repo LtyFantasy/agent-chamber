@@ -10,6 +10,7 @@
  * 列直读优先 / 老服务端 extract 兜底）。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { readDocTool } from './read-doc';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -42,9 +43,7 @@ describe('read_doc', () => {
 
   it('大纲模式（spaceName+path 定位）→ 精简 JSON 字段集合', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -240,9 +239,7 @@ describe('read_doc', () => {
 
   it('position 定位 → 原始 markdown = 标题行 + 空行 + content，且不再多打 linkHealth 请求', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -348,9 +345,7 @@ describe('read_doc', () => {
 
   it('headingPath 定位 → 先取大纲匹配 position 再读 section，返回含标题行 markdown', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -427,9 +422,7 @@ describe('read_doc', () => {
 
   it('headingPath 在大纲中未匹配 → isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -451,9 +444,7 @@ describe('read_doc', () => {
 
   it('headingPath 命中多条 → isError + candidates，绝不静默挑选', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -490,9 +481,7 @@ describe('read_doc', () => {
 
   it('path 定位失败（文档不存在）→ isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await readDocTool.handler(
@@ -507,9 +496,7 @@ describe('read_doc', () => {
 
   it('read_doc_outline HTTP 失败 → isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -524,9 +511,7 @@ describe('read_doc', () => {
 
   it('read_doc_section HTTP 失败 → isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });

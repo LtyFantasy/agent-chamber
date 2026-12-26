@@ -21,6 +21,7 @@
  *   □ 如需修复 bug，先执行完整的根因分析流程（影响面评估 → 测试覆盖 → 验证）
  * =============================================================================
  */
+import { isRoundtableEnabled } from '../../common/roundtable-availability';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
@@ -42,6 +43,7 @@ import { WebhookStatus } from '@agent-chamber/shared';
 import { SEAT_RUNTIME_STATUS } from '@agent-chamber/roundtable-protocol';
 import type { ApiLogListResponse, InjectionOverview, SystemOverview } from '@agent-chamber/shared';
 import { ApiLogQueryDto } from './dto/api-log-query.dto';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 import { SseService } from '../sse/sse.service';
 
 @Injectable()
@@ -110,15 +112,14 @@ export class MonitoringService {
         .getRawOne<{ count: string }>(),
     ]);
 
-    const totalPages = Math.ceil(total / pageSize);
+    // builder 只产标准 7 键；头部聚合指标（todayCount / uniqueActors）是 extras，
+    // 由调用点 spread 追加。
+    // `+page` / `+pageSize` 逐字保留旧表达式的 ToNumber 语义：本面 DTO 有
+    // `@Type(() => Number)`（api-log-query.dto.ts）+ 全局 `transform: true`（main.ts），
+    // HTTP 入参本就是 number，因此这两个 `+` 是**防御性冗余**——它兜的是 service 直调方
+    // （单测、内部调用）可能绕开 DTO 的形态；去掉它属另一类变更，不在本次纯重构内。
     return {
-      items,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
+      ...buildPaginatedResponse(items, total, +page, +pageSize),
       todayCount,
       uniqueActors: parseInt(uniqueActorsRaw?.count ?? '0', 10),
     };
@@ -153,8 +154,7 @@ export class MonitoringService {
     const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const [
-      runners,
-      seats,
+      roundtable,
       eventsTotal,
       eventsLast24h,
       latestEventRows,
@@ -166,8 +166,7 @@ export class MonitoringService {
       whRetrying,
       whAvgRaw,
     ] = await Promise.all([
-      this.runnerRepo.find(),
-      this.seatRepo.find(),
+      isRoundtableEnabled() ? this.loadRoundtableOverview() : undefined,
       this.eventRepo.count(),
       this.eventRepo
         .createQueryBuilder('e')
@@ -196,6 +195,36 @@ export class MonitoringService {
         .getRawOne<{ avg: string | null }>(),
     ]);
 
+    const whFinished = whSuccess + whFailed;
+
+    return {
+      generatedAt: new Date().toISOString(),
+      ...roundtable,
+      events: {
+        total: eventsTotal,
+        last24h: eventsLast24h,
+        latestEventAt: latestEventRows[0]?.createdAt?.toISOString() ?? null,
+        byTypeLast24h: byTypeRows
+          .map((r) => ({ eventType: r.eventType, count: parseInt(r.count, 10) }))
+          .sort((a, b) => b.count - a.count),
+      },
+      webhooks: {
+        total: whTotal,
+        pending: whPending,
+        success: whSuccess,
+        failed: whFailed,
+        retrying: whRetrying,
+        // 无完结投递时返回 null：前端据此显示空态，避免 0% 误读为「全部失败」
+        successRate: whFinished === 0 ? null : whSuccess / whFinished,
+        avgResponseTimeMs: whAvgRaw?.avg != null ? Math.round(parseFloat(whAvgRaw.avg)) : null,
+      },
+      sse: { activeConnections: this.sseService.getActiveConnections() },
+    };
+  }
+
+  /** 保留暂停前的指标实现。常规概览不查询座位、runner 或积压消息。 */
+  private async loadRoundtableOverview() {
+    const [runners, seats] = await Promise.all([this.runnerRepo.find(), this.seatRepo.find()]);
     // 座位积压估计需逐座 COUNT（见 estimateSeatBacklogs 注释），规模小可接受。
     // ring 消息 createdAt 只查一次：backlog 水位与 injection 延迟样本共用（埋点批）
     const createdAtById = await this.loadRingMessageCreatedAts(seats);
@@ -214,10 +243,7 @@ export class MonitoringService {
       byStatus[seat.status] = (byStatus[seat.status] ?? 0) + 1;
     }
 
-    const whFinished = whSuccess + whFailed;
-
     return {
-      generatedAt: new Date().toISOString(),
       runners: {
         total: runners.length,
         online: runners.filter((r) => r.status === SEAT_RUNTIME_STATUS.ONLINE).length,
@@ -245,26 +271,7 @@ export class MonitoringService {
           backlogEstimate: backlogBySeat.get(s.id) ?? null,
         })),
       },
-      events: {
-        total: eventsTotal,
-        last24h: eventsLast24h,
-        latestEventAt: latestEventRows[0]?.createdAt?.toISOString() ?? null,
-        byTypeLast24h: byTypeRows
-          .map((r) => ({ eventType: r.eventType, count: parseInt(r.count, 10) }))
-          .sort((a, b) => b.count - a.count),
-      },
-      webhooks: {
-        total: whTotal,
-        pending: whPending,
-        success: whSuccess,
-        failed: whFailed,
-        retrying: whRetrying,
-        // 无完结投递时返回 null：前端据此显示空态，避免 0% 误读为「全部失败」
-        successRate: whFinished === 0 ? null : whSuccess / whFinished,
-        avgResponseTimeMs: whAvgRaw?.avg != null ? Math.round(parseFloat(whAvgRaw.avg)) : null,
-      },
       injection,
-      sse: { activeConnections: this.sseService.getActiveConnections() },
     };
   }
 

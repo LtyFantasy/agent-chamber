@@ -7,6 +7,7 @@ import {
   HttpException,
   HttpStatus,
   InternalServerErrorException,
+  UnsupportedMediaTypeException,
   Logger,
 } from '@nestjs/common';
 import { ErrorCode } from '@agent-chamber/shared';
@@ -328,6 +329,22 @@ describe('AllExceptionsFilter', () => {
     );
   });
 
+  it('should map 415 to UNSUPPORTED_MEDIA_TYPE when no custom code', () => {
+    // JSON charset 拒绝的兜底路径：归一中间件自带 code，但其它来源的 415 也必须
+    // 落到 415 业务码，而不是 INTERNAL_ERROR
+    const exception = new UnsupportedMediaTypeException('Unsupported charset');
+
+    filter.catch(exception, mockHost as unknown as ArgumentsHost);
+
+    expect(mockResponse.status).toHaveBeenCalledWith(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+    expect(mockResponse.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+        message: 'Unsupported charset',
+      }),
+    );
+  });
+
   // ─── 日志降噪（P2 批次 A4）─────────────────────────────────
   describe('logging level by status', () => {
     let warnSpy: jest.SpyInstance;
@@ -387,6 +404,40 @@ describe('AllExceptionsFilter', () => {
       expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('500'), expect.any(String));
       expect(warnSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('failures after streaming starts', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each([
+      { headersSent: true, destroyed: true },
+      { destroyed: true },
+      { closed: true },
+      { headersSent: true, writableEnded: true },
+      { writableEnded: true },
+    ])('never writes or closes twice for %j', (state) => {
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const destroy = jest.fn();
+      Object.assign(mockResponse, state, { destroy });
+      mockRequest.url = '/download?token=private-key';
+      filter.catch(new Error('source failed'), mockHost as unknown as ArgumentsHost);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0][0]).toContain('token=[redacted]');
+      expect(log.mock.calls[0][0]).not.toContain('private-key');
+      expect(mockResponse.status).not.toHaveBeenCalled();
+      expect(mockResponse.json).not.toHaveBeenCalled();
+      expect(destroy).not.toHaveBeenCalled();
+    });
+
+    it('aborts an open partial response without appending a JSON envelope', () => {
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const destroy = jest.fn();
+      Object.assign(mockResponse, { headersSent: true, destroy });
+      filter.catch(new Error('partial response'), mockHost as unknown as ArgumentsHost);
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(mockResponse.status).not.toHaveBeenCalled();
+      expect(mockResponse.json).not.toHaveBeenCalled();
     });
   });
 

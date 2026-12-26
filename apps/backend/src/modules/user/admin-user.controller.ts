@@ -1,3 +1,18 @@
+/**
+ * =============================================================================
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * =============================================================================
+ * [功能概念] 用户管理 API
+ * [代码职责] 绑定管理员权限、请求校验与响应状态。
+ * [权威文档] docs/api-definition.md §4.3–4.6，尤其 §4.4 POST /admin/users
+ * [关键不变量] 保留操作者身份、管理员唯一性与资源冲突的 409 语义。
+ * [修改检查]
+ *   □ 已读权威文档并确认设计意图
+ *   □ 核对关键不变量与关联代码
+ *   □ 合同或归属变化时同步 AGENT-DOC-HOOK
+ *   □ 缺陷修复先分析根因、影响面，再补回归与验证
+ * =============================================================================
+ */
 import {
   Controller,
   Get,
@@ -66,7 +81,8 @@ export class AdminUserController {
     summary: 'Create user by admin',
     description: 'Creates a new user account with specified role. Only accessible by ADMIN.',
   })
-  @ApiResponse({ status: 200, description: 'User created successfully' })
+  @ApiResponse({ status: 201, description: 'User created successfully' })
+  @ApiResponse({ status: 400, description: 'Invalid email, name, password or role' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden — admin only' })
   @ApiResponse({ status: 409, description: 'Email already registered or admin already exists' })

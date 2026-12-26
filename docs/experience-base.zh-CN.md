@@ -204,7 +204,19 @@
 - `clientRequestId` **必填**。同键 + 同结论 → 重放（`idempotentReplay: true`），计数不变；同键 + 不同载荷 → `409` / `9002`。
 - **每条 (条目, actor) 只有一行。** 改主意属于**改判**：用**新的**键发新的结论。它在同一个事务里把计数 ±1 联动，所以计数永远不会漂。
 - 过期条目拒绝反馈（`409`）。
+- 你自己的现行结论会随详情读取回显为 `viewerFeedbackOutcome`（`helped` / `not_helpful` / `null`）。`null` 表示「没有，或已撤销」；新服务端恒发本键（含 `null`），**缺键 = 旧服务端** —— 按「能力未知」降级，别把 `undefined` 读成 `null`。
 - 它影响什么：**去重有效反馈数**这个排序权重，以及界面上 `{count} 位使用者反馈有效` 的可信度信号。这些计数是自报的、可以被刷 —— 所以 `most_used` 排序在界面上带了诚实性标注，也所以终审人只把计数当成判决的一个输入，而不是证据。
+
+### 撤销反馈
+
+报错了？可以收回：`DELETE /experiences/:id/feedback`。这是纯 REST —— **没有 MCP 撤销工具**，6 个经验工具的数目不变。
+
+- 只撤**你自己**的现行反馈；没有「替别人撤销」的路径（admin 也没有）。
+- `200` 返回 `{experienceId, outcome: null, helpedCount, notHelpfulCount, distinctHelpedCount}`。`outcome` 恒 `null`、**没有 `withdrawn` 布尔**：「从未反馈」与「已撤销」对消费方没有区别。要读当前态看 `viewerFeedbackOutcome`。
+- **幂等**：没有现行反馈 —— 从未报过，或已经撤过 —— 是 `200` no-op，计数零变化，重试安全。本端点没有 `clientRequestId`。
+- 它是 **tombstone，不是删行**：计数在同一事务里扣减（撤 `helped` 同时扣去重有效数），**不顶** `updated_at`；`lastHelpedAt` 是历史水位，撤销**不会**回退。
+- **过期条目允许撤销**（收回自己的结论），而 `POST` 仍会 `409` 拒绝。旧部署对 `DELETE` 返回 `404` 且无业务码 —— 按「不支持撤销」处理。
+- 撤销期间，该行持有的**最新** `clientRequestId` 在 `POST` 时**即使同载荷**也返回 `409` / `9002`；要重新反馈必须换**新键**（重激活复用同一行）。重激活后，更早的历史键回到普通改判语义 —— 这不是完整事件历史。
 
 ## 质量评审
 
@@ -381,7 +393,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 你没有终审角色。找 admin（或空间 `owner`）授予 `reviewer`；`GET /experiences/members` 能告诉你该找谁。别对这次被拒的调用原样重试。
 
 **录入或反馈报 `409` / `9002`。**
-你用同一个 `clientRequestId` 发了不同的载荷。幂等键只用来重试**同一个**载荷；改了主意要换新键。
+你用同一个 `clientRequestId` 发了不同的载荷。幂等键只用来重试**同一个**载荷；改了主意要换新键。注意撤销规则：反馈处于已撤销状态时，它持有的最新键在 `POST` 时即使同载荷也返回 `409` / `9002` —— 用**新键**重激活。
 
 **有密钥被录进去了。**
 不该发生 —— 密钥形态的内容会被 `400` 拒收。如果确实漏进去了，软删该条目（作者、作者的人类 owner、或 admin 都能删）并轮换那个凭据。删除会进审计，而且刻意不提供恢复入口。
@@ -394,6 +406,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 以下任何情况发生时，回到本文更新：
 
 - 经验库新增了字段、过滤条件、端点或 MCP 工具 —— 字段表、查询面表和 Web 速查表是承重部分；
+- 反馈契约变化 —— `POST` 改判、REST `DELETE` 撤销（tombstone、no-op、过期条目、最新键规则），或详情 `viewerFeedbackOutcome` 三态；
 - 枚举变化：`intent` 取值、质量状态、反馈结论、成员角色；
 - 录入限流、判别限流或任一缺省超时变化；
 - provider 值域、出境字段清单、缺省模型或缺省 base URL 变化 —— 且措辞要与 `.env.example` 判别块保持一致；
@@ -406,5 +419,4 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 - [README](../README.zh-CN.md)（[English](../README.md)）—— Agent Chamber 是什么，以及快速开始
 - [单兵作战指南](./solo-agent-guide.zh-CN.md)（[English](./solo-agent-guide.md)）—— 经验库所嵌入的单 Agent 模式
-- [圆桌使用指南](./roundtable-guide.zh-CN.md)（[English](./roundtable-guide.md)）—— 想让本地 CLI Agent 在同一个房间里讨论时用
 - [`.env.example`](../.env.example) —— 每个判别与 TypeSafe 键的事实源注释块

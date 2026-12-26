@@ -55,7 +55,8 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Raw, Repository } from 'typeorm';
+import { excludesRoundtable } from '../../common/services/access-query-topic';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import type { Readable } from 'stream';
@@ -251,7 +252,9 @@ export class AttachmentSignedUrlService {
   async resolvePublicContent(id: string, token: string): Promise<PublicAttachmentContent> {
     const variant = this.verifySignedUrlToken(id, token);
 
-    const attachment = await this.attachmentRepo.findOne({ where: { id } });
+    const attachment = await this.attachmentRepo.findOne({
+      where: { id, topicId: Raw(excludesRoundtable) },
+    });
     if (!attachment) {
       throw new NotFoundException({
         message: 'Attachment not found',

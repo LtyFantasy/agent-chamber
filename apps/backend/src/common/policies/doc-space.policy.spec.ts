@@ -4,7 +4,7 @@ import { DocSpaceMember } from '../../database/entities/doc-space-member.entity'
 import { UnifiedActor } from '../types/actor.types';
 import { OwnerProxyService } from '../services/owner-proxy.service';
 import { Visibility, UserRole, ActorType } from '@agent-chamber/shared';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 
 describe('DocSpacePolicy', () => {
   let policy: DocSpacePolicy;
@@ -185,6 +185,19 @@ describe('DocSpacePolicy', () => {
       ownerProxy.isOwnerProxy.mockResolvedValue(true);
       expect(await policy.can(ownerActor, agentSpace, 'read')).toBe(true);
       expect(ownerProxy.isOwnerProxy).toHaveBeenCalledWith('agent-1', ownerActor);
+    });
+
+    it('shares the report transaction for both membership and owner checks', async () => {
+      const txMembers = { findOne: jest.fn().mockResolvedValue(null) };
+      const manager = { getRepository: jest.fn(() => txMembers) } as unknown as EntityManager;
+      ownerProxy.isOwnerProxy.mockResolvedValue(true);
+      expect(await policy.can(ownerActor, agentSpace, 'read', manager)).toBe(true);
+      expect(manager.getRepository).toHaveBeenCalledWith(DocSpaceMember);
+      expect(txMembers.findOne).toHaveBeenCalledWith({
+        where: { spaceId: agentSpace.id, actorId: ownerActor.id },
+      });
+      expect(memberRepo.findOne).not.toHaveBeenCalled();
+      expect(ownerProxy.isOwnerProxy).toHaveBeenCalledWith('agent-1', ownerActor, manager);
     });
 
     it('owner human can write agent-created space', async () => {

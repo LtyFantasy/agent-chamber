@@ -1,8 +1,8 @@
 ---
 name: diagrams
 description: 用平台 Diagram REST 四端点（PUT /doc-spaces/:id/diagrams、GET/PATCH /docs/:id/diagram、POST /doc-spaces/:id/diagrams/validate）创建、修改、修复 Architecture Diagram IR v1 图文档的主教材。覆盖 spaceName→spaceId / path→docId 的 REST 解析写法、五图型选型路由与最小 IR 骨架、quality_profile（standard/showcase）门规则、创作铁律（一条主链路/≤12 主节点/先自动路由）、422 修复凭据消费分层（REST 信封 `data.diagnostics` vs `data.checks`）、JSON Patch 的 RFC 6901/6902 指针教程与 409 冲突 rebase、平台限制（repository 证据拒绝、无视口截屏验收、web 只读）。使用场景：用户要求"画架构图/流程图/时序图/数据流图/状态机图"、修改已有图、修复被渲染门拒绝的图。完整 IR schema 见仓库 packages/diagram/schemas/。
-version: 2.0.2
-updatedAt: 2026-10-23
+version: 2.1.1
+updatedAt: 2026-12-12
 ---
 
 # 画图与改图 — Diagram IR v1（REST 四端点）
@@ -34,18 +34,43 @@ updatedAt: 2026-10-23
 
 ### 0.1 REST 定位前置：spaceName → spaceId，path → docId
 
-REST 端点吃的是 UUID；语义工具的 `spaceName` 三层匹配（exact → prefix → substring，大小写不敏感）需要在调用前自己完成：
+REST 用 UUID。已有可信的 `SPACE_ID` 可以直接进入第二步。只有显示名时先读完可见空间的所有页，按精确名、前缀、子串依次消歧。写入前确认稳定 ID。以下脚本要求唯一精确匹配，候选不唯一或分页不一致时停止。使用 Node.js 20+，从环境读取 `BASE`（含 API 版本前缀）、`KEY` 和 `SPACE_NAME`。
 
 ```bash
-BASE=https://<your-platform-host>/api/v1
-KEY=ask_xxx
+set -euo pipefail
+# ① 汇总所有页再匹配，不能在前几页遇到近似名就写入。
+SPACE_ID=$(BASE="$BASE" KEY="$KEY" SPACE_NAME="$SPACE_NAME" node --input-type=module <<'JS'
+const { BASE, KEY, SPACE_NAME } = process.env;
+if (!SPACE_NAME?.trim() || !BASE || !KEY) throw Error('Missing space name or connection settings');
+const spaces = new Map();
+let total;
+for (let page = 1; ; page++) {
+  const res = await fetch(BASE + '/doc-spaces?pageSize=100&page=' + page, {
+    headers: { 'X-API-Key': KEY }, redirect: 'error'
+  });
+  if (!res.ok) throw Error('Space list HTTP ' + res.status);
+  const { data } = await res.json();
+  total ??= data.total;
+  if (!Number.isSafeInteger(total) || total < 0 || data.total !== total ||
+      data.page !== page || data.pageSize !== 100 || !Array.isArray(data.items) ||
+      data.items.length !== Math.min(100, total - spaces.size) ||
+      data.hasNext !== (page * 100 < total)) throw Error('Inconsistent space list');
+  for (const { id, name } of data.items) {
+    if (!id || typeof name !== 'string' || spaces.has(id)) throw Error('Invalid or duplicate space');
+    spaces.set(id, name);
+  }
+  if (!data.hasNext) break;
+}
+const hits = [...spaces].filter(([, name]) => name.toLowerCase() === SPACE_NAME.trim().toLowerCase());
+if (hits.length !== 1) throw Error('Confirm the exact DocSpace ID before continuing');
+console.log(hits[0][0]);
+JS
+)
 
-# ① 空间名 → spaceId（列出后按 exact → prefix → substring 选；多于一个候选时不要瞎猜）
-curl -s -H "X-API-Key: $KEY" "$BASE/doc-spaces?pageSize=100" | jq '.data.items[] | {id,name}'
-
-# ② 空间内路径 → docId（path 精确匹配）
-curl -s -H "X-API-Key: $KEY" \
-  "$BASE/doc-spaces/$SPACE_ID/docs?path=docs%2Farchitecture.md&pageSize=1" | jq -r '.data.items[0].id'
+# ② 限定空间并精确匹配路径，未找到时停止。
+DOC_ID=$(curl -fsS -H "X-API-Key: $KEY" \
+  "$BASE/doc-spaces/$SPACE_ID/docs?path=docs%2Farchitecture.md&pageSize=1" |
+  jq -er '.data | select(.total == 1) | .items[0] | select(.path == "docs/architecture.md") | .id')
 ```
 
 人类看图的入口：web 阅读页通过 iframe 挂载渲染快照，**只读预览**（v1 不做 web 编辑，IR 只经 API 写入）。`GET /docs/:docId/diagram.html` 返回渲染后的 HTML 快照。
@@ -140,7 +165,7 @@ curl -s -H "X-API-Key: $KEY" \
 - `ir.meta.quality_profile`：`standard`（默认）| `showcase`（严格）。**缺省（省略该字段）= 服务端按 `standard` 判定门规则**，生效值记录进 render 元数据——仍请显式写；**写了非法字面量则被 schema 校验拒**（422 `schema/enum`）。
 - **门规则**：schema/geometry/composition **errors 恒拒**（422，不落库）；**warnings 仅 `showcase` 拒**（showcase 过门 = 0 errors + 0 warnings）；`standard` 下 warnings 不拒写，随响应返回供你自查。
 - 写入响应带 `render: {qualityProfile, composition, htmlBytes, htmlSha256, renderedAt}`——`composition` 即当时门用的 errors/warnings 数。
-- 门失败 = 422（报文 `code` 为数字 **`10010`**，常量名 `DIAGRAM_VALIDATION_FAILED`），**整单拒绝、零落库**（无文档行/无版本/无事件）。5xx（如 `renderer unavailable`）= 平台基础设施问题，与你的 IR 无关，重试或上报。
+- 门失败 = 422（报文 `code` 为数字 **`10010`**，常量名 `DIAGRAM_VALIDATION_FAILED`），**整单拒绝、零落库**（无文档行/无版本/无事件）。429 = 频率超限或渲染器忙（按 §5.5 等待）；5xx（如 `renderer unavailable`）= 平台基础设施问题，与你的 IR 无关，按当前恢复指引重试或上报。
 
 ### 3.1 写入（upsert）写法
 
@@ -228,6 +253,20 @@ curl -s -X POST "$BASE/doc-spaces/$SPACE_ID/diagrams/validate" \
 
 ---
 
+### 5.5 429：频率超限与渲染器忙（REST / MCP）
+
+`validate` 默认每 60 秒限制 **IP 120 次 + actor 30 次**，两桶独立；actor 取实际 API Key 的 Agent id / JWT 的 userId，同 Agent 换 key、换 IP 或换空间仍共用 actor 桶。多个 MCP/NAT 调用方会共享 IP 桶。所有渲染入口（validate、单写、批量/回导、跨语言读取）共用当前后端进程的 **2 个在途槽**，无队列；这是单进程资源保护。部署可用正整数 `DIAGRAM_VALIDATE_IP_LIMIT` / `DIAGRAM_VALIDATE_ACTOR_LIMIT` / `DIAGRAM_RENDER_MAX_CONCURRENCY` 覆盖 limit；TTL 固定 60 秒，非法配置回落默认。这些值在模块加载时读取：本批验证的启动路径为 `scripts/start.sh` 先 export 环境、或 Compose 在 Node 启动前显式注入；直接 Nest 启动后由 ConfigModule 晚读 `.env` 的覆盖路径未验证。修改后需重启，不能靠运行中改 env 即时生效。
+
+- **REST 频率 429**：`code=429`；读取实际响应头 `Retry-After`（IP 桶）或 `Retry-After-actor`（身份桶），至少等到该秒数后**只做一次有界重试**。仍被拒则停止并报告。两桶都超限时先命中的桶决定本次响应头。
+- **REST 渲染器忙**：HTTP 429 + `code=429` + `data.reason="diagram_renderer_busy"`，`data.retryAfterSeconds=1`。至少按返回秒数等待后做一次有界重试；**1 秒不保证槽位已经释放**。busy 无须修改 IR。
+- **MCP**：现有工具错误保留 `{status, code, details}`，`details` 来自 REST `data`；HTTP headers 不可见。若 `details.reason="diagram_renderer_busy"`，至少等待 `details.retryAfterSeconds` 秒后一次有界重试；没有 busy reason 的频率 429 至少等 **60 秒**后一次有界重试。仍拒绝就停止报告；不要假设 MCP 返回了 `Retry-After`。
+- **禁止绕限**：不要换身份/IP/空间、并发重试或改 IR 来绕过资源保护。
+- **同步单写恢复**：被 busy 拒绝的那个文档没有新正文/分节/版本/成功幂等/业务事件；可保留同 payload 和 `clientRequestId` 重试。若之后出现 409，仍按既有重读/rebase 合同处理。
+- **批量/ZIP**：按原逐项错误或作业 item/job 信封检查；先前成功项可能已经提交。batch busy 项保 `error.code=429`；统一 ZIP 的失败项按原 `infrastructure_unavailable` / `retryable=true` 归一，由显式作业 retry 恢复。不要把整个作业当作零写入，或重发整个作业来代替既有 retry 流程。
+- **跨语言 HTML 读**：语言不一致且恰逢精确 renderer busy 时返回存储快照，REST 带 `X-Diagram-Lang-Fallback: 1`，不落库；未指定或语言相同不占槽。Web 只读快照，本节不表示 Web 已展示该降级提示。
+
+---
+
 ## 6. 改图教程（PATCH /docs/:docId/diagram，RFC 6901/6902 子集）
 
 改图**不是**重发整份 IR：先 `GET /docs/:docId/diagram`（拿当前 IR 对象 + `contentHash`），再按 JSON pointer 打补丁，服务端应用后重跑完整渲染门。
@@ -267,7 +306,7 @@ curl -s -X PATCH "$BASE/docs/$DOC_ID/diagram" \
 - **无视口截屏验收**：服务端门 = schema + 几何校验 + 静态 artifact 检查（无 Chrome）。archify 的 `visual-check` 仅本地可用，平台不会跑它——提交给平台的就是 IR，HTML 是服务端确定性地生成的（同 IR 同 HTML，sha256 可对）。
 - **web 端只读**：阅读页只展示渲染快照，没有编辑入口；任何改动都经 REST（或 `/mcp-full` 的同名工具）。
 - **markdown 通道被锁**：对图文档调 `PATCH /docs/:id/content` / `append` 会被 400 拒绝（`DIAGRAM_DOC_TYPE_LOCKED`）；`patch_doc_metadata` 改 docType 触及 diagram 同样拒绝。`GET /docs/:id` 仍能读（返回 IR 全文文本），但解析对象/render 元数据走 `GET /docs/:id/diagram`。
-- **错误分层铁律**：422 = 你的 IR 要修；500 = 平台渲染器问题（重试/上报），两者不要混淆。
+- **错误分层铁律**：422 = IR 要修；429 = 频率超限/渲染器忙，按 §5.5 等待后有界重试；500 = 平台渲染器问题（按指引恢复/上报）。
 
 ---
 
@@ -293,4 +332,4 @@ curl -s -X PATCH "$BASE/docs/$DOC_ID/diagram" \
 2. **画**：选型（§1）→ 按最小骨架写 IR（§1.1）→ 显式 `meta.quality_profile` → `PUT /doc-spaces/:spaceId/diagrams {path, ir}`（§3.1）。
 3. **被拒**：422 → 读 `data`（§5.1）→ 按修复顺序改（§5.2）→ 重试；两轮不收敛停手汇报（§5.4）。
 4. **改**：`GET /docs/:docId/diagram` → `PATCH /docs/:docId/diagram`（§6）；冲突 409 → rebase 重试。
-5. **交验前**：`POST /doc-spaces/:spaceId/diagrams/validate` dry-run 确认 `ok:true`（零副作用，可反复跑），再落最终写入。
+5. **交验前**：`POST /doc-spaces/:spaceId/diagrams/validate` dry-run 确认 `ok:true`（零副作用，遵守 §5.5 的资源限制），再落最终写入。

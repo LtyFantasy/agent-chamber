@@ -6,6 +6,7 @@
  * （404/409）、list_doc_spaces 失败、clientRequestId 透传。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { appendDocTool } from './append-doc';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -33,9 +34,7 @@ beforeEach(() => {
 describe('append_doc', () => {
   it('happy path：space 三层匹配 → path 定位 docId → POST /docs/:id/append（body 只带 content）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockResolvedValueOnce({
       id: 'doc-1',
@@ -70,7 +69,7 @@ describe('append_doc', () => {
 
   it('under-heading 模式：position + headingPath + clientRequestId 透传', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockResolvedValueOnce({
       id: 'doc-1',
@@ -117,9 +116,7 @@ describe('append_doc', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await appendDocTool.handler(
       { spaceName: 'Ghost', path: 'a.md', content: 'x' },
@@ -134,12 +131,12 @@ describe('append_doc', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Docs A', slug: 'docs-a' },
         { id: 'sp-2', name: 'Docs B', slug: 'docs-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await appendDocTool.handler(
       { spaceName: 'Docs', path: 'a.md', content: 'x' },
@@ -155,9 +152,7 @@ describe('append_doc', () => {
 
   it('path 未找到文档 → isError locate_doc', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await appendDocTool.handler(
@@ -173,7 +168,7 @@ describe('append_doc', () => {
 
   it('上游 404（headingPath 0 命中）结构化透传（铁律 #9 不包装）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockRejectedValueOnce(
       new PlatformApiError({
@@ -204,7 +199,7 @@ describe('append_doc', () => {
 
   it('上游 409（headingPath 多命中）结构化透传', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [{ id: 'doc-1' }] });
     request.mockRejectedValueOnce(
       new PlatformApiError({ status: 409, code: 9001, message: 'headingPath matches 2 sections' }),

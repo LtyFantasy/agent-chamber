@@ -98,15 +98,8 @@ import { HintsModule } from '../src/modules/hints/hints.module';
 import { HINT_FACT_PROVIDERS, HintInterceptor } from '../src/modules/hints/hint.interceptor';
 import { HINT_FACT_PROVIDER_CHAIN } from '../src/config/app-hint-provider-chain';
 import { TASK_HINT } from '../src/modules/task/task-hint.constants';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其它套件） */
 const JWT_SECRET = 'task-hygiene-hint-e2e-secret';
@@ -198,10 +191,9 @@ interface HintItem {
   data?: Record<string, unknown>;
 }
 
-describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP 集成', () => {
+describeDb('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP 集成', () => {
   let app: INestApplication;
   let ds: DataSource;
-  let dbAvailable = false;
 
   let agentAId: string;
   let agentAKey: string;
@@ -321,14 +313,7 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[task-hygiene-hint e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
+    await ds.initialize();
 
     const tables = (await ds.query(
       `SELECT table_name FROM information_schema.tables
@@ -339,7 +324,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
       'task_dependencies',
       'tasks',
     ]);
-    dbAvailable = true;
 
     const moduleRef = await Test.createTestingModule({ imports: [HygieneE2eModule] }).compile();
     app = moduleRef.createNestApplication();
@@ -409,7 +393,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   }, 180000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (app) await app.close();
 
     if (created.taskIds.length > 0) {
@@ -452,8 +435,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   // ─── 触发与过滤矩阵 ───────────────────────────────────────────────
 
   it('① review + 在办 blocks 下游 → 产出提示（data 键集封闭 + 回显口径 + 文案插值）', async () => {
-    if (!dbAvailable) return;
-
     const { listId, taskId } = await createBoardChain('case-1');
     const downstreamA = await createDependentTask(listId, 'case-1-a', TaskStatus.IN_PROGRESS);
     const downstreamB = await createDependentTask(listId, 'case-1-b', TaskStatus.TODO);
@@ -468,6 +449,8 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
     expect(Object.keys(hint![0].data ?? {}).sort()).toEqual([
       'dependencyType',
       'dependents',
+      'suggestedParams',
+      'suggestedTool',
       'taskId',
       'toStatus',
       'totalCount',
@@ -477,6 +460,8 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
       toStatus: 'review',
       dependencyType: 'blocks',
       totalCount: 2,
+      suggestedTool: 'task_controller_find_dependents',
+      suggestedParams: { id: taskId },
     });
     // 回显口径 = 读面同构 `{id,title,status}`（下游标题可见，正文不可见）
     const dependents = hint![0].data?.dependents as Array<Record<string, unknown>>;
@@ -491,8 +476,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('② relates_to / duplicates 依赖**不算**「在等它」（只有 blocks 表达下游被挡住）', async () => {
-    if (!dbAvailable) return;
-
     const { listId, taskId } = await createBoardChain('case-2');
     const downstreamRelates = await createDependentTask(listId, 'case-2-relates');
     const downstreamDuplicates = await createDependentTask(listId, 'case-2-duplicates');
@@ -506,8 +489,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('③ 下游全 done / archived → 不提示（「一切正常」不是提示素材）', async () => {
-    if (!dbAvailable) return;
-
     const { listId, taskId } = await createBoardChain('case-3');
     const doneDownstream = await createDependentTask(listId, 'case-3-done', TaskStatus.DONE);
     const archivedDownstream = await createDependentTask(
@@ -525,8 +506,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('④ 下游已**软删** → 不算在等它（`t.deleted_at IS NULL` 的真库证明，铁律 #23）', async () => {
-    if (!dbAvailable) return;
-
     const { listId, taskId } = await createBoardChain('case-4');
     const downstream = await createDependentTask(listId, 'case-4-soft-deleted', TaskStatus.TODO);
     await addDependency(downstream, taskId);
@@ -540,8 +519,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑤ review → done **两跳各送达**（resourceKey 带 toStatus）', async () => {
-    if (!dbAvailable) return;
-
     const { listId, taskId } = await createBoardChain('case-5');
     const downstream = await createDependentTask(listId, 'case-5-downstream');
     await addDependency(downstream, taskId);
@@ -559,8 +536,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑥ 同态横跳被 6h 窗口压制（review → in_progress → review：第二次不送达）', async () => {
-    if (!dbAvailable) return;
-
     const { listId, taskId } = await createBoardChain('case-6');
     const downstream = await createDependentTask(listId, 'case-6-downstream');
     await addDependency(downstream, taskId);
@@ -577,8 +552,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑦ report_task_result 路径同样送达；同响应另两码被各自豁免压掉', async () => {
-    if (!dbAvailable) return;
-
     const { listId, taskId } = await createBoardChain('case-7');
     const downstream = await createDependentTask(listId, 'case-7-downstream');
     await addDependency(downstream, taskId);
@@ -597,8 +570,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑧ 无下游依赖 ⇒ 零提示（分母边界：没有下游就没有本码）', async () => {
-    if (!dbAvailable) return;
-
     const { taskId } = await createBoardChain('case-8');
     const res = await req().patch(`/tasks/${taskId}`).send({ status: TaskStatus.REVIEW });
 
@@ -642,8 +613,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   }
 
   it('⑨ 带 clientRequestId 建撞题任务（MCP 主路径形态）→ 新码 + matches（matchedBy=tier1）', async () => {
-    if (!dbAvailable) return;
-
     const { boardId, listId } = await createBoardChain('case-9');
     const existingId = await seedTask(listId, `修复登录bug ${RUN}`);
 
@@ -656,10 +625,12 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
     expect([200, 201]).toContain(created9.status);
     const hint = codeOf(created9.body, TASK_HINT.NEAR_DUPLICATE_SUSPECTED);
     expect(hint).toHaveLength(1);
-    // 信封 data 键集**封闭**（消费方只读这里）
+    // 信封 data = **领域声明键 + 可选动作键**（消费方只读这里）
     expect(Object.keys(hint![0].data ?? {}).sort()).toEqual([
       'boardId',
       'matches',
+      'suggestedParams',
+      'suggestedTool',
       'taskId',
       'totalCount',
     ]);
@@ -667,6 +638,8 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
       taskId: created9.id,
       boardId,
       totalCount: 1,
+      suggestedTool: 'batch_get_tasks',
+      suggestedParams: { ids: [existingId] },
     });
     // matches 逐字段（含 sameBatch / matchedBy）
     const matches = hint![0].data?.matches as Array<Record<string, unknown>>;
@@ -690,8 +663,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑩ 同 clientRequestId 重放 → idempotentReplay 且**无**新提示（replay 禁 emit，产品口径钉死）', async () => {
-    if (!dbAvailable) return;
-
     const { listId } = await createBoardChain('case-10');
     await seedTask(listId, `修复登录bug ${RUN}`);
     const key = `dup10-${RUN}`;
@@ -720,8 +691,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑪ 批内互撞：batchCreate 两条同名 → 互相 sameBatch:true，且**都不含自我撞题**', async () => {
-    if (!dbAvailable) return;
-
     const { listId } = await createBoardChain('case-11');
     const title = `冒烟批内互撞 ${RUN}`;
 
@@ -757,8 +726,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑫ 系列护栏：序号 / 优先级 / 白名单外语义词 一律不提示（各用专用 board）', async () => {
-    if (!dbAvailable) return;
-
     // ① 含数字序号（批量任务X1 vs X2）
     const serial = await createBoardChain('case-12-serial');
     await seedTask(serial.listId, `批量任务${RUN}X1`);
@@ -785,8 +752,6 @@ describe('task_dependents_pending（依赖引导）— 真实 PG + 真实 HTTP �
   });
 
   it('⑬ 白名单命中（tier2a）有提示；非重复标题 / 已完工同名 无提示（各用专用 board）', async () => {
-    if (!dbAvailable) return;
-
     // ① 白名单装饰剥离后等值（「Bug」前缀）⇒ tier2a 命中
     const decorated = await createBoardChain('case-13-deco');
     const coreId = await seedTask(decorated.listId, `冒烟支付修复${RUN}`);

@@ -1,0 +1,435 @@
+@import '../theme/tokens.css';
+@import './fonts.css';
+
+html,
+body {
+  height: 100%;
+}
+
+html {
+  background: var(--color-bg);
+  color-scheme: light;
+  scroll-behavior: smooth;
+}
+
+html[data-mode='dark'] {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-weight: var(--font-weight-light);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+::selection {
+  background: var(--color-teal);
+  color: var(--color-on-teal);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-scrollbar) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--color-scrollbar);
+}
+
+/* Composite inputs expose focus on their single outer frame, not a second native outline. */
+:focus-visible:not(.composite-control) {
+  outline: 2px solid var(--color-teal-d);
+  outline-offset: 3px;
+}
+
+@layer components {
+  .label {
+    font-family: var(--font-display);
+    font-size: var(--text-label);
+    letter-spacing: var(--tracking-label);
+    text-transform: uppercase;
+    font-weight: var(--font-weight-normal);
+    color: var(--color-ink2);
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+  }
+
+  .brackets,
+  .brackets-tl {
+    position: relative;
+    --bc: var(--color-bracket);
+    --bs: 10px;
+  }
+
+  .brackets::before,
+  .brackets-tl::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .brackets::before {
+    background:
+      linear-gradient(var(--bc), var(--bc)) top left / var(--bs) 1px no-repeat,
+      linear-gradient(var(--bc), var(--bc)) top left / 1px var(--bs) no-repeat,
+      linear-gradient(var(--bc), var(--bc)) top right / var(--bs) 1px no-repeat,
+      linear-gradient(var(--bc), var(--bc)) top right / 1px var(--bs) no-repeat,
+      linear-gradient(var(--bc), var(--bc)) bottom left / var(--bs) 1px no-repeat,
+      linear-gradient(var(--bc), var(--bc)) bottom left / 1px var(--bs) no-repeat,
+      linear-gradient(var(--bc), var(--bc)) bottom right / var(--bs) 1px no-repeat,
+      linear-gradient(var(--bc), var(--bc)) bottom right / 1px var(--bs) no-repeat;
+  }
+
+  .brackets-teal {
+    --bc: var(--color-teal);
+  }
+
+  .hover-lift.brackets:hover {
+    --bc: var(--color-teal);
+  }
+
+  .brackets-tl {
+    --bc: var(--color-bracket-strong);
+    --bs: 12px;
+  }
+
+  .brackets-tl::before {
+    background:
+      linear-gradient(var(--bc), var(--bc)) top left / var(--bs) 1px no-repeat,
+      linear-gradient(var(--bc), var(--bc)) top left / 1px var(--bs) no-repeat,
+      linear-gradient(var(--bc), var(--bc)) bottom left / var(--bs) 1px no-repeat,
+      linear-gradient(var(--bc), var(--bc)) bottom left / 1px var(--bs) no-repeat;
+  }
+
+  .panel {
+    background-color: var(--color-glass);
+    border: 1px solid var(--color-line);
+    backdrop-filter: blur(var(--blur-panel));
+    position: relative;
+  }
+
+  .chamfer {
+    --cut: 10px;
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, var(--cut) 100%, 0 calc(100% - var(--cut)));
+  }
+
+  .chamfer-tr {
+    --cut: 12px;
+    clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, 0 100%);
+  }
+
+  .chamfer-x {
+    --cut: 8px;
+    clip-path: polygon(var(--cut) 0, 100% 0, 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%, 0 var(--cut));
+  }
+
+  .grid-bg {
+    background-image:
+      linear-gradient(var(--color-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--color-grid) 1px, transparent 1px);
+    background-size: 40px 40px;
+  }
+
+  .dots-bg {
+    background-image: radial-gradient(var(--color-dots) 1px, transparent 1px);
+    background-size: 18px 18px;
+  }
+
+  .hatch {
+    background-image: repeating-linear-gradient(135deg, var(--color-hatch) 0 1px, transparent 1px 6px);
+  }
+
+  .anim-up {
+    animation: fadeUp var(--duration-enter) var(--ease-animus) backwards;
+  }
+
+  .anim-in {
+    animation: fadeIn var(--duration-normal) ease both;
+  }
+
+  .blink {
+    animation: blink 1s steps(1) infinite;
+  }
+
+  .spin-slow {
+    animation: spin var(--duration-orbit) linear infinite;
+  }
+
+  .spin-slower {
+    animation: spinR var(--duration-orbit-slow) linear infinite;
+  }
+
+  .grow-x {
+    transform-origin: left;
+    animation: growX 1.1s var(--ease-animus) both;
+  }
+
+  .grow-y {
+    transform-origin: bottom;
+    animation: growY 0.9s var(--ease-animus) both;
+  }
+
+  .draw {
+    stroke-dasharray: var(--len, 1000);
+    animation: draw var(--duration-draw) cubic-bezier(0.4, 0.1, 0.2, 1) both;
+  }
+
+  .stagger > * {
+    animation: fadeUp var(--duration-normal) var(--ease-animus) backwards;
+  }
+
+  .stagger > *:nth-child(1) { animation-delay: 40ms; }
+  .stagger > *:nth-child(2) { animation-delay: 80ms; }
+  .stagger > *:nth-child(3) { animation-delay: 120ms; }
+  .stagger > *:nth-child(4) { animation-delay: 160ms; }
+  .stagger > *:nth-child(5) { animation-delay: 200ms; }
+  .stagger > *:nth-child(6) { animation-delay: 240ms; }
+  .stagger > *:nth-child(7) { animation-delay: 280ms; }
+  .stagger > *:nth-child(8) { animation-delay: 320ms; }
+  .stagger > *:nth-child(9) { animation-delay: 360ms; }
+  .stagger > *:nth-child(10) { animation-delay: 400ms; }
+  .stagger > *:nth-child(n + 11) { animation-delay: 440ms; }
+
+  .shimmer {
+    background: linear-gradient(90deg, transparent, var(--color-teal-shimmer), transparent);
+    background-size: 200% 100%;
+    animation: shimmer var(--duration-shimmer) linear infinite;
+  }
+
+  .hover-lift {
+    transition: transform var(--duration-fast) var(--ease-animus), box-shadow var(--duration-fast), border-color var(--duration-fast);
+  }
+
+  .hover-lift:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-lift);
+    border-color: var(--color-teal-border);
+  }
+
+  .scan-overlay::after {
+    /* Move the gradient within this box so the decorative scan cannot extend the scroll range. */
+    --scan-band-height: 120px;
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    /* Only scanY reveals this layer. With motion disabled the gradient stays hidden. */
+    opacity: 0;
+    background: linear-gradient(180deg, transparent, var(--color-teal-wash), var(--color-teal-scan) 98%, transparent);
+    background-repeat: no-repeat;
+    background-size: 100% var(--scan-band-height);
+    animation: scanY 1.1s var(--ease-scan) 1 both;
+  }
+
+  .login-panel-enter {
+    animation: fadeUp var(--duration-enter) var(--ease-animus) both;
+  }
+
+  .login-glass {
+    background: linear-gradient(145deg, var(--color-strong), var(--color-glass));
+    backdrop-filter: blur(var(--blur-login)) saturate(1.15);
+    -webkit-backdrop-filter: blur(var(--blur-login)) saturate(1.15);
+    box-shadow: inset 0 1px 0 var(--color-strong), var(--shadow-lift);
+  }
+
+  .login-form-transition {
+    animation: fadeIn var(--duration-fast) var(--ease-animus) both;
+  }
+
+  .login-feedback {
+    filter: drop-shadow(0 0 4px var(--color-teal-border));
+  }
+
+  .login-feedback g {
+    opacity: 0;
+    transform: translateY(var(--login-focus-y, 0px));
+    transition: opacity var(--duration-instant), transform var(--duration-fast) var(--ease-animus);
+  }
+
+  .login-glass:has(.login-entry:focus-within, .login-submit:focus-visible) .login-feedback g {
+    opacity: 1;
+  }
+
+  /* Two indeterminate traces. Only the actual pending request mounts these paths. */
+  .login-feedback path {
+    stroke-width: 1.5;
+    stroke-dasharray: .16 1;
+    animation: loginPerimeter var(--duration-login-intro) linear infinite;
+  }
+
+  .login-entry[data-writing]:focus-within::after {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--color-teal) 40%, var(--color-paper) 70%, transparent)
+      -100% 0 / 50% 100% no-repeat;
+    animation: loginWriting var(--duration-enter) linear;
+  }
+
+  /* Give the native autofill layer and the composite field one continuous surface. */
+  .login-entry:has(input:autofill) { background: var(--color-paper-raised); }
+  .login-entry input:autofill {
+    -webkit-text-fill-color: var(--color-ink);
+    box-shadow: inset 0 0 0 100vmax var(--color-paper-raised);
+  }
+
+  .login-submit[aria-busy]::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 20%, var(--color-on-teal), transparent 80%);
+    opacity: .12;
+    animation: loginPress var(--duration-normal) var(--ease-animus) both;
+  }
+
+  .login-panel-error {
+    animation: loginWarning var(--duration-login-error) var(--ease-animus) both;
+  }
+
+  /* Both light paths share the same centre as the projected AC glyph. */
+  [data-login-success="motion"] [data-scene="animus-memory-space"] {
+    --login-unit: min(100vw / 710, 100dvh / 770);
+    opacity: var(--login-visibility, 1);
+  }
+
+  @media (width < 640px) {
+    [data-login-success="motion"] [data-scene="animus-memory-space"] {
+      --login-unit: min(100vw / 566, 100dvh / 770);
+    }
+  }
+
+  .login-orbit-layer, [data-login-static-mark] {
+    left: 50%;
+    top: 48.1%;
+    transform: translate(-50%, -50%) scale(var(--login-zoom, 1));
+    opacity: var(--login-arrival, 0);
+    width: calc(710 * var(--login-unit));
+    height: calc(770 * var(--login-unit));
+  }
+
+  [data-login-static-mark] {
+    width: calc(218 * var(--login-unit));
+    height: calc(218 * var(--login-unit));
+  }
+
+  [data-layout="satellites"][data-renderer="ready"] ~ [data-login-static-mark] { display: none; }
+  [data-login-success="motion"] [data-layout="satellites"]:not([data-renderer="ready"]),
+  [data-login-success="motion"] .login-ambient { opacity: var(--login-field, 1); }
+
+  .login-success-letter {
+    text-shadow: 0 0 12px var(--color-teal);
+  }
+
+  [data-login-success="motion"] .login-content header { opacity: var(--login-heading, 1); }
+  [data-login-success="static"] .login-content { visibility: hidden; }
+  .login-panel-depart {
+    opacity: calc(1 - var(--login-depart, 0));
+    transform-origin: top center;
+    transform: translateY(calc(25px * var(--login-depart, 0))) scale(calc(1 - 0.065 * var(--login-depart, 0)));
+  }
+
+  .login-orbit,
+  .login-orbit-reverse {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  .login-orbit { animation: spin var(--duration-orbit-slow) linear infinite; }
+  .login-orbit-reverse { animation: spinR var(--duration-orbit) linear infinite; }
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(14px); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes scanY {
+  0% { background-position-y: calc(-1 * var(--scan-band-height)); opacity: 0; }
+  10% { opacity: 1; }
+  100% { background-position-y: calc(100% + var(--scan-band-height)); opacity: 0; }
+}
+@keyframes blink { 0%, 50% { opacity: 1; } 51%, 100% { opacity: 0; } }
+@keyframes pulseRing { from { transform: scale(0.6); opacity: 0.9; } to { transform: scale(2.6); opacity: 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes spinR { to { transform: rotate(-360deg); } }
+@keyframes draw { from { stroke-dashoffset: var(--len, 1000); } to { stroke-dashoffset: 0; } }
+@keyframes growX { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes growY { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes typingDot {
+  0%, 80%, 100% { opacity: 0.2; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-3px); }
+}
+@keyframes shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
+.login-glass label:has(+ .login-entry:focus-within) { color: var(--color-teal-d); }
+
+@keyframes loginWriting { to { background-position: 200% 0; } }
+@keyframes loginPress { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes loginPerimeter {
+  from { stroke-dashoffset: .16; opacity: 0; }
+  15%, 80% { opacity: 1; }
+  to { stroke-dashoffset: -1; opacity: 0; }
+}
+@keyframes loginWarning {
+  0%, 100% { transform: translateX(0); border-color: var(--color-amber); }
+  25% { transform: translateX(calc(var(--login-shake-distance) * -1)); }
+  50% { transform: translateX(var(--login-shake-distance)); border-color: var(--color-rose); }
+  75% { transform: translateX(calc(var(--login-shake-distance) * -0.5)); }
+}
+
+.doc-body h2 {
+  font-family: var(--font-display);
+  font-size: var(--text-title);
+  font-weight: var(--font-weight-normal);
+  margin: 26px 0 10px;
+  letter-spacing: 0.02em;
+}
+.doc-body h3 { font-size: var(--text-step-15); font-weight: var(--font-weight-medium); margin: 18px 0 8px; }
+.doc-body p,
+.doc-body li { font-size: var(--text-body); line-height: 1.9; color: var(--color-ink2); }
+.doc-body code {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  background: var(--color-teal-wash);
+  color: var(--color-teal-d);
+  padding: 1px 5px;
+}
+.doc-body pre {
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  background: var(--color-inverse);
+  color: var(--color-code-text);
+  padding: 14px 16px;
+  overflow: auto;
+  margin: 12px 0;
+  line-height: 1.7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-feedback path, .login-submit[aria-busy]::after, .login-entry[data-writing]::after { display: none; }
+  html { scroll-behavior: auto; }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  svg animate,
+  svg animateMotion,
+  svg animateTransform { display: none !important; }
+}

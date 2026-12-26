@@ -11,12 +11,14 @@
  *   - 业务逻辑全部在 DiagramService / DocService.upsertCore（本文件零业务分支）
  *
  * [权威文档]
- *   - 主文档: plan .kimi/plans/diagram-ir-v1-plan.md §4.1（端点表 + M-c addSelect 要点）
+ *   - 主文档: Agent Chamber / docs/api-definition.md §16.20（端点与资源保护）
  *   - 补充: 线上 docs/api-definition.md diagram 小节（read_doc）
  *
  * [关键不变量]
+ *   - Doc-ID 缺失/父空间缺失/无read统一404 DOC_NOT_FOUND；可读无write仍403（API §16.19c）。
  *   - 错误透出 = 统一信封 {code,message,data}（all-exceptions.filter）；
  *     4xx 不得包装成 500（铁律 #9）；422 带 {stage, diagnostics[]} 修复凭据
+ *   - validate 固定 60s 的 IP/actor 双桶，actorTracker 与认证主体一致；不按 space 分桶
  *   - diagram.html 直出带 CSP/nosniff 头（直接访问场景的纵深防御；web 走 srcdoc）
  *   - PUT 在 space 级、GET/PATCH 在 doc 级的不对称符合既有分区惯例
  *     （doc.controller.ts "Space-scoped doc routes" vs "Global doc routes (by doc ID)"）
@@ -53,6 +55,7 @@ import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiParam, ApiQuery, ApiResponse, ApiBody } from '@nestjs/swagger';
 import { DiagramService } from './diagram.service';
 import { DocService } from './doc.service';
+import { requireReadableDocSpace } from '../../common/utils/doc-access.util';
 import { DocSpaceService } from './docspace.service';
 import { PermissionService } from '../../common/services/permission.service';
 import { CurrentActor } from '../../common/decorators/current-actor.decorator';
@@ -60,6 +63,13 @@ import type { UnifiedActor } from '../../common/types/actor.types';
 import { UpsertDiagramDto, PatchDiagramDto, ValidateDiagramDto, DiagramHtmlQueryDto } from './dto';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
 import { AgentScope } from '../../common/decorators/agent-scope.decorator';
+import { Throttle } from '@nestjs/throttler';
+import { actorTracker } from '../../common/utils/throttler-trackers';
+import {
+  DIAGRAM_VALIDATE_IP_LIMIT,
+  DIAGRAM_VALIDATE_ACTOR_LIMIT,
+  DIAGRAM_VALIDATE_TTL_MS,
+} from './diagram-resource-limits';
 
 /**
  * diagram.html 直出端点的 CSP（直接访问场景的纵深防御——web 实际走 iframe srcDoc
@@ -122,6 +132,15 @@ export class DiagramController {
 
   @UseGuards(JwtOrApiKeyGuard)
   @Post('doc-spaces/:id/diagrams/validate')
+  /** IP bounds shared CPU demand; actor provides fair use across keys/IPs/spaces. */
+  @Throttle({
+    default: { limit: DIAGRAM_VALIDATE_IP_LIMIT, ttl: DIAGRAM_VALIDATE_TTL_MS },
+    actor: {
+      limit: DIAGRAM_VALIDATE_ACTOR_LIMIT,
+      ttl: DIAGRAM_VALIDATE_TTL_MS,
+      getTracker: actorTracker,
+    },
+  })
   @ApiOperation({
     summary: 'Validate a diagram IR (dry-run, zero side effects)',
     description:
@@ -136,6 +155,11 @@ export class DiagramController {
   @ApiResponse({
     status: 200,
     description: 'Validation result (ok:false carries repair diagnostics)',
+  })
+  @ApiResponse({
+    status: 429,
+    description:
+      'Rate limited (Retry-After / Retry-After-actor), or renderer busy (data.reason=diagram_renderer_busy, retryAfterSeconds=1)',
   })
   // scope 豁免（清单单源 = config/agent-scope-exemptions.ts，机器强制 = 同名 spec）：
   // dry-run 零副作用 + 内部独立读授权，故只需 read。理由见清单条目。
@@ -168,8 +192,10 @@ export class DiagramController {
   @ApiResponse({ status: 404, description: 'DOC_NOT_FOUND' })
   async readDiagram(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     return this.diagramService.readDiagram(id);
   }
 
@@ -200,8 +226,10 @@ export class DiagramController {
     @Res() res: Response,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     const { html, langFallback } = await this.diagramService.getDiagramHtml(id, query.lang);
     const headers: Record<string, string> = {
       'Content-Type': 'text/html; charset=utf-8',
@@ -236,7 +264,10 @@ export class DiagramController {
     @CurrentActor() actor: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     await this.permService.ensureCan(space, actor, 'write');
     return this.diagramService.patchDiagram(id, dto, actor);
   }

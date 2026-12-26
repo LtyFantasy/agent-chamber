@@ -44,7 +44,7 @@
  * ③ statuses=todo 单值收缩 → activeTasks 只含 todo。
  *
  * 环境约定（与 agent-unread / task-list-projection 同款）：本地开发库
- * chamber-postgres（localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离
+ * chamber-postgres（localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离
  * 测试数据，afterAll 按 FK 依赖逆序硬删兜底清理。
  *
  * 为什么 HTTP 层 + 最小 Nest 模块（而非 service 直调）：briefing 的 me 白名单
@@ -110,15 +110,8 @@ import { Topic } from '../src/database/entities/topic.entity';
 import { TopicParticipant } from '../src/database/entities/topic-participant.entity';
 import { Message } from '../src/database/entities/message.entity';
 import * as crypto from 'crypto';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `brf-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -155,9 +148,8 @@ const ACTIVE_TASK_FIELDS_12 = [
   'hasBlockers',
 ];
 
-describe('GET /agents/me/briefing — 真实 PG 集成（HTTP 层 + API Key）', () => {
+describeDb('GET /agents/me/briefing — 真实 PG 集成（HTTP 层 + API Key）', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let moduleRef: TestingModule;
   let app: INestApplication;
 
@@ -201,29 +193,11 @@ describe('GET /agents/me/briefing — 真实 PG 集成（HTTP 层 + API Key）',
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[agent-briefing e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 与生产同构直连：真实 repo + 真实 service（TaskService 的 accessQuery 用
     // admin mock——getAccessibleBoardIds 返回 null = 不过滤 board，task-list-projection
     // 同款；其余未触达依赖空 mock）
-    const actorProfileService = new ActorProfileService(
-      ds.getRepository(Actor),
-      ds.getRepository(Agent),
-      ds.getRepository(User),
-    );
-    const ownerProxyService = new OwnerProxyService(ds.getRepository(Agent));
-    const auditService = new AuditService(
-      ds.getRepository(AuditLog),
-      ownerProxyService,
-      actorProfileService,
-    );
-
     // 最小 Nest 模块：AgentController + 真实服务链 + 真实 JwtOrApiKeyGuard +
     // 生产同款全局管线（ValidationPipe / ResponseInterceptor / AllExceptionsFilter /
     // /api/v1 前缀）。不走 AppModule：避免 runner WS gateway 等无关启动面。
@@ -289,7 +263,6 @@ describe('GET /agents/me/briefing — 真实 PG 集成（HTTP 层 + API Key）',
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）
     for (const id of created.messageIds) await ds.getRepository(Message).delete({ id });
     for (const row of created.participantRows) {
@@ -517,8 +490,6 @@ describe('GET /agents/me/briefing — 真实 PG 集成（HTTP 层 + API Key）',
   }
 
   it('happy path 全链路：HTTP + API Key → 信封/me 白名单/activeTasks 投影排序/unread/截断', async () => {
-    if (!dbAvailable) return;
-
     const { agent, rawKey } = await createOwnerAndAgent();
     const { boardId, listId } = await createBoardWithList();
     const tasks = await createTasks(listId, agent.id);
@@ -634,8 +605,6 @@ describe('GET /agents/me/briefing — 真实 PG 集成（HTTP 层 + API Key）',
   }, 30000);
 
   it('statuses 空值 / 含 all → 400，消息列合法枚举 + 正确示例（DX #1 落点）', async () => {
-    if (!dbAvailable) return;
-
     // GUARD-FIRST：guard 先于 pipe，400 用例也必须带合法 API Key（否则先 401）
     const { rawKey } = await createOwnerAndAgent();
 
@@ -662,8 +631,6 @@ describe('GET /agents/me/briefing — 真实 PG 集成（HTTP 层 + API Key）',
   }, 30000);
 
   it('statuses=todo 单值收缩 → activeTasks 只含 todo（替换而非追加）', async () => {
-    if (!dbAvailable) return;
-
     const { agent, rawKey } = await createOwnerAndAgent();
     const { listId } = await createBoardWithList();
     await createTasks(listId, agent.id);

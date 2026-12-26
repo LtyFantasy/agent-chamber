@@ -4,8 +4,9 @@
  * =============================================================================
  * [功能概念]
  *   - 经验库（Experience Base）端到端契约：检索三路融合 / 传参协议 / 反馈计数联动 /
- *     质量治理角色矩阵（v1.81.0 起为**纯角色判定**，禁自审四态已退役）/ 空间成员四端点 /
- *     owner 代理 / 软删 / 索引与 trigger 在场 / migration 往返 / 归属人名字与按录入者检索
+ *     反馈撤销（tombstone）/ 质量治理角色矩阵（v1.81.0 起为**纯角色判定**，禁自审四态已
+ *     退役）/ 空间成员四端点 / owner 代理 / 软删 / 索引与 trigger 在场 / migration 往返 /
+ *     归属人名字与按录入者检索
  *
  * [代码职责]
  *   - 用**真实 PG + 真实 HTTP**（真 JWT、真 sha256 API Key）钉死 plan 的 e2e 清单，
@@ -28,7 +29,11 @@
  *     正反两面钉住
  *   - **反馈三列与反馈行同事务**：并发 N 个不同 actor 的反馈后 `distinct_helped_count == N`
  *     （丢了任何一次更新都会让计数与实际行数不符）
- *   - **反馈不顶 `updated_at`**：否则 `sort=recent` 会被反馈刷屏
+ *   - **撤销是 tombstone，只扣一次**：DELETE 撤自己的现行反馈；重复撤销 200 no-op；
+ *     并发 DELETE×2 只扣一次；撤销行持有的最新 key 重发 409/9002；重激活换新 key 且复用同一行。
+ *     active-only 聚合必须与 entries 三列逐列一致（tombstone 行不得继续计入）
+ *   - **反馈与撤销都不顶 `updated_at`**：否则 `sort=recent` 会被反馈刷屏；
+ *     `last_helped_at` 是历史水位，撤销不回退
  *   - **软删对读写一律 404**，且 facets 不再计入
  *   - **质量终审角色矩阵**：无终审角色（agent Key / 非 admin 人类）→ 403/13004；
  *     空间 owner/reviewer → 200。**自 v1.81.0 起禁自审四态已退役**：持角色者可终审**任意**
@@ -45,7 +50,7 @@
  *     reloptions 漂移门禁根本不比对，分页全序索引缺失只在翻页时表现为漏行/重复
  *
  * [关联代码]
- *   - src/modules/experience/experience.controller.ts — 14 端点与逐方法守卫
+ *   - src/modules/experience/experience.controller.ts — 15 端点与逐方法守卫
  *   - src/modules/experience/experience.service.ts — 匹配/打分/计数联动/埋点/终审写入/名字投影
  *   - src/modules/experience/experience-member.service.ts — 成员四端点 + 终审资格（纯角色判定）
  *   - src/modules/experience/experience-judgment.service.ts — 判断日志（`actorName` 补名）
@@ -53,6 +58,8 @@
  *   - src/database/migrations/1790100000000-AddExperienceSearchEvents.ts — 零命中埋点表
  *   - src/database/migrations/1790200000000-AddExperiencePhase2.ts — 第二期两表 + judgment 列
  *     （表存在性 5 表断言 + 往返套件 + judgments 索引/reloptions 断言的守卫对象）
+ *   - src/database/migrations/1792800000000-AddExperienceFeedbackWithdrawal.ts — 反馈撤销
+ *     tombstone `withdrawn_at`（往返套件的新增成员；⑦b 用例的 schema 前提）
  *   - test/usage-stats.e2e-spec.ts — 本套件的装配范式来源（真库最小 app + RUN 隔离）
  *
  * [持久踩坑]
@@ -80,7 +87,7 @@
  * 真库（8744）+ 真 JwtStrategy/ApiKeyAuthService（真 JWT 与真 sha256 Key）+ ExperienceModule
  * + main.ts 同款的全局前缀 `/api/v1` / ValidationPipe / ResponseInterceptor。
  *
- * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整套降级跳过；所有测试数据带
+ * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整支套件在收集期报 skipped；所有测试数据带
  * RUN 后缀隔离，afterAll 按 id 硬删（experience_entries 无外键到 actors）。
  */
 import { Global, INestApplication, Module, ValidationPipe } from '@nestjs/common';
@@ -123,15 +130,9 @@ import type { JudgmentConfig } from '../src/config/judgment.config';
 import { AddExperienceEntries1790000000000 } from '../src/database/migrations/1790000000000-AddExperienceEntries';
 import { AddExperienceSearchEvents1790100000000 } from '../src/database/migrations/1790100000000-AddExperienceSearchEvents';
 import { AddExperiencePhase2_1790200000000 } from '../src/database/migrations/1790200000000-AddExperiencePhase2';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { AddExperienceFeedbackWithdrawal1792800000000 } from '../src/database/migrations/1792800000000-AddExperienceFeedbackWithdrawal';
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其他套件） */
 const JWT_SECRET = 'experience-e2e-secret';
@@ -286,6 +287,9 @@ interface ListData {
   total: number;
   page: number;
   pageSize: number;
+  totalPages: number;
+  hasNext: boolean;
+  hasPrev: boolean;
   hint?: string;
   appliedFilters?: Record<string, unknown>;
   availableDomains?: string[];
@@ -334,6 +338,8 @@ interface DetailData {
   judgment?: unknown;
   judgmentSuppressed?: boolean;
   viewerCanReview?: boolean;
+  /** 当前 actor 的现行反馈（新服务端恒发：无/已撤销 → null；缺键 = 旧服务端） */
+  viewerFeedbackOutcome?: string | null;
 }
 
 /** 反馈 data 形状 */
@@ -345,6 +351,15 @@ interface FeedbackData {
   distinctHelpedCount: number;
   alreadyRecorded?: boolean;
   idempotentReplay?: boolean;
+}
+
+/** 反馈撤销 data 形状（DELETE；outcome 恒 null，不返回 withdrawn/removed 布尔） */
+interface FeedbackWithdrawalData {
+  experienceId: string;
+  outcome: null;
+  helpedCount: number;
+  notHelpfulCount: number;
+  distinctHelpedCount: number;
 }
 
 /**
@@ -405,12 +420,11 @@ class ExperienceE2eAuthModule {}
 })
 class ExperienceE2eModule {}
 
-describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
+describeDb('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwtService: JwtService;
   let service: ExperienceService;
-  let dbAvailable = false;
 
   /** 认证身份（RUN 隔离；afterAll 硬删） */
   let adminUserId: string;
@@ -502,6 +516,9 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       request(app.getHttpServer()).post(`${API_PREFIX}/experiences/${id}/feedback`),
       auth,
     ).send(body);
+
+  const withdraw = (id: string, auth: 'agent' | string = 'agent') =>
+    authed(request(app.getHttpServer()).delete(`${API_PREFIX}/experiences/${id}/feedback`), auth);
 
   // ─── 身份构造 ───────────────────────────────────────────────────
 
@@ -601,12 +618,7 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[experience e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
     // 表必须在（迁移链产物）——缺表即环境未跑迁移，显式失败而非静默跳过
     // （第二期批 1：3 → 5 表，含双新表 experience_space_members / experience_judgments）
     const tables = (await ds.query(
@@ -641,7 +653,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       `SELECT reloptions FROM pg_class WHERE relname='experience_judgments'`,
     )) as { reloptions: string[] | null }[];
     expect(reloptions[0]?.reloptions ?? []).toContain('autovacuum_vacuum_scale_factor=0.02');
-    dbAvailable = true;
 
     const moduleRef = await Test.createTestingModule({ imports: [ExperienceE2eModule] })
       // 判别服务换成内存 fake（不联网）——判定的**传输实现**由 typesafe.judgment-provider.spec
@@ -694,7 +705,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
   }, 120000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (app) await app.close();
 
     // 清理：条目硬删（FK ON DELETE CASCADE 带走反馈行）+ 本套件时段内的埋点行
@@ -736,8 +746,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('① CRUD + 幂等重放', () => {
     it('录入 → 详情 → 编辑（乐观锁）→ 软删 → 404 全链路', async () => {
-      if (!dbAvailable) return;
-
       const key = `crud-${RUN}`;
       const created_ = await createExperience(
         payload({ clientRequestId: key, title: `crud ${RUN}` }),
@@ -798,7 +806,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('B1：PATCH 非清空字段传显式 null → **400**（曾直通 service 表现为 500 / env 被静默清空）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({
         title: `b1null ${RUN}`,
         signals: [`b1null-${RUN}`],
@@ -836,7 +843,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it(':id 非 UUID → 400（ParseUUIDPipe，格式错误不过业务层）', async () => {
-      if (!dbAvailable) return;
       const res = await detail('not-a-uuid');
       expect(res.status).toBe(400);
       const listRes = await list('page=1', 'agent');
@@ -844,7 +850,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('客户端自传 quality / createdById → 400（全局 forbidNonWhitelisted）', async () => {
-      if (!dbAvailable) return;
       const res = await createExperience(payload({ quality: 'verified' }));
       expect(res.status).toBe(400);
       const res2 = await createExperience(payload({ createdById: adminUserId }));
@@ -852,7 +857,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('B1：疑似重复候选透出真实 id/title/quality（真库 raw-key 形状；曾静默退化成 [{}]）', async () => {
-      if (!dbAvailable) return;
       const shared = `dup-shared-${RUN}`;
       const existingId = await seed({
         title: `dup title ${RUN}`,
@@ -897,7 +901,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('密钥闸门：正文含 password= → 400，且响应不回显密钥', async () => {
-      if (!dbAvailable) return;
       const secret = `password=${RUN}supersecret`;
       const res = await createExperience(payload({ content: `## Fix\nDSN: ${secret}` }));
       expect(res.status).toBe(400);
@@ -905,7 +908,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('密钥闸门定位（真 PG，任务 77bf7dd8）：kebab 运维词放行；真 key → 400 且带字段路径', async () => {
-      if (!dbAvailable) return;
       // ① 词中命中回归：`background-task-timeout` 曾因其中的 `sk-t` 被判 API key #2
       const ok = await createExperience(payload({ signals: [`background-task-timeout-${RUN}`] }));
       expect(ok.status).toBe(201);
@@ -945,8 +947,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('② signals `&&` overlap + 归一化（真实 SQL）', () => {
     it('写入大写 → 落库小写；小写查询命中；部分关键词（子串）不中', async () => {
-      if (!dbAvailable) return;
-
       const upper = `ECONNREFUSED-${RUN}`.toUpperCase();
       const id = await seed({
         title: `signals ${RUN}`,
@@ -979,7 +979,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('ANY-overlap：共享任一 signal 即命中（加更多 signal 是扩大结果集）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `any ${RUN}`, signals: [`s1-${RUN}`, `s2-${RUN}`] });
 
       const one = await list(`signals=s1-${RUN}`);
@@ -994,7 +993,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('signalsMatched 透出命中原因（可解释性）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `explain ${RUN}`, signals: [`m1-${RUN}`, `m2-${RUN}`] });
       const res = await list(`signals=m1-${RUN}&signals=m2-${RUN}`);
       const item = (res.body as Envelope<ListData>).data.items.find((i) => i.id === id);
@@ -1008,7 +1006,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('③ 传参协议（真实 query 串形态）', () => {
     it('`signals=a&signals=b`（契约形态）命中', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `form ${RUN}`, signals: [`f1-${RUN}`] });
       const res = await list(`signals=f1-${RUN}&signals=f2-${RUN}`);
       expect(res.status).toBe(200);
@@ -1016,7 +1013,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('`signals[]=` 括号形态 → **明确 400**（不是静默忽略/静默接受）', async () => {
-      if (!dbAvailable) return;
       await seed({ title: `bracket ${RUN}`, signals: [`b1-${RUN}`] });
 
       const res = await list(`signals[]=b1-${RUN}`);
@@ -1031,14 +1027,12 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('元素含逗号 → 400（一个元素一条症状；不按逗号拆分）', async () => {
-      if (!dbAvailable) return;
       const res = await list(`signals=a-${RUN},b-${RUN}`);
       expect(res.status).toBe(400);
       expect(JSON.stringify(res.body)).toContain('一个元素一条signal');
     });
 
     it('数组元素数 / 元素长度上限 → 400（20×50）', async () => {
-      if (!dbAvailable) return;
       const tooLong = 'x'.repeat(51);
       expect((await list(`signals=${tooLong}`)).status).toBe(400);
       const many = Array.from({ length: 21 }, (_, i) => `s${i}-${RUN}`)
@@ -1054,7 +1048,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('④ env 环境指纹过滤', () => {
     it('四键各自可过滤；大小写归一；不同值不命中；多参数是 AND', async () => {
-      if (!dbAvailable) return;
       const id = await seed({
         title: `env ${RUN}`,
         signals: [`env-${RUN}`],
@@ -1094,7 +1087,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('env 键白名单外 → 400 且回显合法键', async () => {
-      if (!dbAvailable) return;
       const res = await createExperience(payload({ env: { platform: 'wsl2' } }));
       expect(res.status).toBe(400);
       const message = JSON.stringify(res.body);
@@ -1111,7 +1103,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('⑤ 全文融合检索（中文 + 异词汇）', () => {
     it('中文 q 命中（tsvector 通道；CJK 单字化后 bigram 短语命中）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({
         title: `端口映射失效 ${RUN}`,
         summary: '宿主机访问不到已发布端口',
@@ -1132,7 +1123,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('异词汇召回被 K-gate 结构门拦下（精度门设计意图：误命中代价 > 漏命中）', async () => {
-      if (!dbAvailable) return;
       // 标题刻意保持**纯 CJK**：pg_trgm 的相似度会被标题里的 ASCII（RUN 后缀）稀释，
       // 而本用例要证明的正是"标题 trigram 重叠足以召回异词汇"（RUN 放 summary 做隔离，
       // summary 不参与打分）
@@ -1159,7 +1149,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('q 是过滤：不相关的条目被排除（低于 SCORE_FLOOR 不进结果集）', async () => {
-      if (!dbAvailable) return;
       const unrelated = await seed({
         title: `完全无关主题 ${RUN}`,
         content: '## Symptom\naaa\n## Fix\nbbb\n## How verified\nccc',
@@ -1172,7 +1161,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('ts 尺度反转实证：单 token cd 命中现在**会被召回**，标题命中名次与分数更前', async () => {
-      if (!dbAvailable) return;
       // 该条目把标识符只放在 signals 里：search_vector 命中（ts 通道有匹配），
       // title/content 的 trgm 贡献接近 0。旧 `ts_rank` 尺度下单 token ≈0.0608 < floor 0.08
       // ⇒ **不返回**；批次 1 换 `ts_rank_cd` flag 0 后单 token ≈0.1 ≥ 0.08 ⇒ **返回**。
@@ -1222,8 +1210,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('⑥ 排序与分页稳定性', () => {
     it('most_used 分层：verified 层优先 → distinct_helped_count → updated_at（无 q）', async () => {
-      if (!dbAvailable) return;
-
       const proj = `sort-${RUN}`;
       // A: unverified, 2 个不同 actor 反馈 helped
       const a = await seed({ title: `A ${RUN}`, signals: [`a-${RUN}`], sourceProject: proj });
@@ -1251,7 +1237,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('无 q 分页稳定性：逐页拼接 == 全量顺序（全序排序无漂移）', async () => {
-      if (!dbAvailable) return;
       const proj = `page-${RUN}`;
       for (let i = 0; i < 5; i += 1) {
         await seed({ title: `page ${i} ${RUN}`, signals: [`p${i}-${RUN}`], sourceProject: proj });
@@ -1269,8 +1254,57 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       expect(new Set(paged).size).toBe(5);
     });
 
+    it('信封形状（B0801）：分页键恰为 7 个，extras 仍在（零命中再加 hint）', async () => {
+      const proj = `shape-${RUN}`;
+      await seed({ title: `shape ${RUN}`, signals: [`shape-${RUN}`], sourceProject: proj });
+
+      const hit = (await list(`sourceProject=${proj}&pageSize=1`)).body as Envelope<ListData>;
+      expect(Object.keys(hit.data).sort()).toEqual([
+        'appliedFilters',
+        'availableDomains',
+        'hasNext',
+        'hasPrev',
+        'items',
+        'page',
+        'pageSize',
+        'total',
+        'totalPages',
+      ]);
+      expect(hit.data).toMatchObject({
+        page: 1,
+        pageSize: 1,
+        total: 1,
+        totalPages: 1,
+        hasNext: false,
+        hasPrev: false,
+      });
+
+      // 零命中用**精确过滤**造（随机 UUID 的 createdById 必然 0 行）：
+      // 用 q 造零命中不稳——pg_trgm 兜底臂可能对任意字符串给出弱匹配，
+      // 断言就会随库里已有数据飘（首次跑批实测踩到）。
+      const miss = (await list(`createdById=${crypto.randomUUID()}`)).body as Envelope<ListData>;
+      expect(Object.keys(miss.data).sort()).toEqual([
+        'appliedFilters',
+        'availableDomains',
+        'hasNext',
+        'hasPrev',
+        'hint',
+        'items',
+        'page',
+        'pageSize',
+        'total',
+        'totalPages',
+      ]);
+      // total=0 时 totalPages 恒 0（不是 1）：空结果集没有「第 1 页」
+      expect(miss.data).toMatchObject({
+        total: 0,
+        totalPages: 0,
+        hasNext: false,
+        hasPrev: false,
+      });
+    });
+
     it('facets：键全量零填充 + availableDomains 词表；非 admin 无 suspectCount、admin 有', async () => {
-      if (!dbAvailable) return;
       const domain = `facet-${RUN}`;
       await seed({ title: `facet ${RUN}`, signals: [`facet-${RUN}`], domains: [domain] });
 
@@ -1312,7 +1346,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('facets 路由不被 :id 抢占（facets 声明在 :id 之前）', async () => {
-      if (!dbAvailable) return;
       const res = await authed(
         request(app.getHttpServer()).get(`${API_PREFIX}/experiences/facets`),
         'agent',
@@ -1328,7 +1361,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('⑦ 反馈计数联动（plan §1.2 不变量）', () => {
     it('新增 helped → 1/0/1；同 key 同 payload 重放零变化；改判三列联动', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `fb ${RUN}`, signals: [`fb-${RUN}`] });
 
       const first = await feedback(id, { outcome: 'helped', clientRequestId: `fb1-${RUN}` });
@@ -1386,7 +1418,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('同 key 不同 outcome → 409/9002（勿重试；改判必须换新 key）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `fb-key ${RUN}`, signals: [`fbk-${RUN}`] });
       await feedback(id, { outcome: 'helped', clientRequestId: `same-${RUN}` }).expect(200);
       const conflict = await feedback(id, {
@@ -1398,7 +1429,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('M1：改判的新 key 落库 → 同 outcome 重发重放、换 outcome 409、用到别的条目 409', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `m1 ${RUN}`, signals: [`m1-${RUN}`] });
 
       // 首判 helped（key K1），改判 not_helpful（key K2）——K2 必须落库
@@ -1444,13 +1474,11 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('缺少 clientRequestId → 400（表列 NOT NULL；不允许无键反馈）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `fb-nokey ${RUN}`, signals: [`fbn-${RUN}`] });
       expect((await feedback(id, { outcome: 'helped' })).status).toBe(400);
     });
 
     it('并发 N 个不同 actor 的反馈 → 计数不丢（distinct == N，行数 == N）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `fb-conc ${RUN}`, signals: [`fbc-${RUN}`] });
 
       const actors: ('agent' | string)[] = [
@@ -1481,7 +1509,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('反馈**不顶** updated_at（否则 sort=recent 会被反馈刷屏）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `fb-ts ${RUN}`, signals: [`fbt-${RUN}`] });
       const before = (await detail(id)).body as Envelope<DetailData>;
       await feedback(id, { outcome: 'helped', clientRequestId: `ts-${RUN}` }).expect(200);
@@ -1490,7 +1517,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('过期条目拒绝反馈 → 409，文案指引勿重试', async () => {
-      if (!dbAvailable) return;
       const id = await seed({
         title: `fb-expired ${RUN}`,
         signals: [`fbx-${RUN}`],
@@ -1513,7 +1539,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('默认排除过期条目；includeExpired=true 才可见', async () => {
-      if (!dbAvailable) return;
       const id = await seed({
         title: `expired-list ${RUN}`,
         signals: [`expl-${RUN}`],
@@ -1531,6 +1556,396 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       const data = (included.body as Envelope<ListData>).data;
       expect(data.items.map((i) => i.id)).toContain(id);
       expect(data.items.find((i) => i.id === id)?.expired).toBe(true);
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════
+  // ⑦b 反馈撤销（DELETE feedback；tombstone + 计数原子扣减，真 PG）
+  // ══════════════════════════════════════════════════════════════════
+
+  describe('⑦b 反馈撤销（DELETE；真实 PG）', () => {
+    /** 读取条目的三计数与两个时间列（撤销不改写它们） */
+    async function entryState(id: string): Promise<{
+      helped: number;
+      not_helpful: number;
+      distinct: number;
+      updated_at: string;
+      last_helped_at: string | null;
+    }> {
+      const rows = (await ds.query(
+        `SELECT helped_count, not_helpful_count, distinct_helped_count,
+                updated_at::text AS updated_at, last_helped_at::text AS last_helped_at
+           FROM experience_entries WHERE id=$1`,
+        [id],
+      )) as Array<{
+        helped_count: number;
+        not_helpful_count: number;
+        distinct_helped_count: number;
+        updated_at: string;
+        last_helped_at: string | null;
+      }>;
+      return {
+        helped: rows[0].helped_count,
+        not_helpful: rows[0].not_helpful_count,
+        distinct: rows[0].distinct_helped_count,
+        updated_at: rows[0].updated_at,
+        last_helped_at: rows[0].last_helped_at,
+      };
+    }
+
+    /** active-only 物化视图：与 entries 三列必须逐列一致（tombstone 不计入） */
+    async function activeCounts(id: string): Promise<{
+      helped: number;
+      not_helpful: number;
+      distinct: number;
+    }> {
+      const rows = (await ds.query(
+        `SELECT count(*) FILTER (WHERE outcome='helped')::int AS helped,
+                count(*) FILTER (WHERE outcome='not_helpful')::int AS not_helpful,
+                count(*) FILTER (WHERE outcome='helped')::int AS distinct
+           FROM experience_feedback
+          WHERE experience_id=$1 AND withdrawn_at IS NULL`,
+        [id],
+      )) as Array<{ helped: number; not_helpful: number; distinct: number }>;
+      return rows[0];
+    }
+
+    async function expectCounters(
+      id: string,
+      expected: { helped: number; not_helpful: number; distinct: number },
+    ): Promise<void> {
+      const row = await entryState(id);
+      expect({ helped: row.helped, not_helpful: row.not_helpful, distinct: row.distinct }).toEqual(
+        expected,
+      );
+      // 活行与物化计数一致且非负（tombstone 行不得继续计入）
+      await expect(activeCounts(id)).resolves.toEqual(expected);
+      expect(row.helped).toBeGreaterThanOrEqual(0);
+      expect(row.not_helpful).toBeGreaterThanOrEqual(0);
+      expect(row.distinct).toBeGreaterThanOrEqual(0);
+    }
+
+    it('GET/PATCH 恒发 viewerFeedbackOutcome；他人反馈不泄漏；列表不下放', async () => {
+      const id = await seed({ title: `wd-shape ${RUN}`, signals: [`wds-${RUN}`] });
+
+      // 未反馈：键必须在，值为 null
+      const before = (await detail(id)).body as Envelope<DetailData>;
+      expect('viewerFeedbackOutcome' in before.data).toBe(true);
+      expect(before.data.viewerFeedbackOutcome).toBeNull();
+
+      await feedback(id, { outcome: 'helped', clientRequestId: `wds-${RUN}-a` }).expect(200);
+
+      const mine = (await detail(id)).body as Envelope<DetailData>;
+      expect(mine.data.viewerFeedbackOutcome).toBe('helped');
+      // 另一个 actor（人类 editor）不该看到我的反馈
+      const others = (await detail(id, editorToken)).body as Envelope<DetailData>;
+      expect(others.data.viewerFeedbackOutcome).toBeNull();
+
+      // 列表投影永不下放本字段（防每页 N+1）
+      const listRes = await list(`signals=wds-${RUN}`);
+      const item = (listRes.body as Envelope<ListData>).data.items.find((i) => i.id === id)!;
+      expect('viewerFeedbackOutcome' in item).toBe(false);
+
+      // PATCH 与 GET 同形（元数据编辑不会改变反馈）
+      const patched = await request(app.getHttpServer())
+        .patch(`${API_PREFIX}/experiences/${id}`)
+        .set('X-API-Key', agentApiKey)
+        .send({ sourceProject: `${RUN}-patched`, expectedUpdatedAt: mine.data.updatedAt });
+      expect(patched.status).toBe(200);
+      expect((patched.body as Envelope<DetailData>).data.viewerFeedbackOutcome).toBe('helped');
+
+      // 撤销后再次 PATCH：与 GET 同形，viewer 状态回到 null
+      await withdraw(id).expect(200);
+      const afterWithdraw = (await detail(id)).body as Envelope<DetailData>;
+      expect(afterWithdraw.data.viewerFeedbackOutcome).toBeNull();
+      const patchedAfterWithdraw = await request(app.getHttpServer())
+        .patch(`${API_PREFIX}/experiences/${id}`)
+        .set('X-API-Key', agentApiKey)
+        .send({
+          sourceProject: `${RUN}-after-withdraw`,
+          expectedUpdatedAt: afterWithdraw.data.updatedAt,
+        });
+      expect(patchedAfterWithdraw.status).toBe(200);
+      expect(
+        (patchedAfterWithdraw.body as Envelope<DetailData>).data.viewerFeedbackOutcome,
+      ).toBeNull();
+    });
+
+    it('helped 撤销：只扣 helped+distinct；重复撤销零变化；撤销后 GET=null', async () => {
+      const id = await seed({ title: `wd-helped ${RUN}`, signals: [`wdh-${RUN}`] });
+      const otherA = extraAgents[0].apiKey;
+      const otherB = extraAgents[1].apiKey;
+      await feedback(id, { outcome: 'helped', clientRequestId: `wdh-${RUN}-1` }).expect(200);
+      await feedback(
+        id,
+        { outcome: 'helped', clientRequestId: `wdh-${RUN}-2` },
+        `key:${otherA}`,
+      ).expect(200);
+      await feedback(
+        id,
+        { outcome: 'helped', clientRequestId: `wdh-${RUN}-3` },
+        `key:${otherB}`,
+      ).expect(200);
+      await expectCounters(id, { helped: 3, not_helpful: 0, distinct: 3 });
+
+      const removed = await withdraw(id);
+      expect(removed.status).toBe(200);
+      expect((removed.body as Envelope<FeedbackWithdrawalData>).data).toEqual({
+        experienceId: id,
+        outcome: null,
+        helpedCount: 2,
+        notHelpfulCount: 0,
+        distinctHelpedCount: 2,
+      });
+      await expectCounters(id, { helped: 2, not_helpful: 0, distinct: 2 });
+      expect(
+        ((await detail(id)).body as Envelope<DetailData>).data.viewerFeedbackOutcome,
+      ).toBeNull();
+      expect(
+        ((await detail(id, `key:${otherA}`)).body as Envelope<DetailData>).data
+          .viewerFeedbackOutcome,
+      ).toBe('helped');
+
+      // 重复撤销：200 no-op，计数零变化
+      const again = await withdraw(id);
+      expect(again.status).toBe(200);
+      expect((again.body as Envelope<FeedbackWithdrawalData>).data).toMatchObject({
+        helpedCount: 2,
+        notHelpfulCount: 0,
+        distinctHelpedCount: 2,
+      });
+      await expectCounters(id, { helped: 2, not_helpful: 0, distinct: 2 });
+
+      await withdraw(id, `key:${otherA}`).expect(200);
+      await withdraw(id, `key:${otherB}`).expect(200);
+      await expectCounters(id, { helped: 0, not_helpful: 0, distinct: 0 });
+    });
+
+    it('not_helpful 撤销：只扣 notHelpful；撤销后 GET=null', async () => {
+      const id = await seed({ title: `wd-nh ${RUN}`, signals: [`wdn-${RUN}`] });
+      const other = extraAgents[2].apiKey;
+      await feedback(id, { outcome: 'not_helpful', clientRequestId: `wdn-${RUN}-1` }).expect(200);
+      await feedback(
+        id,
+        { outcome: 'not_helpful', clientRequestId: `wdn-${RUN}-2` },
+        `key:${other}`,
+      ).expect(200);
+      await expectCounters(id, { helped: 0, not_helpful: 2, distinct: 0 });
+      expect(((await detail(id)).body as Envelope<DetailData>).data.viewerFeedbackOutcome).toBe(
+        'not_helpful',
+      );
+
+      await withdraw(id).expect(200);
+      await expectCounters(id, { helped: 0, not_helpful: 1, distinct: 0 });
+      expect(
+        ((await detail(id)).body as Envelope<DetailData>).data.viewerFeedbackOutcome,
+      ).toBeNull();
+    });
+
+    it('撤销后的最新 key 重发 → 409/9002；新 key 可重激活且计数正确；跨 actor 不受影响', async () => {
+      const id = await seed({ title: `wd-rekey ${RUN}`, signals: [`wdk-${RUN}`] });
+      const other = extraAgents[3].apiKey;
+      await feedback(
+        id,
+        { outcome: 'helped', clientRequestId: `wdk-${RUN}-other` },
+        `key:${other}`,
+      ).expect(200);
+      await feedback(id, { outcome: 'helped', clientRequestId: `wdk-${RUN}-k1` }).expect(200);
+      await expectCounters(id, { helped: 2, not_helpful: 0, distinct: 2 });
+
+      await withdraw(id).expect(200);
+      await expectCounters(id, { helped: 1, not_helpful: 0, distinct: 1 });
+
+      const replay = await feedback(id, {
+        outcome: 'helped',
+        clientRequestId: `wdk-${RUN}-k1`,
+      });
+      expect(replay.status).toBe(409);
+      expect((replay.body as { code: number }).code).toBe(ErrorCode.IDEMPOTENCY_KEY_CONFLICT);
+      expect(JSON.stringify(replay.body)).toContain('WITHDRAWN');
+      await expectCounters(id, { helped: 1, not_helpful: 0, distinct: 1 });
+
+      // 新 key 重激活：+1 helped/+1 distinct，不算 alreadyRecorded
+      const reactivated = await feedback(id, {
+        outcome: 'helped',
+        clientRequestId: `wdk-${RUN}-k2`,
+      });
+      expect(reactivated.status).toBe(200);
+      const body = (reactivated.body as Envelope<FeedbackData>).data;
+      expect(body).toMatchObject({ helpedCount: 2, notHelpfulCount: 0, distinctHelpedCount: 2 });
+      expect(body.alreadyRecorded).toBeUndefined();
+      expect(body.idempotentReplay).toBeUndefined();
+      await expectCounters(id, { helped: 2, not_helpful: 0, distinct: 2 });
+      expect(((await detail(id)).body as Envelope<DetailData>).data.viewerFeedbackOutcome).toBe(
+        'helped',
+      );
+      // 另一个 actor 的反馈原样在场
+      expect(
+        ((await detail(id, `key:${other}`)).body as Envelope<DetailData>).data
+          .viewerFeedbackOutcome,
+      ).toBe('helped');
+      // 新 key 的重放仍是幂等重放
+      const replayNew = await feedback(id, {
+        outcome: 'helped',
+        clientRequestId: `wdk-${RUN}-k2`,
+      });
+      expect((replayNew.body as Envelope<FeedbackData>).data.idempotentReplay).toBe(true);
+    });
+
+    it('K1 helped → K2 改判 → DELETE → 重放更早 K1：按现行契约视为新判决/重激活', async () => {
+      const id = await seed({ title: `wd-scope ${RUN}`, signals: [`wdr-scope-${RUN}`] });
+      const k1 = `wdr-scope-${RUN}-k1`;
+      const k2 = `wdr-scope-${RUN}-k2`;
+
+      await feedback(id, { outcome: 'helped', clientRequestId: k1 }).expect(200);
+      await expectCounters(id, { helped: 1, not_helpful: 0, distinct: 1 });
+
+      // K2 覆盖 K1（改判）：行上的 client_request_id 随最新判决走
+      const rejudged = await feedback(id, { outcome: 'not_helpful', clientRequestId: k2 });
+      expect(rejudged.status).toBe(200);
+      expect((rejudged.body as Envelope<FeedbackData>).data.alreadyRecorded).toBe(true);
+      await expectCounters(id, { helped: 0, not_helpful: 1, distinct: 0 });
+
+      await withdraw(id).expect(200);
+      await expectCounters(id, { helped: 0, not_helpful: 0, distinct: 0 });
+      expect(
+        ((await detail(id)).body as Envelope<DetailData>).data.viewerFeedbackOutcome,
+      ).toBeNull();
+
+      // 现行契约（已审范围，刻意保留）：只有「该行当前持有的最新判决 key」在撤销期间
+      // 受保护（K2）。K1 早已被改判覆盖、不在行上，因此重放 K1 落入"无现行反馈"路径，
+      // 按一次**新的 helped 判决**处理（= 重激活），不是幂等重放、也不算 alreadyRecorded。
+      // 本批不把反馈改写成完整事件历史；这是明确保留的语义，不是遗漏。
+      const replayEarlierK1 = await feedback(id, { outcome: 'helped', clientRequestId: k1 });
+      expect(replayEarlierK1.status).toBe(200);
+      const body = (replayEarlierK1.body as Envelope<FeedbackData>).data;
+      expect(body).toMatchObject({ helpedCount: 1, notHelpfulCount: 0, distinctHelpedCount: 1 });
+      expect(body.alreadyRecorded).toBeUndefined();
+      expect(body.idempotentReplay).toBeUndefined();
+      await expectCounters(id, { helped: 1, not_helpful: 0, distinct: 1 });
+      expect(((await detail(id)).body as Envelope<DetailData>).data.viewerFeedbackOutcome).toBe(
+        'helped',
+      );
+
+      // 重激活复用同一行并清 tombstone（不插入第二行）
+      const rows = (await ds.query(
+        `SELECT client_request_id, withdrawn_at FROM experience_feedback WHERE experience_id=$1`,
+        [id],
+      )) as Array<{ client_request_id: string; withdrawn_at: string | null }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0].client_request_id).toBe(k1);
+      expect(rows[0].withdrawn_at).toBeNull();
+    });
+
+    it('过期条目：DELETE 允许 200，POST 仍 409', async () => {
+      const id = await seed({
+        title: `wd-expired ${RUN}`,
+        signals: [`wdx-${RUN}`],
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+      await feedback(id, { outcome: 'helped', clientRequestId: `wdx-${RUN}-1` }).expect(200);
+      await ds.query(
+        `UPDATE experience_entries SET expires_at = now() - interval '1 hour' WHERE id=$1`,
+        [id],
+      );
+
+      const post = await feedback(id, { outcome: 'not_helpful', clientRequestId: `wdx-${RUN}-2` });
+      expect(post.status).toBe(409);
+      expect((post.body as { code: number }).code).toBe(ErrorCode.RESOURCE_CONFLICT);
+
+      const removed = await withdraw(id);
+      expect(removed.status).toBe(200);
+      expect((removed.body as Envelope<FeedbackWithdrawalData>).data.helpedCount).toBe(0);
+      await expectCounters(id, { helped: 0, not_helpful: 0, distinct: 0 });
+    });
+
+    it('软删 / 不存在条目 DELETE → 404/13000；软删后不产生 tombstone 写入', async () => {
+      const id = await seed({ title: `wd-gone ${RUN}`, signals: [`wdg-${RUN}`] });
+      await feedback(id, { outcome: 'helped', clientRequestId: `wdg-${RUN}-1` }).expect(200);
+      // 作者软删
+      await request(app.getHttpServer())
+        .delete(`${API_PREFIX}/experiences/${id}`)
+        .set('X-API-Key', agentApiKey)
+        .expect(200);
+
+      const removed = await withdraw(id);
+      expect(removed.status).toBe(404);
+      expect((removed.body as { code: number }).code).toBe(ErrorCode.EXPERIENCE_NOT_FOUND);
+
+      const missing = await withdraw('11111111-1111-4111-8111-111111111111');
+      expect(missing.status).toBe(404);
+      expect((missing.body as { code: number }).code).toBe(ErrorCode.EXPERIENCE_NOT_FOUND);
+    });
+
+    it('撤销/重激活不顶 updated_at，lastHelpedAt 不回退；active-only 与物化计数一致', async () => {
+      const id = await seed({ title: `wd-ts ${RUN}`, signals: [`wdt-${RUN}`] });
+      await feedback(id, { outcome: 'helped', clientRequestId: `wdt-${RUN}-1` }).expect(200);
+      const afterFeedback = await entryState(id);
+      expect(afterFeedback.last_helped_at).not.toBeNull();
+
+      await withdraw(id).expect(200);
+      const afterWithdraw = await entryState(id);
+      // 撤销是历史收回，不是内容更新：两个时间列都不动
+      expect(afterWithdraw.updated_at).toBe(afterFeedback.updated_at);
+      expect(afterWithdraw.last_helped_at).toBe(afterFeedback.last_helped_at);
+      await expectCounters(id, { helped: 0, not_helpful: 0, distinct: 0 });
+
+      await feedback(id, { outcome: 'helped', clientRequestId: `wdt-${RUN}-2` }).expect(200);
+      const afterReactivate = await entryState(id);
+      expect(afterReactivate.updated_at).toBe(afterFeedback.updated_at);
+      // 重激活是新 helped 事件，水位只能前进（>=），绝不回退/清空
+      expect(afterReactivate.last_helped_at).not.toBeNull();
+      expect(afterReactivate.last_helped_at! >= afterFeedback.last_helped_at!).toBe(true);
+      await expectCounters(id, { helped: 1, not_helpful: 0, distinct: 1 });
+    });
+
+    it('并发 DELETE×2 → 恰扣一次（entry 行锁串行化）', async () => {
+      const id = await seed({ title: `wd-conc ${RUN}`, signals: [`wdc-${RUN}`] });
+      await feedback(id, { outcome: 'helped', clientRequestId: `wdc-${RUN}-1` }).expect(200);
+      await expectCounters(id, { helped: 1, not_helpful: 0, distinct: 1 });
+
+      const [a, b] = await Promise.all([withdraw(id), withdraw(id)]);
+      expect(a.status).toBe(200);
+      expect(b.status).toBe(200);
+      // 两个响应都必须是终态 0（后到者读到锁内已扣减的计数）
+      for (const res of [a, b]) {
+        expect((res.body as Envelope<FeedbackWithdrawalData>).data).toMatchObject({
+          helpedCount: 0,
+          notHelpfulCount: 0,
+          distinctHelpedCount: 0,
+        });
+      }
+      await expectCounters(id, { helped: 0, not_helpful: 0, distinct: 0 });
+      // tombstone 只有一行，且只被写一次（withdrawn_at 非空即可，不要求单次写时间）
+      const rows = (await ds.query(
+        `SELECT count(*)::int AS total,
+                count(*) FILTER (WHERE withdrawn_at IS NOT NULL)::int AS withdrawn
+           FROM experience_feedback WHERE experience_id=$1`,
+        [id],
+      )) as Array<{ total: number; withdrawn: number }>;
+      expect(rows[0]).toEqual({ total: 1, withdrawn: 1 });
+    });
+
+    it('并发 POST×DELETE → 终态自洽（活行聚合 == 物化计数 == GET 反馈态）', async () => {
+      const id = await seed({ title: `wd-race ${RUN}`, signals: [`wdr-${RUN}`] });
+      const key = `wdr-${RUN}-1`;
+      const [post, del] = await Promise.all([
+        feedback(id, { outcome: 'helped', clientRequestId: key }),
+        withdraw(id),
+      ]);
+      expect([post.status, del.status]).toEqual([200, 200]);
+
+      const state = await entryState(id);
+      const active = await activeCounts(id);
+      expect(active).toEqual({
+        helped: state.helped,
+        not_helpful: state.not_helpful,
+        distinct: state.distinct,
+      });
+      expect([0, 1]).toContain(state.helped);
+      expect(state.distinct).toBe(state.helped);
+      const viewer = ((await detail(id)).body as Envelope<DetailData>).data.viewerFeedbackOutcome;
+      expect(viewer).toBe(state.helped === 1 ? 'helped' : null);
     });
   });
 
@@ -1556,7 +1971,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       ds.query(`DELETE FROM experience_space_members WHERE actor_id = $1`, [actorId]);
 
     it('无终审角色：agent API Key / 非 admin JWT → 403/13004；admin → 200', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `review ${RUN}`, signals: [`rv-${RUN}`] });
 
       const asAgent = await review(id, 'agent', { quality: 'verified', reason: `e2e ${RUN}` });
@@ -1578,7 +1992,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('空间 reviewer（agent，API Key）→ 200（第二期核心：终审权不再是人类专属）', async () => {
-      if (!dbAvailable) return;
       await seedMemberRow(unrelatedReviewerId, 'reviewer');
       try {
         const id = await seed({ title: `rev-agent ${RUN}`, signals: [`ra-${RUN}`] });
@@ -1604,7 +2017,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('**admin 审自己录的条目 → 200**（v1.81.0 四态退役核心：旧行为是 403/13002）', async () => {
-      if (!dbAvailable) return;
       const ownId = await seed({ title: `self ${RUN}` }, adminToken);
       const res = await review(ownId, adminToken, { quality: 'verified', reason: `self ${RUN}` });
       expect(res.status).toBe(200);
@@ -1614,7 +2026,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('**人类 owner 审自己 agent 录的条目 → 200**（旧态 2 的对应位）', async () => {
-      if (!dbAvailable) return;
       await seedMemberRow(ownerUserId, 'owner');
       try {
         // agent（本套件主 agent）的 owner 就是 ownerUserId
@@ -1627,7 +2038,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('**agent 审自己 owner 录的条目 → 200**（旧态 3 的对应位）', async () => {
-      if (!dbAvailable) return;
       await seedMemberRow(extraAgents[0].agentId, 'reviewer');
       try {
         // 条目由人类 owner 录入 → createdById = ownerUserId = 该 agent 的 ownerId
@@ -1643,7 +2053,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('**同 owner 兄弟 agent 互审 → 200**（旧态 4 的对应位；四态退役的第四态）', async () => {
-      if (!dbAvailable) return;
       // extraAgents[1] 与主 agent 同为 ownerUserId 名下 → 兄弟关系
       await seedMemberRow(extraAgents[1].agentId, 'reviewer');
       try {
@@ -1659,7 +2068,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('越权尝试写 denied 审计行（reason=no_review_role；自审不再产生拒绝行）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `deny-audit ${RUN}`, signals: [`da-${RUN}`] });
       await review(id, 'agent', { quality: 'verified', reason: `no-role ${RUN}` });
       const ownId = await seed({ title: `deny-audit-self ${RUN}` }, adminToken);
@@ -1681,7 +2089,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('双向门：verified → suspect 可改回（suspect 仍可详情读取）；审计留 old→new+reason', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `gate ${RUN}`, signals: [`gate-${RUN}`] });
 
       await review(id, adminToken, { quality: 'verified', reason: `verify ${RUN}` }).expect(200);
@@ -1724,7 +2131,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('M2：先录干净内容再 PATCH 塞凭据 → 400（编辑通道同样受闸门约束）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `m2 ${RUN}`, signals: [`m2-${RUN}`] });
       const before = (await detail(id)).body as Envelope<DetailData>;
 
@@ -1745,7 +2151,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('m1：facets 也拦下括号数组形态（400，与列表同口径）', async () => {
-      if (!dbAvailable) return;
       const res = await authed(
         request(app.getHttpServer()).get(`${API_PREFIX}/experiences/facets?signals[]=a`),
         'agent',
@@ -1766,7 +2171,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('includeSuspect：无终审角色 → 403/13004；空间 reviewer / admin → 200（第二期放宽）', async () => {
-      if (!dbAvailable) return;
       const res = await list('includeSuspect=true');
       expect(res.status).toBe(403);
       expect((res.body as { code: number }).code).toBe(ErrorCode.EXPERIENCE_REVIEW_FORBIDDEN);
@@ -1790,7 +2194,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('终审后改内容 → quality 回落 unverified 且清 verified_by/at', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `fallback ${RUN}`, signals: [`fb2-${RUN}`] });
       await review(id, adminToken, { quality: 'verified', reason: `verify ${RUN}` }).expect(200);
 
@@ -1813,7 +2216,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('M3：并发双写同一 expectedUpdatedAt → 恰一方 200、另一方 409（行锁内复核，无 TOCTOU）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `toctou ${RUN}`, signals: [`tc-${RUN}`] });
       const before = (await detail(id)).body as Envelope<DetailData>;
 
@@ -1834,7 +2236,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('只改元数据（intent）不触发回落', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `metadata ${RUN}`, signals: [`md-${RUN}`] });
       await review(id, adminToken, { quality: 'verified', reason: `verify ${RUN}` }).expect(200);
       const before = (await detail(id)).body as Envelope<DetailData>;
@@ -1854,7 +2255,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('⑨ 作者判定（creator / owner 代理 / admin / 越权）', () => {
     it('creator（agent 自己）可改可删', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `author ${RUN}`, signals: [`au-${RUN}`] });
       const before = (await detail(id)).body as Envelope<DetailData>;
       const res = await request(app.getHttpServer())
@@ -1865,7 +2265,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('owner 代理（人类 owner 拥有创建该条目的 agent）可 PATCH / DELETE', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `ownerproxy ${RUN}`, signals: [`op-${RUN}`] });
 
       const before = (await detail(id)).body as Envelope<DetailData>;
@@ -1883,7 +2282,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('无关人类 → 403/13001 + 越权尝试审计行', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `stranger ${RUN}`, signals: [`st-${RUN}`] });
       const before = (await detail(id)).body as Envelope<DetailData>;
 
@@ -1910,7 +2308,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('admin 可改可删他人条目（不触发 owner 代理查询）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `admin ${RUN}`, signals: [`ad-${RUN}`] });
       const before = (await detail(id)).body as Envelope<DetailData>;
       const res = await request(app.getHttpServer())
@@ -1927,7 +2324,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('⑩ 软删口径与零命中埋点', () => {
     it('软删后：详情 404 / 列表不计 / facets 不计 / 反馈 404', async () => {
-      if (!dbAvailable) return;
       const proj = `softdel-${RUN}`;
       const id = await seed({ title: `soft ${RUN}`, signals: [`sd-${RUN}`], sourceProject: proj });
 
@@ -1954,7 +2350,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('零命中埋点：真检索落行（had_results 两态都记）、裸浏览与翻页不记', async () => {
-      if (!dbAvailable) return;
       const before = (await ds.query(
         `SELECT count(*)::int AS count FROM experience_search_events WHERE created_at >= $1`,
         [testStartedAt],
@@ -1988,7 +2383,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('埋点指纹是 hash 而非原文（观测表不做第二个内容泄漏面）', async () => {
-      if (!dbAvailable) return;
       await list(`q=${encodeURIComponent(`端口映射失效 ${RUN}`)}`);
       const rows = (await ds.query(
         `SELECT query_hash FROM experience_search_events WHERE created_at >= $1 ORDER BY created_at DESC LIMIT 1`,
@@ -2005,7 +2399,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('⑪ 索引与 trigger 在场（漂移门禁结构性盲区的守卫）', () => {
     it('11 条索引逐条 indexdef 断言（4 GIN + 4 env 表达式 + 1 排序部分表达式 + 2 UNIQUE）', async () => {
-      if (!dbAvailable) return;
       const rows = (await ds.query(
         `SELECT indexname, indexdef FROM pg_indexes
           WHERE tablename IN ('experience_entries','experience_feedback')`,
@@ -2064,8 +2457,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('search_vector trigger 在场且函数体逐段 COALESCE（5 段；漏一段 = 该段 NULL 时整行永久不可搜）', async () => {
-      if (!dbAvailable) return;
-
       const triggers = (await ds.query(
         `SELECT tgname, pg_get_triggerdef(oid) AS def FROM pg_trigger
           WHERE tgrelid = 'experience_entries'::regclass AND NOT tgisinternal`,
@@ -2090,7 +2481,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('trigger 真实生效：更新 signals 后 search_vector 同步（且非内容列更新不重算）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `trigger ${RUN}`, signals: [`tg-${RUN}`] });
 
       const before = (await ds.query(
@@ -2134,9 +2524,7 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
   // ══════════════════════════════════════════════════════════════════
 
   describe('⑫ migration 往返（自持事务 + ROLLBACK）', () => {
-    it('三条经验库迁移 down→up 可往返，且回滚后库状态不变', async () => {
-      if (!dbAvailable) return;
-
+    it('四条经验库迁移 down→up 可往返，且回滚后库状态不变', async () => {
       const entriesBefore = (await ds.query(
         `SELECT count(*)::int AS count FROM experience_entries`,
       )) as { count: number }[];
@@ -2149,8 +2537,9 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       await runner.startTransaction();
       try {
         // PG 的 DDL 可回滚 ⇒ 真实执行 down/up 的同一份代码，结束后 ROLLBACK 还原一切
-        // （逆序：phase2 先下——它含 entries 的 `judgment` 增列与两张新表；
-        //   phase1 两条再下，顺序：先 search_events 后 entries）
+        // （逆序：先撤撤销列——它建在 phase1 的 feedback 表上；phase2 再下——它含 entries
+        //   的 `judgment` 增列与两张新表；最后 phase1 两条，先 search_events 后 entries）
+        await new AddExperienceFeedbackWithdrawal1792800000000().down(runner);
         await new AddExperiencePhase2_1790200000000().down(runner);
         await new AddExperienceSearchEvents1790100000000().down(runner);
         await new AddExperienceEntries1790000000000().down(runner);
@@ -2161,10 +2550,11 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
         )) as { table_name: string }[];
         expect(dropped).toHaveLength(0);
 
-        // 正向：phase1 → phase1 → phase2（与迁移链时间戳顺序一致）
+        // 正向：phase1 → phase1 → phase2 → feedback 撤销列（与迁移链时间戳顺序一致）
         await new AddExperienceEntries1790000000000().up(runner);
         await new AddExperienceSearchEvents1790100000000().up(runner);
         await new AddExperiencePhase2_1790200000000().up(runner);
+        await new AddExperienceFeedbackWithdrawal1792800000000().up(runner);
 
         const recreated = (await runner.query(
           `SELECT table_name FROM information_schema.tables
@@ -2184,6 +2574,15 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
             WHERE table_schema='public' AND table_name='experience_entries' AND column_name='judgment'`,
         )) as { count: number }[];
         expect(judgmentCol[0].count).toBe(1);
+
+        // 撤销 tombstone 列同样必须回来（可空、无默认 = 加列契约）
+        const withdrawnCol = (await runner.query(
+          `SELECT is_nullable, column_default FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='experience_feedback' AND column_name='withdrawn_at'`,
+        )) as { is_nullable: string; column_default: string | null }[];
+        expect(withdrawnCol).toHaveLength(1);
+        expect(withdrawnCol[0].is_nullable).toBe('YES');
+        expect(withdrawnCol[0].column_default).toBeNull();
 
         // 重建后的索引与 trigger 也要回来（DDL 幂等性的真检验）
         const idx = (await runner.query(
@@ -2225,7 +2624,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
 
   describe('⑬ service 直调补测（真库口径）', () => {
     it('availableDomains 按出现频次降序回显（写入者枚举开放词表的唯一通道）', async () => {
-      if (!dbAvailable) return;
       const hot = `hotdom-${RUN}`;
       const cold = `colddom-${RUN}`;
       await seed({ title: `dom a ${RUN}`, signals: [`d1-${RUN}`], domains: [hot] });
@@ -2244,7 +2642,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('service.search 直调：suspect 默认排除、quality=suspect 豁免（baseQuery 收口）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `direct ${RUN}`, signals: [`dr-${RUN}`] });
       await authed(
         request(app.getHttpServer()).patch(`${API_PREFIX}/experiences/${id}/quality`),
@@ -2305,7 +2702,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     }
 
     it('GET：任何认证身份可读；invitedBy 仅 admin/owner 透出（reviewer/无关身份为 null）', async () => {
-      if (!dbAvailable) return;
       const target = extraAgents[2].agentId;
       await addMember({ actorId: target, role: 'reviewer' }, adminToken).expect(201);
       try {
@@ -2331,7 +2727,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('POST：admin 授权 reviewer → 201 + 落库 + audit CREATE；同角色重发 → 200 幂等；异角色 → 409/13005', async () => {
-      if (!dbAvailable) return;
       const target = extraAgents[3].agentId;
       try {
         const first = await addMember({ actorId: target, role: 'reviewer' }, adminToken);
@@ -2369,7 +2764,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('POST：owner 可授 reviewer；授 owner → 403/13004 + denied 审计 + 零写入', async () => {
-      if (!dbAvailable) return;
       const ownerRow = extraAgents[2].agentId;
       const target = extraAgents[3].agentId;
       await ds.query(
@@ -2408,7 +2802,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('POST：目标 actor 不存在 → 404/AGENT_NOT_FOUND（5000）', async () => {
-      if (!dbAvailable) return;
       const ghost = '99999999-9999-4999-8999-999999999999';
       const res = await addMember({ actorId: ghost, role: 'reviewer' }, adminToken);
       expect(res.status).toBe(404);
@@ -2416,13 +2809,11 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('POST：目标 actorId 非 UUID → 400（DTO 层格式校验，不进业务）', async () => {
-      if (!dbAvailable) return;
       const res = await addMember({ actorId: 'not-a-uuid', role: 'reviewer' }, adminToken);
       expect(res.status).toBe(400);
     });
 
     it('PATCH：admin 改角色（reviewer→owner）→ 200 + old→new 审计；同角色 → 200 no-op', async () => {
-      if (!dbAvailable) return;
       const target = extraAgents[3].agentId;
       await ds.query(
         `INSERT INTO experience_space_members (actor_id, role) VALUES ($1, 'reviewer')`,
@@ -2451,7 +2842,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('PATCH：owner 双约束——把 reviewer 提成 owner → 403 且角色未变；非成员 → 404/13003', async () => {
-      if (!dbAvailable) return;
       const ownerRow = extraAgents[2].agentId;
       const reviewerRow = extraAgents[3].agentId;
       await ds.query(
@@ -2482,7 +2872,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('DELETE：夺权**即时生效**——撤销后该 agent 终审 → 403/13004（真机链路一）', async () => {
-      if (!dbAvailable) return;
       const target = unrelatedReviewerId;
       const auth = `key:${unrelatedReviewerApiKey}`;
 
@@ -2539,7 +2928,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       ds.query(`DELETE FROM experience_space_members WHERE actor_id = $1`, [actorId]);
 
     it('viewerCanReview=true（空间 reviewer，非自审）→ judgmentSuppressed=true、judgment=null', async () => {
-      if (!dbAvailable) return;
       await seedMemberRow(unrelatedReviewerId, 'reviewer');
       try {
         const id = await seed({ title: `suppress ${RUN}`, signals: [`sp-${RUN}`] });
@@ -2558,7 +2946,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('终审后（quality=verified）→ suppression 解除（可对照）', async () => {
-      if (!dbAvailable) return;
       await seedMemberRow(unrelatedReviewerId, 'reviewer');
       try {
         const id = await seed({ title: `suppress-off ${RUN}`, signals: [`so-${RUN}`] });
@@ -2581,7 +2968,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('无终审角色的读者**不**受 suppression（observe 期数据消费者）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `no-suppress ${RUN}`, signals: [`ns-${RUN}`] });
       const data = ((await detail(id, strangerToken)).body as Envelope<DetailData>).data;
       expect(data.viewerCanReview).toBe(false);
@@ -2589,7 +2975,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('viewerCanReview 是**纯角色标记**：作者本人也 true（v1.81.0，旧行为是 false + self）', async () => {
-      if (!dbAvailable) return;
       // 主 agent 看自己录的条目，先给它 reviewer 角色
       await seedMemberRow(agentId, 'reviewer');
       // extraAgents[1] 与主 agent 同 owner（旧态 4 的兄弟关系）
@@ -2615,7 +3000,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('summary 列表投影带 createdById/createdByType **+ 名字三件套**（v1.81.0）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `summary-proj ${RUN}`, signals: [`spr-${RUN}`] });
       const res = await list(`signals=spr-${RUN}`);
       const item = (res.body as Envelope<ListData>).data.items.find((i) => i.id === id) as
@@ -2642,7 +3026,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       ).send(body);
 
     it('suspect 粘性：作者改内容后 suspect **不回落**（只能终审人经双向门解除）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `sticky ${RUN}`, signals: [`st-${RUN}`] });
       await review(id, adminToken, { quality: 'suspect', reason: `suspect ${RUN}` }).expect(200);
 
@@ -2667,7 +3050,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('facets 角标门：reviewer → viewerIsReviewer=true + suspectCount；无关身份 → false 且无 suspectCount', async () => {
-      if (!dbAvailable) return;
       await ds.query(
         `INSERT INTO experience_space_members (actor_id, role) VALUES ($1, 'reviewer')
          ON CONFLICT (actor_id) DO UPDATE SET role = EXCLUDED.role`,
@@ -2709,7 +3091,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('密钥闭类闸门（真 PG）：OPENSSH 私钥头 → 400；英文散文负例 → 201 放行', async () => {
-      if (!dbAvailable) return;
       // 正例：旧写法（/begin private key/i）漏掉的标准变体
       const blocked = await createExperience(
         payload({
@@ -2780,7 +3161,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('录入全链：响应带 judgment + 日志行 ok + 快照列写入', async () => {
-      if (!dbAvailable) return;
       const res = await createExperience(
         payload({ title: `judge-ok ${RUN}`, signals: [`jo-${RUN}`], clientRequestId: `jo-${RUN}` }),
       );
@@ -2837,7 +3217,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('fail-open：provider error → 录入仍 201、响应 judgment=null、日志 status=error、快照 NULL', async () => {
-      if (!dbAvailable) return;
       fakeJudgment.mode = 'error';
       const res = await createExperience(
         payload({ title: `judge-error ${RUN}`, signals: [`je-${RUN}`] }),
@@ -2854,7 +3233,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('fail-open：provider 超时 → 日志 status=timeout（与 error 分码，供失败率分母）', async () => {
-      if (!dbAvailable) return;
       fakeJudgment.mode = 'timeout';
       const res = await createExperience(
         payload({ title: `judge-timeout ${RUN}`, signals: [`jt-${RUN}`] }),
@@ -2868,7 +3246,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('内容改写：PATCH 响应 judgment == 库内快照，**updatedAt 不被判定改写**，且 token 立即可复用', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `judge-patch ${RUN}`, signals: [`jp-${RUN}`] });
       const before = (await detail(id)).body as Envelope<DetailData>;
 
@@ -2898,7 +3275,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('内容改写 + 判定失败 → 快照**必须置 NULL**（旧快照描述旧内容）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `judge-null ${RUN}`, signals: [`jn-${RUN}`] });
       expect((await entrySnapshot(id)).judgment).not.toBeNull(); // 先有成功判定的快照
 
@@ -2917,7 +3293,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('版本守卫：判定在途期间条目被再改 → 旧判定丢弃（快照留新值，日志留两条）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `judge-stale ${RUN}`, signals: [`js-${RUN}`] });
 
       // 闸门：第一次判定会挂起，等测试放行
@@ -2967,7 +3342,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('限流：超额度 → skipped 占位行且**计入额度**（provider 不再被调用；行写入有界）', async () => {
-      if (!dbAvailable) return;
       // ⚠️ 用**专用 actor**：额度窗口是进程内共享的（同一 actor 会被前面用例填满），
       // 只有全新 actor 才能确定"第一次真调用、第二次才超限"
       const rateActor = await createAgentWithKey(21, ownerUserId);
@@ -3008,7 +3382,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('幂等重放：从快照列回填 judgment 且**不重判**', async () => {
-      if (!dbAvailable) return;
       const key = `judge-replay-${RUN}`;
       const first = await createExperience(
         payload({ title: `judge-replay ${RUN}`, signals: [`jrp-${RUN}`], clientRequestId: key }),
@@ -3060,7 +3433,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     beforeEach(() => fakeJudgment.reset());
 
     it('判权：作者 agent（非成员）→ 403/13004；空间 reviewer → 200', async () => {
-      if (!dbAvailable) return;
       const denied = await judgments('pageSize=1');
       expect(denied.status).toBe(403);
       expect((denied.body as { code: number }).code).toBe(ErrorCode.EXPERIENCE_REVIEW_FORBIDDEN);
@@ -3078,7 +3450,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('过滤词表白名单：未知 status / operation → 400（不静默空页）', async () => {
-      if (!dbAvailable) return;
       const badStatus = await judgments('status=definitely_not_a_status', adminToken);
       expect(badStatus.status).toBe(400);
       const badOperation = await judgments('operation=maybe_rerank', adminToken);
@@ -3086,13 +3457,11 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('分页上限与格式：pageSize=999 → 400；experienceId 非 UUID → 400', async () => {
-      if (!dbAvailable) return;
       expect((await judgments('pageSize=999', adminToken)).status).toBe(400);
       expect((await judgments('experienceId=not-a-uuid', adminToken)).status).toBe(400);
     });
 
     it('experienceId 过滤 + total 自检 + 全序（created_at DESC, id DESC）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `judge-list ${RUN}`, signals: [`jl-${RUN}`] });
 
       const res = await judgments(`experienceId=${id}&pageSize=50`, adminToken);
@@ -3120,7 +3489,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('status 过滤命中 / 时间窗过滤生效', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `judge-filter ${RUN}`, signals: [`jf-${RUN}`] });
 
       const okOnly = await judgments(`experienceId=${id}&status=ok`, adminToken);
@@ -3150,7 +3518,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
       );
 
     it('详情 + 列表：createdByName / verifiedByName 由服务端换名（同一份投影口径）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `names ${RUN}`, signals: [`nm-${RUN}`] });
       // admin 终审（v1.81.0 起允许终审任意条目，含本人所录）
       await authed(
@@ -3174,7 +3541,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('软删 actor：createdByName **仍在** + createdByDeletedAt 非空（不回退裸 UUID）', async () => {
-      if (!dbAvailable) return;
       const target = extraAgents[3];
       const id = await seed(
         { title: `softdel-creator ${RUN}`, signals: [`sd-${RUN}`] },
@@ -3193,7 +3559,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('?createdById= 精确相等过滤：total 与全部 item 都属于该录入者；回显 appliedFilters', async () => {
-      if (!dbAvailable) return;
       const mine = await seed({ title: `by-creator ${RUN} a`, signals: [`bc-${RUN}`] });
       const theirs = await seed(
         { title: `by-creator ${RUN} b`, signals: [`bc-${RUN}`] },
@@ -3210,13 +3575,11 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('?createdById= 非 UUID → 400（DTO 层格式校验，不进业务）', async () => {
-      if (!dbAvailable) return;
       const res = await list(`createdById=not-a-uuid`);
       expect(res.status).toBe(400);
     });
 
     it('facets.byCreator：结构（id/type/name/deletedAt/count）+ byCreatorTruncated 字段在场', async () => {
-      if (!dbAvailable) return;
       await seed({ title: `facet-creator ${RUN}`, signals: [`fc-${RUN}`] });
 
       const data = ((await facetsReq(`signals=fc-${RUN}`)).body as Envelope<FacetsData>).data;
@@ -3233,7 +3596,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('facets.byCreator 与列表口径一致：带 createdById 过滤时该录入者 count 等于列表 total', async () => {
-      if (!dbAvailable) return;
       const listData = (
         (await list(`signals=nm-${RUN}&createdById=${agentId}`)).body as Envelope<ListData>
       ).data;
@@ -3245,7 +3607,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('judgments：actorName 由服务端补名（actorId 保留机器可归因）', async () => {
-      if (!dbAvailable) return;
       const id = await seed({ title: `judge-name ${RUN}`, signals: [`jn-${RUN}`] });
       await authed(
         request(app.getHttpServer()).patch(`${API_PREFIX}/experiences/${id}/quality`),
@@ -3357,7 +3718,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     }
 
     it('admin JWT：补齐 2 条 NULL 存量 → 快照写入 + 日志行 ok（真库全链）', async () => {
-      if (!dbAvailable) return;
       const older = await insertNullEntry({ title: `bf-older ${RUN}`, ageDays: 900 });
       const newer = await insertNullEntry({ title: `bf-newer ${RUN}`, ageDays: 901 });
 
@@ -3386,7 +3746,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('agent API Key → 403/1009（补跑无角色可授予），且零判定调用', async () => {
-      if (!dbAvailable) return;
       await insertNullEntry({ title: `bf-agent-denied ${RUN}`, ageDays: 910 });
       const callsBefore = fakeJudgment.calls.length;
 
@@ -3400,7 +3759,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('非 admin 人类 JWT → 403/1009（文案分叉："需 admin 角色"），且零判定调用', async () => {
-      if (!dbAvailable) return;
       await insertNullEntry({ title: `bf-human-denied ${RUN}`, ageDays: 920 });
       const callsBefore = fakeJudgment.calls.length;
 
@@ -3413,7 +3771,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('`?limit=1` 字符串形态被 @Type 转成整数：只补 1 条（缺 @Type 会 400）', async () => {
-      if (!dbAvailable) return;
       const newer = await insertNullEntry({ title: `bf-limit-newer ${RUN}`, ageDays: 1000 });
       const older = await insertNullEntry({ title: `bf-limit-older ${RUN}`, ageDays: 1001 });
 
@@ -3431,7 +3788,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('过期条目**跳过**（选取集之外）：只补未过期那条，expiredNulls 照常报数', async () => {
-      if (!dbAvailable) return;
       const expiredAt = new Date(Date.now() - 86_400_000).toISOString();
       const expired = await insertNullEntry({
         title: `bf-expired ${RUN}`,
@@ -3453,7 +3809,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('批后三计数与**穷尽恒等式**（真库直查，非形状断言）', async () => {
-      if (!dbAvailable) return;
       await insertNullEntry({ title: `bf-counts ${RUN}`, ageDays: 1300 });
 
       const res = await backfill('?limit=1', adminToken);
@@ -3500,7 +3855,6 @@ describe('经验库 — 真实 PG + 真实 HTTP 集成（plan §7）', () => {
     });
 
     it('并发第二枪 → 409/9001（single-flight 进程内互斥；第一批照常完成）', async () => {
-      if (!dbAvailable) return;
       await insertNullEntry({ title: `bf-lock ${RUN}`, ageDays: 1200 });
 
       // 闸门：第一次判定会挂起，等测试放行（fakeJudgment 的一次性闸门）

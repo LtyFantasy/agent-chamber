@@ -1,7 +1,10 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
+ * [功能概念] DocSpace REST 与 Doc-ID 存在性隐私。
+ * [代码职责] Doc-ID 先统一 read 门，再保留原写门；空间级合同独立。
+ * [权威文档] Agent Chamber / docs/api-definition.md §16.19c；plans/security-batches-20261110.md §3。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2 (DocSpace 模块)
  *   - 补充: plan §4.3 (文档读/文档写 API), plan §1.1-13 (sectionId 不稳定性契约)
@@ -61,10 +64,11 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ErrorCode, DOC_SOURCE_NATIVE } from '@agent-chamber/shared';
+import { DOC_SEARCH_HINT_FORMATS, ErrorCode, DOC_SOURCE_NATIVE } from '@agent-chamber/shared';
 import type { DocBacklinks } from '@agent-chamber/shared';
 import { ApiTags, ApiOperation, ApiQuery, ApiParam, ApiResponse, ApiBody } from '@nestjs/swagger';
 import { DocService } from './doc.service';
+import { requireReadableDocSpace } from '../../common/utils/doc-access.util';
 import { DocMoveService } from './doc-move.service';
 import { DocRenameService } from './doc-rename.service';
 import { DocLinksService } from './doc-links.service';
@@ -154,6 +158,7 @@ export class DocController {
     summary: 'Upsert a document',
     description:
       'Upsert a document by spaceId + path. Requires write access (creator or editor). ' +
+      'writeMode=create requires an unused path. writeMode=content requires expectedContentHash and preserves current metadata. ' +
       'Content-hash unchanged returns { unchanged: true }. ' +
       'Category name is resolved or auto-created. Non-native documents reject writes from different sources (409). ' +
       'Optional optimistic lock: pass expectedContentHash (from a previous read/write response contentHash) — ' +
@@ -167,7 +172,7 @@ export class DocController {
   @ApiResponse({
     status: 409,
     description:
-      'DOC_SOURCE_MISMATCH: source conflict; DOC_CONTENT_CONFLICT: expectedContentHash precondition failed',
+      'DOC_SOURCE_MISMATCH: source conflict; DOC_CONTENT_CONFLICT: path already exists for create or expectedContentHash precondition failed',
   })
   async upsert(
     @Param('id', ParseUUIDPipe) spaceId: string,
@@ -541,6 +546,16 @@ export class DocController {
     description: 'Only docs created at/before this ISO 8601 time (inclusive)',
     type: String,
   })
+  @ApiQuery({
+    name: 'hintFormat',
+    required: false,
+    description:
+      'Legacy hint projection format: v1 (default, historical dual-write) | v2 (omit hint/hintCode ' +
+      'only when the same code is already mirrored in hints[]; fail-open otherwise). hints[] itself ' +
+      'is unchanged; retrieval/ranking are never affected.',
+    // 单源词表：shared `DOC_SEARCH_HINT_FORMATS`（DTO @IsIn 同源，避免 Swagger 漂移）
+    enum: DOC_SEARCH_HINT_FORMATS,
+  })
   @ApiResponse({ status: 200, description: 'Search results returned successfully' })
   async search(
     @Param('id', ParseUUIDPipe) spaceId: string,
@@ -559,6 +574,9 @@ export class DocController {
       actor: actor ?? null,
       traceId: requestId,
       hintContext: { spaceId: space.id, settings: space.settings },
+      // legacy hint 投影格式（v1.102.0-dev）：缺省由 service 按 v1 处理（DTO 只校验不填默认值，
+      // 保持「省略 = 历史行为」的显式形态）。hintFormat 不参与检索/排序/hints 内核。
+      hintFormat: query.hintFormat,
     });
   }
 
@@ -603,8 +621,10 @@ export class DocController {
     @CurrentActor() actor: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     return this.docService.findOne(id, maxFullTokens);
   }
 
@@ -636,8 +656,10 @@ export class DocController {
     @Query('full') full?: string,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     return this.docService.getContent(id, full === 'true');
   }
 
@@ -659,8 +681,10 @@ export class DocController {
   @ApiResponse({ status: 404, description: 'DOC_NOT_FOUND' })
   async getVersions(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     return this.docService.findVersions(id);
   }
 
@@ -697,8 +721,10 @@ export class DocController {
       });
     }
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     return this.docService.findVersion(id, version);
   }
 
@@ -788,14 +814,18 @@ export class DocController {
       }
       const positions = this.parsePositionsParam(positionsRaw);
       const doc = await this.docService.findById(id);
-      const space = await this.docSpaceService.findById(doc.spaceId);
-      await this.permService.ensureCan(space, actor ?? null, 'read');
+      await requireReadableDocSpace(
+        () => this.docSpaceService.findById(doc.spaceId),
+        (parent) => this.permService.can(parent, actor ?? null, 'read'),
+      );
       return this.docService.getSections(id, positions);
     }
 
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
 
     // ── 单节通道优先级：position > headingPath > headingQuery（与既有 position 优先契约一致）──
     if (position === undefined && headingPath === undefined) {
@@ -915,7 +945,10 @@ export class DocController {
     }
 
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     await this.permService.ensureCan(space, actor ?? null, 'write');
     // source 缺省 native（与 upsert 契约一致）；非 native 文档须携带匹配 source（隔离检查在 upsert 内）
     // v1.63.0：clientRequestId 幂等键透传（幂等包裹在 patchSection 入口，快照 = 本入口响应）
@@ -995,7 +1028,10 @@ export class DocController {
     @CurrentActor() actor?: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     await this.permService.ensureCan(space, actor ?? null, 'write');
     // source 缺省 native（与 upsert 契约一致）；非 native 文档须携带匹配 source（隔离检查在 upsert 内）
     // v1.63.0：clientRequestId 幂等键透传（幂等包裹在 patchByMatch 入口，快照 = 本入口响应）
@@ -1078,7 +1114,10 @@ export class DocController {
     @CurrentActor() actor?: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     await this.permService.ensureCan(space, actor ?? null, 'write');
     // source 缺省 native（与 upsert 契约一致）；非 native 文档须携带匹配 source（隔离检查在 upsert 内）
     // v1.63.0：clientRequestId 幂等键透传（幂等包裹在 appendDoc 入口，快照 = 本入口响应）
@@ -1150,7 +1189,10 @@ export class DocController {
     @CurrentActor() actor: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     // 权限对齐 PATCH /docs/:id/sections（write：creator 或 editor）
     await this.permService.ensureCan(space, actor ?? null, 'write');
     // v1.63.0：clientRequestId 幂等键透传（重放返回首次响应快照 + idempotentReplay）
@@ -1181,7 +1223,10 @@ export class DocController {
     @Query('source') source?: string,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     await this.permService.ensureCan(space, actor, 'write');
     return this.docService.remove(id, source, actor);
   }
@@ -1218,8 +1263,10 @@ export class DocController {
     @CurrentActor() actor?: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     return this.docMoveService.computeMoveImpact(doc.spaceId, doc, proposedPath);
   }
 
@@ -1245,16 +1292,17 @@ export class DocController {
   @ApiResponse({
     status: 404,
     description:
-      'DOC_NOT_FOUND (document missing/soft-deleted); DOC_SPACE_NOT_FOUND (space missing, or read access denied — read denial is 404 by design, never 403)',
+      'DOC_NOT_FOUND (document or parent missing/soft-deleted, or document read access denied)',
   })
   async getBacklinks(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentActor() actor?: UnifiedActor,
   ): Promise<DocBacklinks> {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
-    // 权限三段式照 move-impact：read 拒绝 → 404 DOC_SPACE_NOT_FOUND（不泄露存在性）
-    await this.permService.ensureCan(space, actor ?? null, 'read');
+    await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     // 组装层（滤自引用 → 按来源分组 → 确定性排序）落在 DocLinksService.getBacklinks：
     // 两个消费面的差异（backlinks 滤自引用 / move-impact 保留）因此各自可测
     return this.docLinksService.getBacklinks(doc);
@@ -1294,7 +1342,10 @@ export class DocController {
     @CurrentActor() actor: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     await this.permService.ensureCan(space, actor, 'write');
     return this.docMoveService.move(id, dto, actor);
   }
@@ -1325,7 +1376,10 @@ export class DocController {
     @CurrentActor() actor: UnifiedActor,
   ) {
     const doc = await this.docService.findById(id);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor ?? null, 'read'),
+    );
     await this.permService.ensureCan(space, actor, 'write');
     return this.docService.recheckDocLinkHealth(id);
   }

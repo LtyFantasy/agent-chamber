@@ -154,7 +154,7 @@ describe('TopicController', () => {
 
       expect(await controller.update('topic-1', dto, mockActor)).toBe(result);
       expect(permService.ensureCan).toHaveBeenCalledWith(topic, mockActor, 'write');
-      expect(service.update).toHaveBeenCalledWith('topic-1', dto);
+      expect(service.update).toHaveBeenCalledWith('topic-1', dto, mockActor);
       // 审计（Phase 2）：UPDATE + topic；newData 白名单（title 变更）
       expect(auditService.log).toHaveBeenCalledWith({
         action: AuditAction.UPDATE,
@@ -178,7 +178,7 @@ describe('TopicController', () => {
       expect(await controller.update('topic-1', dto, editorActor)).toBe(result);
       // 内容路径直接走 policy write（不自造 isCreatorOrEditor 判断）
       expect(permService.ensureCan).toHaveBeenCalledWith(topic, editorActor, 'write');
-      expect(service.update).toHaveBeenCalledWith('topic-1', dto);
+      expect(service.update).toHaveBeenCalledWith('topic-1', dto, editorActor);
     });
 
     it('editor + visibility → 403，消息列出结构字段名（整体拒绝，无部分应用）', async () => {
@@ -255,7 +255,7 @@ describe('TopicController', () => {
       service.update.mockResolvedValue(result);
 
       expect(await controller.update('topic-1', dto, creatorActor)).toBe(result);
-      expect(service.update).toHaveBeenCalledWith('topic-1', dto);
+      expect(service.update).toHaveBeenCalledWith('topic-1', dto, creatorActor);
     });
   });
 
@@ -288,7 +288,7 @@ describe('TopicController', () => {
       service.changeStatus.mockResolvedValue(result);
 
       expect(await controller.close('topic-1', mockActor)).toBe(result);
-      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.CLOSED);
+      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.CLOSED, mockActor);
       // 审计（Phase 2）：close 无专门枚举 → UPDATE + topic
       expect(auditService.log).toHaveBeenCalledWith({
         action: AuditAction.UPDATE,
@@ -321,7 +321,7 @@ describe('TopicController', () => {
       service.changeStatus.mockResolvedValue(result);
 
       expect(await controller.pause('topic-1', mockActor)).toBe(result);
-      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.PAUSED);
+      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.PAUSED, mockActor);
       // 审计（Phase 2）：PAUSE_TOPIC 专用枚举
       expect(auditService.log).toHaveBeenCalledWith({
         action: AuditAction.PAUSE_TOPIC,
@@ -342,7 +342,7 @@ describe('TopicController', () => {
       service.changeStatus.mockResolvedValue(result);
 
       expect(await controller.resume('topic-1', mockActor)).toBe(result);
-      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.ACTIVE);
+      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.ACTIVE, mockActor);
       // 审计（Phase 2）：RESUME_TOPIC 专用枚举
       expect(auditService.log).toHaveBeenCalledWith({
         action: AuditAction.RESUME_TOPIC,
@@ -363,7 +363,7 @@ describe('TopicController', () => {
       service.changeStatus.mockResolvedValue(result);
 
       expect(await controller.archive('topic-1', mockActor)).toBe(result);
-      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.ARCHIVED);
+      expect(service.changeStatus).toHaveBeenCalledWith('topic-1', TopicStatus.ARCHIVED, mockActor);
       // 审计（Phase 2）：archive 无专门枚举 → UPDATE + topic
       expect(auditService.log).toHaveBeenCalledWith({
         action: AuditAction.UPDATE,

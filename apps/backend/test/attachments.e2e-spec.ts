@@ -67,7 +67,12 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { json, urlencoded } from 'express';
+import { urlencoded } from 'express';
+import {
+  createJsonBodyParser,
+  jsonBodyEncodingErrorHandler,
+  REQUEST_BODY_LIMIT,
+} from '../src/common/bootstrap/json-body';
 import * as crypto from 'crypto';
 import * as Minio from 'minio';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
@@ -140,15 +145,7 @@ import {
   makeRealPngBuffer,
 } from '../src/modules/attachments/test-image-fixtures';
 import sharp from 'sharp';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
 
 /** MinIO 测试实例（本批环境事实：chamber-minio @ 19000；env 覆盖） */
 const MINIO_CONFIG = {
@@ -313,7 +310,14 @@ describe('attachments e2e（真 PG + 真 MinIO）', () => {
         { provide: AuditService, useValue: auditService },
         { provide: JwtService, useValue: jwtService },
         { provide: ConfigService, useValue: configMock },
-        { provide: EventService, useValue: { create: async () => ({}) } },
+        {
+          provide: EventService,
+          useValue: {
+            create: async () => ({}),
+            persist: jest.fn(async () => ({})),
+            publish: jest.fn(),
+          },
+        },
         // sendMessage/findAll 不触达 mine 过滤，桩即可
         { provide: AccessQueryService, useValue: { getAccessibleTopicIds: async () => null } },
         { provide: ResourceValidator, useValue: new ResourceValidator() },
@@ -353,11 +357,12 @@ describe('attachments e2e（真 PG + 真 MinIO）', () => {
       ],
     }).compile();
 
-    // bodyParser 配置复刻 main.ts:15-17（multipart 在该配置下工作的证明归
-    // attachment-upload-multipart.spec.ts，此处保持同构环境）
+    // bodyParser 配置复用 main.ts 的同一 helper（multipart 在该配置下工作的证明归
+    // attachment-upload-multipart.spec.ts；此处保持与生产解析层同构，含 UTF-8 严格校验）
     app = moduleRef.createNestApplication({ bodyParser: false });
-    app.use(json({ limit: '10mb' }));
-    app.use(urlencoded({ extended: true, limit: '10mb' }));
+    app.use(createJsonBodyParser());
+    app.use(jsonBodyEncodingErrorHandler());
+    app.use(urlencoded({ extended: true, limit: REQUEST_BODY_LIMIT }));
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }),
     );
@@ -792,6 +797,81 @@ describe('attachments e2e（真 PG + 真 MinIO）', () => {
     expect(stat).toBe(false);
   });
 
+  // ─── ①b GET /attachments/mine 分页信封（B0801 契约收口）──────────
+
+  it('GET /attachments/mine：恰 7 键信封（hasNext/hasPrev 落地）+ 仅列本人上传 + 越界页原样回显', async () => {
+    if (!available()) return;
+    const uploader = await createHuman(UserRole.EDITOR, 'mine-page');
+    const other = await createHuman(UserRole.EDITOR, 'mine-page-other');
+    const topic = await createTopic(uploader.id, 'open');
+    const otherTopic = await createTopic(other.id, 'open');
+
+    // 本人 2 条 + 他人 1 条（后者不得出现在 mine 里）
+    for (let i = 0; i < 2; i += 1) {
+      const up = await uploadPng(uploader.token, `topicId=${topic.id}`, `mine-${i}.png`).expect(
+        201,
+      );
+      created.attachmentIds.push(up.body.data.id);
+      const row = (await readAttachmentRow(up.body.data.id))!;
+      created.objectKeys.push(row.objectKey);
+      if (row.thumbKey) created.objectKeys.push(row.thumbKey);
+    }
+    const otherUp = await uploadPng(other.token, `topicId=${otherTopic.id}`, 'other.png').expect(
+      201,
+    );
+    created.attachmentIds.push(otherUp.body.data.id);
+    const otherRow = (await readAttachmentRow(otherUp.body.data.id))!;
+    created.objectKeys.push(otherRow.objectKey);
+    if (otherRow.thumbKey) created.objectKeys.push(otherRow.thumbKey);
+
+    const mine = (page: number, pageSize: number) =>
+      request(app.getHttpServer())
+        .get(`${API_PREFIX}/attachments/mine`)
+        .query({ page, pageSize })
+        .set('Authorization', `Bearer ${uploader.token}`);
+
+    // 首页：键集**恰为 7 键**（多一少一都红），分页量与本人 2 条总量自洽
+    const first = await mine(1, 1).expect(200);
+    const firstData = first.body.data as Record<string, unknown>;
+    expect(Object.keys(firstData).sort()).toEqual([
+      'hasNext',
+      'hasPrev',
+      'items',
+      'page',
+      'pageSize',
+      'total',
+      'totalPages',
+    ]);
+    expect(firstData).toMatchObject({
+      total: 2,
+      page: 1,
+      pageSize: 1,
+      totalPages: 2,
+      hasNext: true,
+      hasPrev: false,
+    });
+    expect((firstData.items as unknown[]).length).toBe(1);
+
+    // 末页：有上无下
+    const last = await mine(2, 1).expect(200);
+    expect(last.body.data).toMatchObject({
+      page: 2,
+      totalPages: 2,
+      hasNext: false,
+      hasPrev: true,
+    });
+
+    // 越界页：page 原样回显（不夹逼），双标记按原公式判定
+    const beyond = await mine(9, 1).expect(200);
+    expect(beyond.body.data).toMatchObject({
+      page: 9,
+      totalPages: 2,
+      hasNext: false,
+      hasPrev: true,
+    });
+    expect((beyond.body.data.items as unknown[]).length).toBe(0);
+  });
+
   // ─── ② 读取授权矩阵 ──────────────────────────────────────────
 
   it('授权矩阵：participant 放行 / 局外人 404 / admin 放行（topic 绑定）', async () => {
@@ -1184,7 +1264,11 @@ describe('attachments e2e（真 PG + 真 MinIO）', () => {
       ds.getRepository(DocSpace),
       ds.getRepository(Board),
       ds.getRepository(DocVersion),
-      { create: async () => ({}) } as unknown as EventService,
+      {
+        create: async () => ({}),
+        persist: jest.fn(async () => ({})),
+        publish: jest.fn(),
+      } as unknown as EventService,
       {} as never, // routeHealthService（未触达）
       ds.getRepository(IdempotencyRecord),
       {} as never, // diagramRenderer（markdown 路径未触达）,
@@ -1962,5 +2046,51 @@ describe('attachments e2e（真 PG + 真 MinIO）', () => {
     expect(audits).toHaveLength(1);
     expect(audits[0].actor_id).toBe(uploader.id);
     expect(audits[0].new_data).toEqual({ topicId, count: 2 });
+  });
+  it('doc-bound upload: hidden/deleted/missing Doc and deleted parent are identical404 before object/row writes', async () => {
+    expect(dbAvailable && minioAvailable).toBe(true);
+    const owner = await createHuman(UserRole.EDITOR, 'privacy-owner');
+    const outsider = await createHuman(UserRole.EDITOR, 'privacy-outsider');
+    const hidden = await createSpaceWithDoc(owner.id, 'private', '# hidden');
+    const deleted = await createSpaceWithDoc(owner.id, 'private', '# deleted');
+    const parent = await createSpaceWithDoc(owner.id, 'private', '# parent deleted');
+    await ds.getRepository(Doc).softDelete(deleted.docId);
+    await ds.getRepository(DocSpace).softDelete(parent.spaceId);
+    const put = jest.spyOn(app.get(AttachmentStorageService), 'putObject');
+    try {
+      for (const id of [hidden.docId, deleted.docId, parent.docId, crypto.randomUUID()]) {
+        const res = await uploadPng(outsider.token, `docId=${id}`).expect(404);
+        expect(res.body).toMatchObject({
+          code: ErrorCode.DOC_NOT_FOUND,
+          message: 'Document not found',
+          data: null,
+        });
+      }
+      expect(put).not.toHaveBeenCalled();
+      expect(await ds.getRepository(Attachment).count({ where: { uploaderId: outsider.id } })).toBe(
+        0,
+      );
+    } finally {
+      put.mockRestore();
+    }
+  });
+
+  it('doc-bound upload: readable member retains403/ATTACHMENT_FORBIDDEN before storage', async () => {
+    expect(dbAvailable && minioAvailable).toBe(true);
+    const owner = await createHuman(UserRole.EDITOR, 'privacy-write-owner');
+    const reader = await createHuman(UserRole.EDITOR, 'privacy-reader');
+    const target = await createSpaceWithDoc(owner.id, 'private', '# readable');
+    await addSpaceMember(target.spaceId, reader.id);
+    const put = jest.spyOn(app.get(AttachmentStorageService), 'putObject');
+    try {
+      const res = await uploadPng(reader.token, `docId=${target.docId}`).expect(403);
+      expect(res.body.code).toBe(ErrorCode.ATTACHMENT_FORBIDDEN);
+      expect(put).not.toHaveBeenCalled();
+      expect(await ds.getRepository(Attachment).count({ where: { uploaderId: reader.id } })).toBe(
+        0,
+      );
+    } finally {
+      put.mockRestore();
+    }
   });
 });

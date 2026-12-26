@@ -28,6 +28,23 @@ describe('attachment.constants（TTL / 类型出口 / 过期判据）', () => {
     it('默认 10MiB（业务口径 10MB）——与 nginx 12m 留 2m 余量', () => {
       expect(ATTACHMENT_MAX_BYTES).toBe(10 * 1024 * 1024);
     });
+
+    it('accepts a custom byte limit and rejects ambiguous or unsafe limits', () => {
+      const env = jest.replaceProperty(process, 'env', { ...process.env });
+      try {
+        process.env.ATTACHMENT_MAX_BYTES = '1536';
+        jest.isolateModules(() => {
+          expect(jest.requireActual('./attachment.constants').ATTACHMENT_MAX_BYTES).toBe(1536);
+        });
+        for (const value of ['0', '-1', '1.5', '10MB', String(Number.MAX_SAFE_INTEGER)]) {
+          process.env.ATTACHMENT_MAX_BYTES = value;
+          expect(() => jest.isolateModules(() => jest.requireActual('./attachment.constants')))
+            .toThrow('ATTACHMENT_MAX_BYTES');
+        }
+      } finally {
+        env.restore();
+      }
+    });
   });
 
   describe('INLINE_IMAGE_MIME_TYPES / isInlineImageMime（§1.2 M1）', () => {

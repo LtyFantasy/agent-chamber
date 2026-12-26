@@ -151,6 +151,13 @@ program
             `[automcp] ${result.customToolsExcluded} custom tool(s) excluded by profile\n`,
           );
         }
+        // 能力缺口索引条目单独一行：它不是工具面的一部分（不进 tools/list），
+        // 但排障时需要知道"worker 面有多少已知工具被导向 full/REST"。
+        if (result.unavailableToolRoutes > 0) {
+          process.stdout.write(
+            `[automcp] ${result.unavailableToolRoutes} degraded tool(s) routed to full/REST on tools/call\n`,
+          );
+        }
         process.stdout.write(`[automcp] Server running at ${result.url}\n`);
 
         // ─── 4. 优雅关闭 ───

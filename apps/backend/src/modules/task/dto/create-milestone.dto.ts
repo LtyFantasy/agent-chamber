@@ -7,6 +7,7 @@ import {
   MinLength,
   MaxLength,
   Matches,
+  ValidateIf,
 } from 'class-validator';
 import { MilestoneStatus, CreateMilestoneInput } from '@agent-chamber/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -36,7 +37,7 @@ export class CreateMilestoneDto implements CreateMilestoneInput {
   })
   boardId: string;
 
-  @IsOptional()
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
   @IsEnum(MilestoneStatus)
   @ApiPropertyOptional({
     enum: Object.values(MilestoneStatus),
@@ -62,7 +63,7 @@ export class CreateMilestoneDto implements CreateMilestoneInput {
    * 非空 = Release 里程碑（status 缺省 dev，显式仅可 dev/ready，其余由 Service 400 拒绝）；
    * 同 board 内唯一（部分唯一索引），冲突由 Service 翻译为 409。
    */
-  @IsOptional()
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
   @IsString()
   @MaxLength(50)
   @Matches(MILESTONE_VERSION_REGEX, {

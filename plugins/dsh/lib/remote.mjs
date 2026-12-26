@@ -14,7 +14,11 @@
 // 【故障隔离】setupChamberRemote 任何失败只降级日志 '[agent-chamber] remote=unavailable:<reason>'，零 throw。
 // 【定时器纪律】本模块无定时需求——TTL 惰性过期（调用时判定），不需要 ctx.interval()；
 //   若未来加主动刷新定时器，一律 ctx.interval() 或 ctx.effect 包裹清理，禁裸 setInterval（fiber 泄漏红线）。
-// 铁律 #11：常量/字段/方法 rationale 一律注释。
+// AGENT-CODE-HOOK | 任务面板 · 修改本文件前必读
+// [功能概念] 绑定隔离、首屏范围与“我”的判定
+// [代码职责] 按绑定聚合任务，浏览器只接收投影和公开 Web 路径
+// [权威文档] docs/integrations/dsh-plugin.md §5–7
+// [修改检查] 核对面板契约、网关签名和调用范围，改动同步手册，验证换绑、截断、取消与 client 产物。
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -44,11 +48,14 @@ export const CACHE_TTL_MS = 60_000;
 /** 部分失败（partial）结果 TTL（ms）：缩至 5s 快速重试，不让单 board 抖动冻结整面板一分钟（architect-M4） */
 export const PARTIAL_CACHE_TTL_MS = 5_000;
 
-/** boards 列表分页大小（已实证信封 {code,data:{items}}；面板场景 board 数远小于 50，单页够） */
+/** 面板只取首页，后续看板或任务交给 Web 详情。 */
 export const BOARD_PAGE_SIZE = 50;
 
-/** tasks 单 board 分页大小（活跃五态单 board 上限内；pageSize 上限 100 见 task.controller.ts 校验） */
+/** 五态任务每板预览最多一页，100 是 REST 页长上限。 */
 export const TASK_PAGE_SIZE = 100;
+
+/** 每轮按板抓任务的并发上限，避免 50 个看板同时占用后端连接。 */
+const TASK_CONCURRENCY = 6;
 
 /** 活跃五态过滤（plan §1/§3 写死；done 不进面板——目标态不是告警态） */
 export const ACTIVE_STATUSES = ['backlog', 'todo', 'in_progress', 'blocked', 'review'];
@@ -82,7 +89,7 @@ class FetchError extends Error {
  */
 export class PanelError extends Error {
   /**
-   * @param {string} code 稳定错误码（当前词表：unreachable | internal）
+   * @param {string} code 稳定错误码（当前词表：unreachable | binding-changed | internal）
    * @param {string} message 人类可读诊断
    * @param {object} [details] 结构化负载（必须可 JSON 序列化——要上 wire）
    */
@@ -248,22 +255,19 @@ function tasksUrl(base, boardId) {
 
 // ———————————————————————————— 数据映射与排序 ————————————————————————————
 
-/** isMine 判定（plan §3 PM-M1）：assigneeName 与简报身份名 trim + 大小写不敏感相等；任一侧空 → false */
-function isMineTask(assigneeName, myName) {
-  if (typeof assigneeName !== 'string' || typeof myName !== 'string') return false;
-  const a = assigneeName.trim().toLowerCase();
-  const b = myName.trim().toLowerCase();
-  return a !== '' && a === b;
+/** 页长刚好到达上限时也可能是末页。以分页信封为准，不用全状态的看板计数推测活跃数。 */
+function hasNextPage(page) {
+  return page.hasNext === true || page.total > page.items.length;
 }
 
 /**
  * 平台 task 原始项 → TaskEntry（plan §3 契约逐字；字段名已实证 task.service.ts findAll 白名单投影）。
  * 防御性 coercion：服务端缺字段不炸面板——字符串字段缺省 ''/null，labels 过滤非字符串项。
  * @param {object} raw 平台 task 项
- * @param {string|null} myName 简报身份名（agents/me 进程期缓存结果）
+ * @param {string|null} myId 本轮 /agents/me 的身份，失败时不按名称猜测归属
  * @returns {object} TaskEntry {id,title,status,priority,listName,labels,assigneeName,dueDate,updatedAt,isMine}
  */
-export function toTaskEntry(raw, myName) {
+export function toTaskEntry(raw, myId) {
   const assigneeName = typeof raw?.assigneeName === 'string' ? raw.assigneeName : null;
   return {
     id: String(raw?.id ?? ''),
@@ -275,7 +279,7 @@ export function toTaskEntry(raw, myName) {
     assigneeName,
     dueDate: raw?.dueDate ?? null, // ISO 字符串或 null，原样透传
     updatedAt: raw?.updatedAt ?? null,
-    isMine: isMineTask(assigneeName, myName),
+    isMine: typeof myId === 'string' && myId.length > 0 && raw?.assigneeId === myId,
   };
 }
 
@@ -316,8 +320,8 @@ function errorReasonOf(error) {
 
 /**
  * 面板状态提供者工厂。职责三层：
- *   ① 聚合：1 次 /boards + 1 次 /agents/me（进程期缓存）+ N 次 /tasks 并发 Promise.allSettled；
- *   ② 缓存：TTL 60s，partial 结果缩至 5s（architect-M4）；惰性过期（无定时器）；
+ *   ① 聚合：每轮取看板首页、本人 ID 和每板的活跃任务首页，任务请求分批并发；
+ *   ② 缓存：同绑定 TTL 60s，仅请求失败时缩至 5s，正常截断无需加快轮询；
  *   ③ single-flight：TTL 未命中时并发调用共享同一 in-flight Promise（多 tab 首击不穿透，plan §2）。
  * 协议无关：不 import typert-protocol，错误用 PanelError 携带 code，服务边界负责翻译。
  * @param {object} options
@@ -339,30 +343,16 @@ export function createPanelStateProvider(options) {
   const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
   const logger = options.logger;
 
-  /** 缓存槽：{ value, expiresAt } | null——所有 outcome 都缓存（含 unbound/unauthorized），重绑等 TTL 或 bust */
-  let cache = null;
-  /** in-flight Promise：single-flight 合并键；settle 后立即清空（finally 保证不泄漏悬挂态） */
-  let inFlight = null;
-  /** 简报身份名进程期缓存：undefined=未取过；成功才缓存（失败本轮降级 isMine=false，下轮重试） */
-  let cachedMyName;
+  // 仅持有当前绑定的一份缓存和在途调用。旧请求只可清理自己的槽，凭据不写日志或 RPC。
+  let current = null;
 
-  /** 拉取简报身份名（GET /agents/me，已实证 {code,data:{name,...}}）；进程期缓存命中即短路 */
-  async function fetchMyName(binding, signal) {
-    if (cachedMyName !== undefined) return cachedMyName;
-    const data = await requestJson(fetchImpl, `${binding.apiBaseUrl}/agents/me`, binding.apiKey, signal, timeoutMs);
-    const name = typeof data?.name === 'string' ? data.name : null;
-    cachedMyName = name;
-    return name;
+  function sameBinding(a, b) {
+    return a && b && a.apiBaseUrl === b.apiBaseUrl && a.apiKey === b.apiKey && a.webBaseUrl === b.webBaseUrl;
   }
 
-  /**
-   * 纯聚合（无缓存）：unbound/unauthorized 以值返回（bound:false 家族，浏览器走专属空态）；
-   * boards 抓取的其他失败（网络/超时/5xx/信封错误）throw PanelError('unreachable')——
-   * plan §3 契约无 unreachable 变体，不可达走 RemoteError 让浏览器进 RemoteResult error 分支（可重试）。
-   */
-  async function fetchPanelState(signal) {
-    const binding = resolveBindingFn();
-    if (!binding) return { bound: false, reason: 'unbound' };
+  /** 一次读取使用同一份绑定快照；旧绑定完成的请求不再派发下一批任务。 */
+  async function fetchPanelState(slot, signal) {
+    const { binding } = slot;
 
     let boardsData;
     try {
@@ -384,15 +374,25 @@ export function createPanelStateProvider(options) {
       });
     }
 
-    const boardItems = Array.isArray(boardsData?.items) ? boardsData.items : [];
-    // boards 成功（key 有效）后才并发：me + 每 board tasks；me 失败不拖垮面板（isMine 全 false 降级）
-    const [meResult, ...taskResults] = await Promise.allSettled([
-      fetchMyName(binding, signal),
-      ...boardItems.map((b) => requestJson(fetchImpl, tasksUrl(binding.apiBaseUrl, b?.id), binding.apiKey, signal, timeoutMs)),
-    ]);
-    const myName = meResult.status === 'fulfilled' ? meResult.value : null;
+    if (!Array.isArray(boardsData.items)) throw new PanelError('unreachable', '看板列表格式无效');
+    const boardItems = boardsData.items;
+    const hasMoreBoards = hasNextPage(boardsData);
+    signal?.throwIfAborted();
+    if (slot !== current) throw new PanelError('binding-changed', '绑定已更新');
 
-    let partial = false;
+    // me 与任务页并行，身份读取失败仍展示任务，但本轮不标记“我”。
+    const meRequest = requestJson(fetchImpl, `${binding.apiBaseUrl}/agents/me`, binding.apiKey, signal, timeoutMs)
+      .catch(() => null);
+    const taskResults = [];
+    for (let i = 0; i < boardItems.length; i += TASK_CONCURRENCY) {
+      const batch = boardItems.slice(i, i + TASK_CONCURRENCY);
+      taskResults.push(...await Promise.allSettled(
+        batch.map((b) => requestJson(fetchImpl, tasksUrl(binding.apiBaseUrl, b.id), binding.apiKey, signal, timeoutMs)),
+      ));
+      signal?.throwIfAborted();
+      if (slot !== current) throw new PanelError('binding-changed', '绑定已更新');
+    }
+    const me = await meRequest;
     const boards = boardItems.map((raw, i) => {
       /** BoardEntry 契约四字段先行（plan §3 逐字）；tasks/error 二选一后挂 */
       const entry = {
@@ -402,56 +402,66 @@ export function createPanelStateProvider(options) {
         completedTaskCount: Number(raw?.completedTaskCount) || 0,
       };
       const result = taskResults[i];
-      if (result.status === 'fulfilled') {
-        const items = Array.isArray(result.value?.items) ? result.value.items : [];
-        entry.tasks = sortTasks(items.map((t) => toTaskEntry(t, myName)));
+      if (result.status === 'fulfilled' && Array.isArray(result.value.items)) {
+        entry.tasks = sortTasks(result.value.items.map((t) => toTaskEntry(t, me?.id)));
+        if (hasNextPage(result.value)) entry.hasMoreTasks = true;
       } else {
-        // 单 board 失败降级：该 entry 带 error:{code}，partial:true，不拖垮整体（architect-M4）
-        partial = true;
-        entry.error = { code: errorReasonOf(result.reason) };
+        entry.error = { code: result.status === 'rejected' ? errorReasonOf(result.reason) : 'invalid-page' };
       }
       return entry;
     });
 
-    // plan §9 成功判定信号：真实抓取才打一行（缓存命中不打——真实打开才调用）
+    const identityUnavailable = typeof me?.id !== 'string' || !me.id;
+    const partial = hasMoreBoards || identityUnavailable || boards.some((board) => board.error || board.hasMoreTasks);
     logger?.info?.(`[agent-chamber] panel=fetch boards=${boards.length} partial=${partial ? 1 : 0}`);
-    // taskUrlBase：任务深链基座（web 基座 + /tasks/），host 侧推导（deriveWebBaseUrl 优先级见注释）——
-    // 浏览器不再硬编码生产域，开源部署跳回自己的实例；契约加字段向后兼容（旧 client 不读该键无感）。
-    return { bound: true, fetchedAt: new Date(now()).toISOString(), partial, boards, taskUrlBase: `${deriveWebBaseUrl(binding)}/tasks/` };
+    return {
+      bound: true, fetchedAt: new Date(now()).toISOString(), partial, boards, hasMoreBoards, identityUnavailable,
+      boardsUrl: `${deriveWebBaseUrl(binding)}/boards`,
+    };
   }
 
-  /**
-   * 缓存 + single-flight 包装。
-   * 不变量：① TTL 命中直接返回同一对象（引用相等——测试与浏览器都依赖幂等）；
-   * ② 未命中时并发调用共享同一 in-flight（第二调用方的 signal 被忽略——合并语义下
-   *    首个调用方的取消不取消共享抓取，这是 single-flight 的既定取舍，注释备查）；
-   * ③ 只有成功结果进缓存（throw 不缓存——unreachable 下轮轮询自然重试）；
-   * ④ finally 清 inFlight——任何 settle 路径都不泄漏悬挂态。
-   */
+  /** 查询绑定先于缓存命中。过期后的首次读取由多个调用方共享，同一轮只请求一次身份。 */
   function getPanelState(signal) {
-    if (cache && now() < cache.expiresAt) return Promise.resolve(cache.value);
-    if (inFlight) return inFlight;
-    inFlight = (async () => {
+    const binding = resolveBindingFn();
+    if (!binding) {
+      current = null;
+      return Promise.resolve({ bound: false, reason: 'unbound' });
+    }
+    if (!sameBinding(current?.binding, binding)) {
+      current = { binding: { ...binding }, cache: null, inFlight: null, changed: current !== null };
+    }
+    const slot = current;
+    if (slot.cache && now() < slot.cache.expiresAt) return Promise.resolve(slot.cache.value);
+    if (slot.inFlight) return slot.inFlight;
+
+    slot.inFlight = (async () => {
       try {
-        const value = await fetchPanelState(signal);
-        // partial 结果 TTL 缩短（architect-M4）：让失败 board 快速重试
-        const ttl = value.bound === true && value.partial === true ? partialTtlMs : ttlMs;
-        cache = { value, expiresAt: now() + ttl };
+        const value = await fetchPanelState(slot, signal);
+        signal?.throwIfAborted();
+        // 单独一个 tab 抓取期间也可能换绑，返回前再次检查，避免第一轮旧响应落屏。
+        if (slot !== current || !sameBinding(slot.binding, resolveBindingFn())) {
+          throw new PanelError('binding-changed', '绑定已更新，请重新读取面板');
+        }
+        const retrySoon = value.bound && (value.identityUnavailable || value.boards.some((board) => board.error));
+        slot.cache = { value, expiresAt: now() + (retrySoon ? partialTtlMs : ttlMs) };
+        slot.changed = false;
         return value;
+      } catch (error) {
+        // 换站后请求失败也必须让浏览器丢弃旧身份的结果，同站临时失败仍可显示上次快照。
+        if (slot.changed || slot !== current || !sameBinding(slot.binding, resolveBindingFn())) {
+          throw new PanelError('binding-changed', '绑定已更新，请重新读取面板');
+        }
+        throw error;
       } finally {
-        inFlight = null;
+        slot.inFlight = null;
       }
     })();
-    return inFlight;
+    return slot.inFlight;
   }
 
-  /**
-   * 手动 bust（PM-M4：未来手动刷新按钮调用）。只清结果缓存——
-   * 简报身份名是进程期缓存不随 bust 失效（改名场景低频发版级，重启进程即解）；
-   * in-flight 不取消（无法取消已发出的抓取，它落地后会重新填充缓存，注释备查）。
-   */
+  /** 只清当前绑定的结果缓存，共享中的请求仍可正常返回。 */
   function bustCache() {
-    cache = null;
+    if (current) current.cache = null;
   }
 
   return { getPanelState, bustCache };

@@ -76,6 +76,27 @@ describe('NotifyDeliveryRepository', () => {
       expect(page).toMatchObject({ total: 0, totalPages: 0, hasNext: false, hasPrev: false });
     });
 
+    it('越界页 page>totalPages：page 原样回显、hasNext/hasPrev 与改前手写公式逐字段一致', async () => {
+      // 本文件其余用例已覆盖 total=0 / page=1 / page=totalPages 三态（上方既有断言），
+      // 此处补齐第四态：越界页**不夹逼**（回显 9，不是被拉回 3）。
+      const { deliveryRepo, repository } = makeRepo([], 12);
+
+      const page = await repository.findAll({ page: 9, pageSize: 5 });
+
+      expect(deliveryRepo.findAndCount).toHaveBeenCalledWith(
+        expect.objectContaining({ skip: 40, take: 5 }),
+      );
+      expect(page).toEqual({
+        items: [],
+        total: 12,
+        page: 9,
+        pageSize: 5,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      });
+    });
+
     it('**夹逼**：pageSize 超上限被夹到 100（服务层兜底，DTO 之外的调用方也安全）', async () => {
       const { deliveryRepo, repository } = makeRepo();
 

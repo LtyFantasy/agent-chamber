@@ -30,59 +30,7 @@
 import type { CustomTool, CustomToolContext, ToolCallResult } from '@agent-chamber/automcp';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
-
-// ---------------------------------------------------------------------------
-// 类型定义
-// ---------------------------------------------------------------------------
-
-interface DocSpaceListItem {
-  id: string;
-  name: string;
-  slug: string;
-  [key: string]: unknown;
-}
-
-// ---------------------------------------------------------------------------
-// 工具函数（照抄 import-docs.ts / list-docs.ts）
-// ---------------------------------------------------------------------------
-
-function matchByLayers<T>(
-  needle: string,
-  candidates: T[],
-  keyFn: (c: T) => string,
-): { layer: number; matches: T[] } {
-  const lower = needle.toLowerCase();
-
-  const exact = candidates.filter((c) => keyFn(c).toLowerCase() === lower);
-  if (exact.length > 0) return { layer: 1, matches: exact };
-
-  const prefix = candidates.filter((c) => keyFn(c).toLowerCase().startsWith(lower));
-  if (prefix.length > 0) return { layer: 2, matches: prefix };
-
-  const substring = candidates.filter((c) => keyFn(c).toLowerCase().includes(lower));
-  return { layer: 3, matches: substring };
-}
-
-function resolutionFailureBody(err: unknown): Record<string, unknown> {
-  if (!(err instanceof Error)) {
-    return { message: String(err) };
-  }
-  const failure = err as Error & {
-    candidates?: unknown[];
-    options?: unknown[];
-    availableNames?: string[];
-    isAmbiguous?: boolean;
-    layer?: string;
-  };
-  return {
-    message: failure.message,
-    candidates: failure.candidates,
-    options: failure.options,
-    availableNames: failure.availableNames,
-    isAmbiguous: failure.isAmbiguous,
-    layer: failure.layer,
-  };
-}
+import { resolveSpaceId } from './_resolve-space';
 
 // ---------------------------------------------------------------------------
 // 工具定义
@@ -162,72 +110,12 @@ export const exportDocSpaceTool: CustomTool = {
     const spaceName = args.spaceName as string;
     const client = new PlatformApiClient(ctx.baseUrl, ctx.auth);
 
-    // 步骤 1：获取空间列表（候选来源）
-    let spaces: DocSpaceListItem[];
-    try {
-      const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-        params: { pageSize: 100 },
-      });
-      spaces = resp.items ?? [];
-    } catch (err: unknown) {
-      return handlePlatformError(err, 'list_doc_spaces');
-    }
-
-    // 步骤 2：三层匹配解析 spaceName
-    const { layer, matches } = matchByLayers(spaceName, spaces, (s) => s.name);
-
-    if (matches.length === 0) {
-      const names = spaces.map((s) => s.name);
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" did not match any DocSpace. ` +
-            `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-        ),
-        { isAmbiguous: false, availableNames: names },
-      );
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({
-              error: true,
-              failedStep: 'resolve_space',
-              ...resolutionFailureBody(err),
-            }),
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    if (matches.length > 1) {
-      const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-      const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-            `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-        ),
-        { candidates, layer: layerLabel, isAmbiguous: true },
-      );
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({
-              error: true,
-              failedStep: 'resolve_space',
-              ...resolutionFailureBody(err),
-            }),
-          },
-        ],
-        isError: true,
-      };
-    }
+    // 通过完整可见列表消歧，绝不使用不完整的候选集。
+    const resolution = await resolveSpaceId(client, spaceName);
+    if (!resolution.ok) return resolution.result;
+    const { spaceId } = resolution;
 
     // 步骤 3：调用导出端点（bundle 原样透传——调用方落盘/落 git 即得快照）
-    // v1.89.0-dev 批次 A：pathPrefix 显式传入时才带 params（缺省保持既有调用形态）
-    const spaceId = matches[0].id;
     const pathPrefix = args.pathPrefix as string | undefined;
     try {
       const bundle = await client.request<Record<string, unknown>>(

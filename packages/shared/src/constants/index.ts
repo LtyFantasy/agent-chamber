@@ -1,4 +1,5 @@
 export * from './distribution';
+export * from './limits';
 
 export const API_PREFIX = '/api/v1';
 
@@ -106,3 +107,49 @@ export const API_KEY_SCOPE_VALUES = ['read', 'write'] as const;
 
 /** API Key 权限范围（'read' | 'write'） */
 export type ApiKeyScope = (typeof API_KEY_SCOPE_VALUES)[number];
+
+/**
+ * 审计写入侧已知 entityType 取值清单（**单一事实源**，2026-11-27 从 backend
+ * `modules/audit/audit-constants.ts` 提升）。
+ *
+ * 为什么会跑到 shared：web-next 的活动日志筛选器需要同一份值域，老 Web 当年自己抄了
+ * 一份 25 值列表，注释里记着「新增插桩实体时需同步补充，否则过滤器缺项」——那是典型
+ * 的漂移源（2026-09-22 就补过一次 experience / experience_space_member / attachment）。
+ *
+ * 查询侧仍是 free varchar（`AuditLogQueryDto.entityType` 只做 `@IsString`），
+ * 本清单只约束**写入与 UI 筛选**，不限制查询。
+ *
+ * ⚠️ **追加纪律**：本数组是**位置索引**——backend 的 `AUDIT_ENTITY_TYPE` 命名视图用
+ * `AUDIT_ENTITY_TYPES[n]` 取值，中间插入会让其后全部命名视图静默错位（编译通过、落库
+ * 的 entityType 却是另一个模块的）。新增值一律**末尾追加**并补最后一位命名视图。
+ */
+export const AUDIT_ENTITY_TYPES = [
+  'agent',
+  'api_key',
+  'attachment',
+  'board',
+  'board_list',
+  'board_member',
+  'doc',
+  'doc_category',
+  'doc_link',
+  'doc_route',
+  'doc_space',
+  'doc_space_member',
+  'message',
+  'milestone',
+  'roundtable_request',
+  'roundtable_seat',
+  'task',
+  'task_comment',
+  'task_dependency',
+  'topic',
+  'topic_participant',
+  'user',
+  'webhook_delivery',
+  'experience',
+  'experience_space_member',
+] as const;
+
+/** audit.entityType 取值联合（写入侧已知值；查询侧仍接受任意字符串） */
+export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];

@@ -7,9 +7,10 @@
  *     唯一契约面。引擎是**可选增强**——端口缺席（MEMORY_ENGINE=none）时 Chamber 完全可用
  *
  * [代码职责]
- *   - `MemoryEngine`：**十三个动词**——六个写/读动词（nominate / inspectNomination / recall /
+ *   - `MemoryEngine`：六个写/读动词（nominate / inspectNomination / recall /
  *     correct / inspectCorrection / readMemory）+ 五个 **alpha.5/alpha.6 投影读面**（getGraphView /
  *     getMemoryView / getMemoryViewHistory / getMemoryViewRepresentation / **getMemoryRelations**）
+ *     + 群目录/详情（getGroupDirectory / getGroupView，仅供平台授权投影）
  *     + **alpha.19 的两个 usage 读面**（getUsageSummary / getUsageTrace），均 GET、只读，全部
  *     **never-throw** + 判别式联合返回
  *   - `MemoryEngineTarget`：**per-project** 引擎调用目标（workspace / actor / credential_ref
@@ -42,6 +43,7 @@
  *     召回 items / trace、记忆详情的 memory / representations / anchors 是**合同镜像**，
  *     改名 = 每个消费点都要在脑内做一次映射（漂移源），故逐字保留。
  *     五个 **view 动词更进一步：整族零归一化**（连顶层都逐字透传，见下方 views 段的说明）。
+ *     图中的群归属以及独立群目录、详情只提取授权输入所需字段，由平台复核可见性。
  *   - **view 族（五读面）只发凭据头**：GET、无 body、无 `Content-Type`、**无幂等键、无诊断头**
  *     （那两者是写动词的语义：一个防重复形成、一个驱动 outcome 轴）。`workspace_id`/`actor_id`
  *     /`scope` 走 query，`scope` **恒 `actor_private`**（由本层填，不由调用方传入）。
@@ -72,7 +74,7 @@
  *     调用方只给**账本 id**（自造键 = 同一次提名在重发时变成两次形成）。
  *
  * [关联代码]
- *   - hument.engine.ts — 唯一真联网实现（十三端点 + 固定 header；`requestJson` 是唯一传输原语）
+ *   - hument.engine.ts — 唯一真联网实现（固定 header；`requestJson` 是唯一传输原语）
  *   - fake.engine.ts — 进程内确定性实现（**仅 test/e2e**；production MEMORY_ENGINE=fake fail-fast）
  *   - formation-state.mapper.ts — 本端口产出信号 → §7 formation_state 的纯函数映射
  *   - memory-engine.factory.ts — `MEMORY_ENGINE` token 的装配（none → null）
@@ -248,6 +250,12 @@ export type MemoryEngineResult<T> =
  * / `memory_id` / `error_code` 均可缺席）。把可选写成必填 = 逼实现方造假值。
  */
 export interface MemoryNominationResult {
+  /** Literal wire evidence; absent duplicate/replay never becomes canonical proof. */
+  admissionEvidence?: Record<string, unknown>;
+  /** Current inspect Source evidence, never an original admission receipt. */
+  currentEvidence?: Record<string, unknown>;
+  /** Hument job id, retained independently from normalized formation state. */
+  jobId?: string;
   /** 引擎侧提名 ID（Hument `nomination_id`；落 `memory_nominations.engine_nomination_id`） */
   engineNominationId: string;
   /**
@@ -309,6 +317,48 @@ export interface NominateMemoryInput {
   rationale: string;
   /** 来源 locator（`chamber://...`；Hument `source_locators` ≤4） */
   sourceLocators: string[];
+}
+
+/** Original-key read-only selector uses precisely the frozen ordinary nomination business fields. */
+export type StoredAdmissionInput = NominateMemoryInput;
+
+/** Native immutable stored admission, independent from current nomination/job projection. */
+export interface MemoryStoredAdmission {
+  /** Published proof schema, distinct from submit and inspection schemas. */
+  schema_version: 'hument-memory-nomination-stored-admission-v1';
+  /** Original key row, including an alias's own ID. */
+  nomination_id: string;
+  /** Server-owned canonical pointer; not a local hash. */
+  canonical_nomination_id: string;
+  /** Canonical owns the Source; alias proves only its pointer. */
+  admission_kind: 'canonical' | 'alias';
+  /** Present only for a child; never accepted for a reform owner. */
+  retry_of_nomination_id?: string;
+  /** Engine comparison authority; platform does not reproduce this digest algorithm. */
+  payload_digest: string;
+  /** Frozen original content identity. */
+  content_digest: string;
+  /** Original row creation time, not alias canonical projection time. */
+  created_at: string;
+  /** Explicit false is a healthy lookup with a business mismatch. */
+  payload_matches: boolean;
+  /** All seven published producer fields are required and server-derived. */
+  producer: {
+    /** Producer binding identity, independent of operational acknowledgement initiator. */
+    binding_id: string;
+    /** Actual memory namespace, distinct from deployment namespace. */
+    namespace_id: string;
+    /** Registered workspace identity. */
+    workspace_id: string;
+    /** Registered actor identity. */
+    actor_id: string;
+    /** This integration only supports actor-private Source ownership. */
+    scope: 'actor_private';
+    /** Native nomination producer adapter. */
+    adapter: string;
+    /** Native nomination adapter contract version. */
+    adapter_version: string;
+  };
 }
 
 /**
@@ -392,6 +442,11 @@ export interface HumentRecallItem {
   available_resolution: string;
   active_resolution: string;
   body: string;
+  /**
+   * alpha.20 引擎交付元数据（开放对象；内部字段由引擎定义）。
+   * 字段存在时 body 是唯一交付正文，包括 withheld 的空串；无此字段才沿用 alpha.19 合同。
+   */
+  disclosure?: Record<string, unknown>;
   digest: string;
   score: number;
   byte_estimate: number;
@@ -521,6 +576,8 @@ export interface HumentMemoryAnchor {
  * 本层不得再自行截断（截断会让"为什么这条记忆只有 3 个表示"变成不可考）。
  */
 export interface MemoryReadResult {
+  /** Presence evidence for the new strict read gate; legacy partial normalization stays compatible. */
+  partialExplicit?: boolean;
   memory: HumentMemoryDetail;
   representations: HumentMemoryRepresentation[];
   anchors: HumentMemoryAnchor[];
@@ -642,6 +699,12 @@ export interface HumentGraphBudget {
   depth: number;
 }
 
+/** 群成员归属以原始记忆为依据。更正头、成员依据和文本不进入图的归属投影。 */
+export interface HumentMemoryGroupMembership {
+  group_id: string;
+  memory_id: string;
+}
+
 /** graph 响应（合同 `memory-view-memory-graph-response.schema.json` 全文） */
 export interface HumentMemoryGraphView {
   schema_version: string;
@@ -665,7 +728,34 @@ export interface HumentMemoryGraphView {
   omitted_edge_count: number;
   nodes: HumentGraphNode[];
   edges: HumentGraphEdge[];
+  /** 旧 Hub 不含此键。调用者必须在平台权限投影后才能交付群归属。 */
+  memberships?: HumentMemoryGroupMembership[];
   redaction: string;
+}
+
+/** Hub 群目录分页参数。游标仅供服务端接续。 */
+export interface HumentMemoryGroupDirectoryQuery {
+  group_limit: number;
+  cursor?: string;
+}
+
+/** 群目录只保留待验证的群 ID。群名等字段缺少平台可核验的来源。 */
+export interface HumentMemoryGroupDirectory {
+  groups: { group_id: string }[];
+  group_page: { next_cursor: string };
+}
+
+/** Hub 群成员分页参数。游标仅供服务端接续。 */
+export interface HumentMemoryGroupViewQuery {
+  member_limit: number;
+  member_cursor?: string;
+}
+
+/** 群详情的授权输入。原始成员和更正头需要各自经过平台来源检查。 */
+export interface HumentMemoryGroupView {
+  group_id: string;
+  members: { memory_id: string; current_head_memory_id: string }[];
+  next_cursor?: string;
 }
 
 /** 引擎侧记忆元数据（detail 的 `memory` 对象；**与 19.16 的 `HumentMemoryDetail` 不同形**——
@@ -1230,7 +1320,7 @@ export type MemoryEngineUsageTrace = Omit<HumentUsageTrace, 'target'>;
 
 /** 引擎端口（实现方：`HumentEngine` 真联网 / `FakeEngine` 仅测试注入；关闭态 = `null`）。
  *
- * 十三个动词全部 `(target, input)` 形状：**目标（谁的 workspace/actor/凭据）与载荷分离**——
+ * **目标（谁的 workspace/actor/凭据）与载荷分离**——
  * 载荷可被重放（账本冻结列），目标来自注册表（可换绑），两者混在一个对象里迟早互相污染。
  *
  * 后五个（`getGraphView` / `getMemoryView` / `getMemoryViewHistory` /
@@ -1245,6 +1335,19 @@ export type MemoryEngineUsageTrace = Omit<HumentUsageTrace, 'target'>;
  * （`schema_version`/`time_basis`/target 回声）。它们同样 GET、只读、无幂等键。
  */
 export interface MemoryEngine {
+  /** Stable engine deployment namespace without credentials, used in durable operation uniqueness. */
+  readonly namespace?: string;
+  /** Explicit admission of a single child; never called by scans or empty pending retries. */
+  reformNomination?(
+    target: MemoryEngineTarget,
+    input: { nominationId: string; operationKey: string },
+  ): Promise<MemoryEngineResult<MemoryNominationResult>>;
+  /** Exact read-only Job inspection. No recovery write capability is exposed here. */
+  inspectFormation?(
+    target: MemoryEngineTarget,
+    jobId: string,
+  ): Promise<MemoryEngineResult<Record<string, unknown>>>;
+
   /** 引擎名（与 config 值域同域：`hument` / `fake`） */
   readonly name: MemoryEngineName;
   /** 提交提名（幂等键 = `chamber-<账本id>`；**同 key 重发**是唯一的续跑方式） */
@@ -1257,6 +1360,11 @@ export interface MemoryEngine {
     target: MemoryEngineTarget,
     input: InspectNominationInput,
   ): Promise<MemoryEngineResult<MemoryNominationResult>>;
+  /** Lookup an original key without admission, quota, Provider or job advancement. */
+  inspectStoredAdmission(
+    target: MemoryEngineTarget,
+    input: StoredAdmissionInput,
+  ): Promise<MemoryEngineResult<MemoryStoredAdmission>>;
   /** 召回（`mode=manual` 定死；幂等键 = 每次新 uuid） */
   recall(
     target: MemoryEngineTarget,
@@ -1272,7 +1380,7 @@ export interface MemoryEngine {
     target: MemoryEngineTarget,
     input: InspectCorrectionInput,
   ): Promise<MemoryEngineResult<MemoryCorrectionResult>>;
-  /** 按 memory_id 读一条记忆（**零副作用**；响应拍平透出） */
+  /** 按 memory_id 读一条记忆（不推进形成 job；内容交付可写 PrivacyDelivery 回执；响应拍平透出） */
   readMemory(
     target: MemoryEngineTarget,
     memoryId: string,
@@ -1282,6 +1390,17 @@ export interface MemoryEngine {
     target: MemoryEngineTarget,
     query: HumentMemoryGraphViewQuery,
   ): Promise<MemoryEngineResult<HumentMemoryGraphView>>;
+  /** 群目录（GET；复核回执身份，仅保留平台授权所需的 ID 和服务端游标）。 */
+  getGroupDirectory(
+    target: MemoryEngineTarget,
+    query: HumentMemoryGroupDirectoryQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupDirectory>>;
+  /** 群详情（GET；复核回执身份，仅保留待授权的成员身份和服务端游标）。 */
+  getGroupView(
+    target: MemoryEngineTarget,
+    groupId: string,
+    query: HumentMemoryGroupViewQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupView>>;
   /** 单条记忆的分节详情 + 五槽分辨率阶梯（GET；只读） */
   getMemoryView(
     target: MemoryEngineTarget,

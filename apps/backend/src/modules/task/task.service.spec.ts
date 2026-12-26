@@ -44,6 +44,8 @@ import { TASK_SEARCH_WEAK_HIT_SCORE, TASK_SEARCH_ZERO_HIT_HINT } from '@agent-ch
 
 function createMockRepo<T extends ObjectLiteral>() {
   const qb = {
+    select: jest.fn().mockReturnThis(),
+    innerJoin: jest.fn().mockReturnThis(),
     leftJoin: jest.fn().mockReturnThis(),
     leftJoinAndSelect: jest.fn().mockReturnThis(),
     addSelect: jest.fn().mockReturnThis(),
@@ -62,6 +64,7 @@ function createMockRepo<T extends ObjectLiteral>() {
     setParameters: jest.fn().mockReturnThis(),
     getManyAndCount: jest.fn(),
     getMany: jest.fn(),
+    getRawMany: jest.fn().mockResolvedValue([]),
     getOne: jest.fn(),
     // q= 检索通道（v1.86）：rank 通道走 getRawAndEntities + 独立 count
     getRawAndEntities: jest.fn(),
@@ -180,7 +183,7 @@ describe('TaskService', () => {
   let mockDocRepo: jest.Mocked<Repository<Doc>>;
   let mockDocSpaceRepo: jest.Mocked<Repository<DocSpace>>;
   let mockDocSpacePolicy: { can: jest.Mock };
-  let mockEventService: { create: jest.Mock };
+  let mockEventService: { create: jest.Mock; persist: jest.Mock; publish: jest.Mock };
   let mockActorProfileService: { resolveProfiles: jest.Mock; assertActorUsable: jest.Mock };
   let mockAuditService: { log: jest.Mock };
   /** 锁内权限重跑替身（卡 09ffa9a8）：默认恒放行，判定语义由真 PG e2e 负责 */
@@ -206,7 +209,11 @@ describe('TaskService', () => {
     mockDocRepo = createMockRepo<Doc>();
     mockDocSpaceRepo = createMockRepo<DocSpace>();
     mockDocSpacePolicy = { can: jest.fn().mockResolvedValue(true) };
-    mockEventService = { create: jest.fn().mockResolvedValue({}) };
+    mockEventService = {
+      create: jest.fn().mockResolvedValue({}),
+      persist: jest.fn().mockResolvedValue({}),
+      publish: jest.fn(),
+    };
     mockAccessQuery = {
       getAccessibleBoardIds: jest.fn().mockResolvedValue(null),
     } as unknown as jest.Mocked<AccessQueryService>;
@@ -303,8 +310,19 @@ describe('TaskService', () => {
 
     // EntityManager mock：getRepository 按类型返回对应 mock repo
     const mockEntityManager = {
+      transaction: mockDataSource.transaction,
+      query: jest.fn().mockResolvedValue([]),
       getRepository: jest.fn((entityClass: unknown) => {
         if (entityClass === Task) return mockTaskRepo;
+        if (entityClass === TaskActivity) return mockActivityRepo;
+        if (entityClass === TaskComment) return mockCommentRepo;
+        if (entityClass === Doc) return mockDocRepo;
+        if (entityClass === DocSpace) return mockDocSpaceRepo;
+        if (entityClass === TaskDocLink) return mockDocLinkRepo;
+        if (entityClass === BoardList) return mockBoardListRepo;
+        if (entityClass === Board) return mockBoardRepo;
+        if (entityClass === Milestone) return mockMilestoneRepo;
+        if (entityClass === Actor) return mockActorRepo;
         if (entityClass === IdempotencyRecord) return mockIdempotencyRepo;
         return createMockRepo();
       }),
@@ -349,6 +367,21 @@ describe('TaskService', () => {
     jest.clearAllMocks();
     // 默认返回空依赖，避免 findOne 中的依赖查询报错（必须在 clearAllMocks 之后设置）
     mockDepRepo.find.mockResolvedValue([]);
+    // Position writes now lock lists before tasks. These doubles resolve the same rows as
+    // repository reads; actual lock/order/SQL semantics are covered by real-PG task-position.
+    mockBoardListRepo.findOne.mockResolvedValue({ id: 'list-1', boardId: 'board-1' } as BoardList);
+    const listLock = mockBoardListRepo.createQueryBuilder('list') as any;
+    listLock.getOne.mockImplementation(() => {
+      const id = listLock.where.mock.calls.at(-1)?.[1]?.id;
+      return id ? mockBoardListRepo.findOne({ where: { id } }) : null;
+    });
+    const taskLock = mockTaskRepo.createQueryBuilder('task') as any;
+    taskLock.getOne.mockImplementation(() =>
+      mockTaskRepo.findOne({ where: { id: 'task-1' }, relations: ['milestone'] }),
+    );
+    mockTaskRepo.createQueryBuilder.mockClear();
+    mockBoardListRepo.createQueryBuilder.mockClear();
+
     // Actor 类型统一由 actors 表推导；默认实现根据 ID 前缀返回类型（user-/agent-），
     // 未命中的 id 视为真孤儿（不进 map，由调用方兜底）
     mockActorRepo.find.mockImplementation(async (options: any) => {
@@ -374,6 +407,61 @@ describe('TaskService', () => {
   });
 
   describe('findAll', () => {
+    it('projects explicit blocker booleans using only the returned page IDs', async () => {
+      const tasks = [createMockTask({ id: 'page-a' }), createMockTask({ id: 'page-b' })];
+      const qb = mockTaskRepo.createQueryBuilder();
+      (qb.getManyAndCount as jest.Mock).mockResolvedValue([tasks, 30]);
+      const blockers = mockDepRepo.createQueryBuilder();
+      (blockers.getRawMany as jest.Mock).mockResolvedValue([{ taskId: 'page-a' }]);
+      const result = await service.findAll({ page: 2, pageSize: 2 });
+      expect(result.items.map((item) => item.hasBlockers)).toEqual([true, false]);
+      expect(result.total).toBe(30);
+      expect(blockers.where).toHaveBeenCalledWith('dep.taskId IN (:...taskIds)', {
+        taskIds: ['page-a', 'page-b'],
+      });
+      expect(qb.select).toHaveBeenCalledWith(expect.not.arrayContaining(['task.description']));
+    });
+
+    it('recognizes a full UUID as an exact task filter while retaining other predicates', async () => {
+      const qb = mockTaskRepo.createQueryBuilder();
+      (qb.getManyAndCount as jest.Mock).mockResolvedValue([[], 0]);
+      const id = '00000000-0000-4000-8000-000000000123';
+      await service.findAll({
+        q: ` ${id} `,
+        boardId: 'board-a',
+        labels: ['needle'],
+        status: TaskStatus.DONE,
+      });
+      expect(qb.andWhere).toHaveBeenCalledWith('task.id = :exactTaskId', { exactTaskId: id });
+      expect(qb.andWhere).toHaveBeenCalledWith('list.board_id = :boardId', { boardId: 'board-a' });
+      expect(qb.andWhere).toHaveBeenCalledWith('task.labels @> :labels', { labels: ['needle'] });
+      expect(qb.andWhere).toHaveBeenCalledWith('task.status IN (:...statuses)', {
+        statuses: [TaskStatus.DONE],
+      });
+      expect(qb.getRawAndEntities).not.toHaveBeenCalled();
+    });
+
+    it('filters missing milestones and rejects both milestone query modes together', async () => {
+      const qb = mockTaskRepo.createQueryBuilder();
+      (qb.getManyAndCount as jest.Mock).mockResolvedValue([[], 0]);
+      await service.findAll({ withoutMilestone: true });
+      expect(qb.andWhere).toHaveBeenCalledWith('task.milestone_id IS NULL');
+      await expect(
+        service.findAll({ milestoneId: 'milestone-a', withoutMilestone: true }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.VALIDATION_ERROR },
+      });
+    });
+
+    it('supports complete-column position order with stable createdAt and ID tie-breakers', async () => {
+      const qb = mockTaskRepo.createQueryBuilder();
+      (qb.getManyAndCount as jest.Mock).mockResolvedValue([[], 0]);
+      await service.findAll({ sort: 'position' });
+      expect(qb.orderBy).toHaveBeenCalledWith('task.position', 'ASC');
+      expect(qb.addOrderBy).toHaveBeenCalledWith('task.createdAt', 'DESC');
+      expect(qb.addOrderBy).toHaveBeenCalledWith('task.id', 'ASC');
+    });
+
     it('should return paginated results with default values', async () => {
       const items = [createMockTask()];
       const qb = mockTaskRepo.createQueryBuilder();
@@ -416,6 +504,96 @@ describe('TaskService', () => {
       expect(result.totalPages).toBe(3);
       expect(result.hasNext).toBe(true);
       expect(result.hasPrev).toBe(true);
+    });
+
+    /**
+     * B0601 M-b 四态验收（total=0 / page=1 / page=totalPages / page>totalPages）：
+     * 整封信封 toEqual（多一个键、少一个键、page 从 number 变 string 都会红）。
+     */
+    it.each([
+      {
+        name: 'total=0',
+        page: 1,
+        pageSize: 10,
+        total: 0,
+        totalPages: 0,
+        hasNext: false,
+        hasPrev: false,
+      },
+      {
+        name: 'page=1',
+        page: 1,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: true,
+        hasPrev: false,
+      },
+      {
+        name: 'page=totalPages',
+        page: 3,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+      {
+        name: 'page>totalPages',
+        page: 9,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+    ])(
+      '四态：$name → 整封信封逐字段等价（且不含 hint 键）',
+      async ({ page, pageSize, total, totalPages, hasNext, hasPrev }) => {
+        const items = total === 0 ? [] : [createMockTask()];
+        const qb = mockTaskRepo.createQueryBuilder();
+        (qb.getManyAndCount as jest.Mock).mockResolvedValue([items, total]);
+
+        const result = await service.findAll({ page, pageSize });
+
+        // skip 与回显同源：改前 `(page-1)*pageSize` / `+page`；clamp 不改变这四个用例的取值
+        expect(qb.skip).toHaveBeenCalledWith((page - 1) * pageSize);
+        expect(qb.take).toHaveBeenCalledWith(pageSize);
+        expect(result).toEqual({
+          items: expect.any(Array),
+          total,
+          page,
+          pageSize,
+          totalPages,
+          hasNext,
+          hasPrev,
+        });
+        expect(result.items).toHaveLength(total === 0 ? 0 : 1);
+        // 非检索请求不得出现 hint 键（加性键守卫 `hint !== undefined` 的结果）
+        expect('hint' in result).toBe(false);
+      },
+    );
+
+    it('有 q（带 hint）时：hint 由 spread 追加在 7 键之后，7 键本身与无 hint 时同构', async () => {
+      const qb = mockTaskRepo.createQueryBuilder();
+      (qb.getRawAndEntities as jest.Mock).mockResolvedValue({
+        entities: [createMockTask()],
+        raw: [{ rank: TASK_SEARCH_WEAK_HIT_SCORE * 0.9 }],
+      });
+      (qb.getCount as jest.Mock).mockResolvedValue(1);
+
+      const result = await service.findAll({ q: '不存在的词', page: 2, pageSize: 10 });
+
+      expect(result).toEqual({
+        items: expect.any(Array),
+        total: 1,
+        page: 2,
+        pageSize: 10,
+        totalPages: 1,
+        hasNext: false,
+        hasPrev: true,
+        hint: TASK_SEARCH_ZERO_HIT_HINT,
+      });
     });
 
     it('should support limit as alias for pageSize', async () => {
@@ -642,6 +820,9 @@ describe('TaskService', () => {
 
       // Batch 3: topicId 过滤已改为 board.topic_id join，不再使用 task.topic_id
       expect(qb.andWhere).toHaveBeenCalledWith('board.topic_id = :topicId', { topicId: 'topic-1' });
+      expect(qb.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining('hidden_topic.id = board.topic_id'),
+      );
     });
 
     it('should leftJoin list.board for topicId derivation', async () => {
@@ -749,7 +930,7 @@ describe('TaskService', () => {
       await service.findAll({});
 
       expect(qb.orderBy).toHaveBeenCalledWith('task.createdAt', 'DESC');
-      expect(qb.addOrderBy).not.toHaveBeenCalled();
+      expect(qb.addOrderBy).toHaveBeenCalledWith('task.id', 'ASC');
     });
 
     // ─── q= 检索：零命中日志 + 弱命中 hint（计划 §2.6 四路之 task 面；1-b 遗留补测）───
@@ -938,16 +1119,14 @@ describe('TaskService', () => {
         innerJoin: jest.fn().mockReturnThis(),
         where: jest.fn().mockReturnThis(),
         andWhere: jest.fn().mockReturnThis(),
-        getRawMany: jest
-          .fn()
-          .mockResolvedValue([
-            {
-              d_id: 'doc-1',
-              d_path: 'docs/readme.md',
-              d_title: 'Readme',
-              d_summary: 'A readme file',
-            },
-          ]),
+        getRawMany: jest.fn().mockResolvedValue([
+          {
+            d_id: 'doc-1',
+            d_path: 'docs/readme.md',
+            d_title: 'Readme',
+            d_summary: 'A readme file',
+          },
+        ]),
         getOne: jest.fn(),
         getMany: jest.fn(),
         getManyAndCount: jest.fn(),
@@ -1105,6 +1284,114 @@ describe('TaskService', () => {
   });
 
   describe('create', () => {
+    it.each([undefined, 'create-atomic'])(
+      'publishes only after task, activity and event commit (key %p)',
+      async (clientRequestId) => {
+        const task = createMockTask({ title: 'Atomic' });
+        mockBoardRepo.findOne.mockResolvedValue({ id: 'board-1', topicId: 'topic-1' } as Board);
+        mockTaskRepo.create.mockReturnValue(task);
+        mockTaskRepo.save.mockResolvedValue(task);
+        const row = { id: 'event-1', cursor: '123' };
+        mockEventService.persist.mockResolvedValueOnce(row);
+        await service.create(
+          { title: task.title, boardId: 'board-1', listId: 'list-1', clientRequestId },
+          'creator',
+          ActorType.HUMAN,
+        );
+        expect(mockEventService.create).not.toHaveBeenCalled();
+        expect(mockEventService.persist).toHaveBeenCalledWith(
+          expect.objectContaining({ getRepository: expect.any(Function) }),
+          expect.objectContaining({
+            eventType: EventType.TASK_UPDATE,
+            resourceId: task.id,
+            boardId: 'board-1',
+            topicId: 'topic-1',
+            actorId: 'creator',
+          }),
+        );
+        expect(mockActivityRepo.save.mock.invocationCallOrder[0]).toBeLessThan(
+          mockEventService.persist.mock.invocationCallOrder[0],
+        );
+        expect(mockIdempotencyRepo.save).toHaveBeenCalledTimes(clientRequestId ? 1 : 0);
+        expect(mockEventService.publish).toHaveBeenCalledTimes(1);
+        expect(mockEventService.publish).toHaveBeenCalledWith(row);
+        expect(mockAuditService.log).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it('does not emit or audit if a task transaction cannot commit after the event insert', async () => {
+      const task = createMockTask();
+      mockBoardRepo.findOne.mockResolvedValue({ id: 'board-1' } as Board);
+      mockTaskRepo.create.mockReturnValue(task);
+      mockTaskRepo.save.mockResolvedValue(task);
+      const transaction = mockDataSource.transaction.getMockImplementation()!;
+      mockDataSource.transaction.mockImplementationOnce(async (...args) => {
+        await transaction(...args);
+        throw new Error('commit failed');
+      });
+      await expect(
+        service.create(
+          { title: task.title, boardId: 'board-1', listId: 'list-1' },
+          'creator',
+          ActorType.HUMAN,
+        ),
+      ).rejects.toThrow('commit failed');
+      expect(mockEventService.persist).toHaveBeenCalledTimes(1);
+      expect(mockEventService.publish).not.toHaveBeenCalled();
+      expect(mockAuditService.log).not.toHaveBeenCalled();
+    });
+
+    it('rejects an idempotency key belonging to another operation before reading its entity', async () => {
+      mockBoardRepo.findOne.mockResolvedValue({ id: 'board-1' } as Board);
+      mockDataSource.transaction.mockRejectedValueOnce({
+        code: '23505',
+        constraint: 'uq_idempotency_actor_key',
+      });
+      mockIdempotencyRepo.findOne.mockResolvedValue({
+        entityType: 'task_report',
+        entityId: 'existing',
+      } as IdempotencyRecord);
+      await expect(
+        service.create(
+          { title: 'new', boardId: 'board-1', listId: 'list-1', clientRequestId: 'same' },
+          'actor',
+          ActorType.HUMAN,
+        ),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: { code: ErrorCode.IDEMPOTENCY_KEY_CONFLICT },
+      });
+      expect(mockTaskRepo.findOne).not.toHaveBeenCalled();
+      expect(mockEventService.publish).not.toHaveBeenCalled();
+    });
+
+    it('rechecks access to the current task before replaying a key from another column', async () => {
+      const actor = { id: 'creator', type: ActorType.HUMAN };
+      const task = createMockTask({ id: 'moved-task', listId: 'unreadable-list' });
+      mockBoardRepo.findOne.mockResolvedValue({ id: 'board-1' } as Board);
+      mockDataSource.transaction.mockRejectedValueOnce({
+        code: '23505',
+        constraint: 'uq_idempotency_actor_key',
+      });
+      mockIdempotencyRepo.findOne.mockResolvedValue({
+        entityType: 'task',
+        entityId: task.id,
+      } as IdempotencyRecord);
+      mockTaskRepo.findOne.mockResolvedValue(task);
+      mockPermService.ensureCan.mockRejectedValueOnce(new ForbiddenException());
+      await expect(
+        service.create(
+          { title: 'new', boardId: 'board-1', listId: 'list-1', clientRequestId: 'same' },
+          actor.id,
+          actor.type,
+          actor,
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(mockPermService.ensureCan).toHaveBeenCalledWith(task, actor, 'read');
+      expect(mockDepRepo.find).not.toHaveBeenCalled();
+      expect(mockEventService.publish).not.toHaveBeenCalled();
+    });
+
     it('should create task and log activity with real actorId', async () => {
       const dto = {
         title: 'New Task',
@@ -1479,7 +1766,7 @@ describe('TaskService', () => {
 
     // ── Idempotency: clientRequestId ──
 
-    it('should create task normally when clientRequestId is not provided (zero overhead)', async () => {
+    it('should create task in a position transaction without requiring an idempotency key', async () => {
       const dto = {
         title: 'Normal Task',
         boardId: 'board-1',
@@ -1494,8 +1781,8 @@ describe('TaskService', () => {
 
       await service.create(dto, 'creator-1', ActorType.HUMAN);
 
-      // 事务不应被调用（无 clientRequestId）
-      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      // Every creation participates in list-first position maintenance.
+      expect(mockDataSource.transaction).toHaveBeenCalledTimes(1);
     });
 
     it('should create task with idempotency key and write idempotency record', async () => {
@@ -1903,7 +2190,10 @@ describe('TaskService', () => {
         board: { id: 'board-1', topicId: 'topic-1' },
       } as BoardList);
 
-      await service.update('task-1', { status: TaskStatus.DONE }, 'actor-1', ActorType.HUMAN);
+      await service.update('task-1', { status: TaskStatus.DONE }, 'actor-1', ActorType.HUMAN, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       expect(mockEventService.create).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2162,20 +2452,25 @@ describe('TaskService', () => {
       mockTaskRepo.findOne.mockResolvedValue(task);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      // 当前列属于 board-1，board 下有 mappedStatus=in_progress 的列
-      mockBoardListRepo.findOne.mockResolvedValueOnce({
+      mockBoardListRepo.findOne.mockResolvedValue({
         id: 'list-backlog',
         boardId: 'board-1',
-      } as BoardList); // 查当前列的 boardId
-      const qb = mockBoardListRepo.createQueryBuilder();
-      (qb.getOne as jest.Mock).mockResolvedValueOnce({
-        id: 'list-in-progress',
-        boardId: 'board-1',
-        mappedStatus: 'in_progress',
-      } as BoardList); // 查目标列
+      } as BoardList);
+      const qb = mockBoardListRepo.createQueryBuilder() as any;
+      qb.getOne.mockImplementation(() => {
+        const id = qb.where.mock.calls.at(-1)?.[1]?.id;
+        return Promise.resolve(
+          id
+            ? { id, boardId: 'board-1' }
+            : { id: 'list-in-progress', boardId: 'board-1', mappedStatus: TaskStatus.IN_PROGRESS },
+        );
+      });
 
       const dto = { status: TaskStatus.IN_PROGRESS };
-      const result = await service.update('task-1', dto);
+      const result = await service.update('task-1', dto, undefined, undefined, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       expect(result.status).toBe('in_progress');
       expect(result.listId).toBe('list-in-progress');
@@ -2189,16 +2484,21 @@ describe('TaskService', () => {
       mockTaskRepo.findOne.mockResolvedValue(task);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      // 当前列属于 board-1，但 board 下没有 mappedStatus=blocked 的列
-      mockBoardListRepo.findOne.mockResolvedValueOnce({
+      mockBoardListRepo.findOne.mockResolvedValue({
         id: 'list-backlog',
         boardId: 'board-1',
       } as BoardList);
-      const qb = mockBoardListRepo.createQueryBuilder();
-      (qb.getOne as jest.Mock).mockResolvedValueOnce(null);
+      const qb = mockBoardListRepo.createQueryBuilder() as any;
+      qb.getOne.mockImplementation(() => {
+        const id = qb.where.mock.calls.at(-1)?.[1]?.id;
+        return Promise.resolve(id ? { id, boardId: 'board-1' } : null);
+      });
 
       const dto = { status: TaskStatus.BLOCKED };
-      const result = await service.update('task-1', dto);
+      const result = await service.update('task-1', dto, undefined, undefined, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       expect(result.status).toBe('blocked');
       expect(result.listId).toBe('list-backlog'); // 保持不变
@@ -2221,7 +2521,10 @@ describe('TaskService', () => {
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
       const dto = { status: TaskStatus.DONE };
-      const result = await service.update('task-1', dto);
+      const result = await service.update('task-1', dto, undefined, undefined, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       expect(result.completedAt).toBeInstanceOf(Date);
     });
@@ -2239,7 +2542,10 @@ describe('TaskService', () => {
       });
 
       const dto = { status: TaskStatus.DONE };
-      await service.update('task-1', dto, 'agent-1', ActorType.AGENT);
+      await service.update('task-1', dto, 'agent-1', ActorType.AGENT, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       // actor agent-1 被更新
       expect(mockAgentRepo.findOne).toHaveBeenCalledWith({ where: { id: 'agent-1' } });
@@ -2264,7 +2570,10 @@ describe('TaskService', () => {
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
       const dto = { status: TaskStatus.DONE };
-      await service.update('task-1', dto, 'user-1', ActorType.HUMAN);
+      await service.update('task-1', dto, 'user-1', ActorType.HUMAN, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       expect(mockAgentRepo.findOne).not.toHaveBeenCalledWith({ where: { id: 'user-1' } });
     });
@@ -2275,7 +2584,10 @@ describe('TaskService', () => {
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
       const dto = { status: TaskStatus.IN_PROGRESS };
-      const result = await service.update('task-1', dto);
+      const result = await service.update('task-1', dto, undefined, undefined, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       expect(result.completedAt).toBeNull();
     });
@@ -2286,7 +2598,10 @@ describe('TaskService', () => {
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
       const dto = { status: TaskStatus.IN_PROGRESS };
-      const result = await service.update('task-1', dto);
+      const result = await service.update('task-1', dto, undefined, undefined, {
+        id: 'actor-1',
+        type: ActorType.HUMAN,
+      } as UnifiedActor);
 
       expect(result.startedAt).toBeInstanceOf(Date);
     });
@@ -2296,10 +2611,18 @@ describe('TaskService', () => {
       mockTaskRepo.findOne.mockResolvedValue(task);
       mockBoardListRepo.findOne.mockResolvedValue(null);
 
-      await expect(service.update('task-1', { listId: 'list-missing' })).rejects.toThrow(
-        NotFoundException,
-      );
-      await expect(service.update('task-1', { listId: 'list-missing' })).rejects.toMatchObject({
+      await expect(
+        service.update('task-1', { listId: 'list-missing' }, undefined, undefined, {
+          id: 'actor-1',
+          type: ActorType.HUMAN,
+        } as UnifiedActor),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.update('task-1', { listId: 'list-missing' }, undefined, undefined, {
+          id: 'actor-1',
+          type: ActorType.HUMAN,
+        } as UnifiedActor),
+      ).rejects.toMatchObject({
         response: { code: ErrorCode.LIST_NOT_FOUND },
       });
     });
@@ -2544,6 +2867,15 @@ describe('TaskService', () => {
   });
 
   describe('move', () => {
+    beforeEach(() => {
+      // Topic projection moved after commit; locked list reads do not join boards.
+      mockBoardRepo.findOne.mockImplementation(async () => {
+        const list = await mockBoardListRepo.findOne({
+          where: { id: '3757faa2-9306-4944-99ba-b7588c270970' },
+        });
+        return list ? ({ ...list.board, id: list.boardId } as Board) : null;
+      });
+    });
     it('should update listId and position via order and derive boardId/topicId from target list', async () => {
       const task = createMockTask();
       mockTaskRepo.findOne.mockResolvedValue(task);
@@ -2554,10 +2886,16 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 5,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 5,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       expect(mockTaskRepo.findOne).toHaveBeenCalledWith({
         where: { id: 'task-1' },
@@ -2566,18 +2904,17 @@ describe('TaskService', () => {
       // Batch 3: move 加载目标 list 时附带 board 关系以派生 topicId
       expect(mockBoardListRepo.findOne).toHaveBeenCalledWith({
         where: { id: '3757faa2-9306-4944-99ba-b7588c270970' },
-        relations: ['board'],
       });
       expect(result.listId).toBe('3757faa2-9306-4944-99ba-b7588c270970');
-      expect(result.position).toBe(5);
+      expect(result.position).toBe(0);
       // Batch 3: 返回的 boardId 和 topicId 从目标 list→board 派生
       expect(result.boardId).toBe('board-2');
       expect(result.topicId).toBe('topic-2');
       expect(mockTaskRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ listId: '3757faa2-9306-4944-99ba-b7588c270970', position: 5 }),
+        expect.objectContaining({ listId: '3757faa2-9306-4944-99ba-b7588c270970', position: 0 }),
       );
       expect(result).toEqual(
-        expect.objectContaining({ listId: '3757faa2-9306-4944-99ba-b7588c270970', position: 5 }),
+        expect.objectContaining({ listId: '3757faa2-9306-4944-99ba-b7588c270970', position: 0 }),
       );
     });
 
@@ -2593,21 +2930,30 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 5,
-        position: 10,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 5,
+          position: 10,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
-      expect(result.position).toBe(10);
+      expect(result.position).toBe(0); // Complete empty target clamps the legacy absolute index.
     });
 
     it('should throw NotFoundException when task not found', async () => {
       mockTaskRepo.findOne.mockResolvedValue(null);
 
-      await expect(service.move('not-found', { listId: 'list-2', order: 0 })).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(
+        service.move('not-found', { listId: 'list-2', order: 0 }, undefined, undefined, {
+          id: 'actor-1',
+          type: ActorType.HUMAN,
+        } as UnifiedActor),
+      ).rejects.toThrow(NotFoundException);
     });
 
     it('should throw NotFoundException when list not found', async () => {
@@ -2616,18 +2962,17 @@ describe('TaskService', () => {
       mockBoardListRepo.findOne.mockResolvedValue(null);
 
       await expect(
-        service.move('task-1', { listId: '00000000-0000-0000-0000-000000000000', order: 0 }),
+        service.move(
+          'task-1',
+          { listId: '00000000-0000-0000-0000-000000000000', order: 0 },
+          undefined,
+          undefined,
+          { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+        ),
       ).rejects.toThrow(NotFoundException);
     });
 
-    it('should throw BadRequestException when listId is not a valid UUID', async () => {
-      const task = createMockTask();
-      mockTaskRepo.findOne.mockResolvedValue(task);
-
-      await expect(service.move('task-1', { listId: 'not-a-uuid', order: 0 })).rejects.toThrow(
-        BadRequestException,
-      );
-    });
+    // Invalid UUID wire formats are checked by MoveTaskDto's validation suite.
 
     it('should auto-sync status when target list has mappedStatus', async () => {
       const task = createMockTask({ status: TaskStatus.BACKLOG });
@@ -2641,10 +2986,16 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 0,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 0,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       expect(result.status).toBe('done');
       expect(result.completedAt).toBeInstanceOf(Date);
@@ -2660,10 +3011,16 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 0,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 0,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       expect(result.status).toBe('in_progress');
       expect(result.startedAt).toBeInstanceOf(Date);
@@ -2684,10 +3041,16 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 0,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 0,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       expect(result.status).toBe('todo');
       expect(result.completedAt).toBeNull();
@@ -2703,10 +3066,16 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 0,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 0,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       expect(result.status).toBe('done');
       expect(result.completedAt).toBeInstanceOf(Date);
@@ -2722,10 +3091,16 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 0,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 0,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       expect(result.status).toBe('backlog');
     });
@@ -2744,7 +3119,9 @@ describe('TaskService', () => {
           board: targetBoard,
         } as unknown as BoardList;
       }) as never);
-      mockPermService.ensureCan.mockRejectedValueOnce(new Error('Access denied: write on Board'));
+      mockPermService.ensureCan
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('Access denied: write on Board'));
 
       await expect(
         service.move(
@@ -2759,6 +3136,8 @@ describe('TaskService', () => {
         targetBoard,
         expect.anything(),
         'write',
+        undefined,
+        expect.anything(),
       );
       // 未落库
       expect(mockTaskRepo.save).not.toHaveBeenCalled();
@@ -2796,14 +3175,27 @@ describe('TaskService', () => {
       );
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 0,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 0,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       expect(result.listId).toBe('3757faa2-9306-4944-99ba-b7588c270970');
       // 同板短路：不查任何板 write（controller 的任务 write 已足够）
-      expect(mockPermService.ensureCan).not.toHaveBeenCalled();
+      expect(mockPermService.ensureCan).toHaveBeenCalledTimes(1);
+      expect(mockPermService.ensureCan).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'task-1' }),
+        expect.anything(),
+        'write',
+        undefined,
+        expect.anything(),
+      );
     });
 
     it('should derive new topicId when moving task to list on a different board', async () => {
@@ -2817,10 +3209,16 @@ describe('TaskService', () => {
       } as BoardList);
       mockTaskRepo.save.mockImplementation((t) => Promise.resolve(t as Task));
 
-      const result = await service.move('task-1', {
-        listId: '3757faa2-9306-4944-99ba-b7588c270970',
-        order: 0,
-      });
+      const result = await service.move(
+        'task-1',
+        {
+          listId: '3757faa2-9306-4944-99ba-b7588c270970',
+          order: 0,
+        },
+        undefined,
+        undefined,
+        { id: 'actor-1', type: ActorType.HUMAN } as UnifiedActor,
+      );
 
       // Batch 3: 跨 board 移动时 topicId 从新 board 派生，不再依赖已删除的 task.topicId 列
       expect(result.boardId).toBe('board-2');
@@ -2888,7 +3286,13 @@ describe('TaskService', () => {
 
       expect(gated).toBe(true);
       // 完整对象（含 role）——迷你对象会让 BoardPolicy 的 admin bypass 静默失效（A-C2）
-      expect(mockPermService.ensureCan).toHaveBeenCalledWith(targetBoard, gateActor, 'write');
+      expect(mockPermService.ensureCan).toHaveBeenCalledWith(
+        targetBoard,
+        gateActor,
+        'write',
+        undefined,
+        undefined,
+      );
     });
 
     it('目标列不存在 → 404 LIST_NOT_FOUND（reorder 引用查不到的当前列走同一分支）', async () => {
@@ -3405,7 +3809,7 @@ describe('TaskService', () => {
       expect(mockAuditService.log).not.toHaveBeenCalled();
     });
 
-    it("throws 403 when actor lacks read access to doc's space", async () => {
+    it("throws canonical Doc404 when actor lacks read access to doc's space", async () => {
       const doc = { id: 'doc-1', spaceId: 'space-1' } as Doc;
       const space = { id: 'space-1' } as DocSpace;
 
@@ -3416,9 +3820,22 @@ describe('TaskService', () => {
       // Policy denies read
       mockDocSpacePolicy.can.mockResolvedValue(false);
 
-      await expect(service.addDocLink('task-1', 'doc-1', actor)).rejects.toThrow(
-        ForbiddenException,
-      );
+      await expect(service.addDocLink('task-1', 'doc-1', actor)).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_NOT_FOUND, message: 'Document not found' },
+      });
+      expect(mockDocLinkRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('missing parent is the same canonical Doc404 without creating a link', async () => {
+      mockDocRepo.createQueryBuilder = jest
+        .fn()
+        .mockReturnValue(createDocQb({ id: 'doc-1', spaceId: 'gone' }));
+      mockDocSpaceRepo.createQueryBuilder = jest.fn().mockReturnValue(createDocQb(null));
+      await expect(service.addDocLink('task-1', 'doc-1', actor)).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_NOT_FOUND, message: 'Document not found' },
+      });
+      expect(mockDocSpacePolicy.can).not.toHaveBeenCalled();
+      expect(mockDocLinkRepo.save).not.toHaveBeenCalled();
     });
 
     it('throws 404 when doc not found', async () => {
@@ -3480,6 +3897,14 @@ describe('TaskService', () => {
       } as IdempotencyRecord;
     }
     /** mock addComment 链路：任务存在校验 + comment 落库 */
+    // 入口可能 miss；占键之后必须从写锁下读到同一条记录。真实竞争由 task-position PG 用例覆盖。
+    function mockFreshReport() {
+      const requestHash = reportRequestHash({ taskId, status: TaskStatus.DONE, comment: 'done' });
+      mockIdempotencyRepo.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue(idemRecord({ requestHash }));
+    }
+
     function mockCommentFlow(comment: any = { id: 'comment-1', content: 'x' }) {
       mockTaskRepo.findOne.mockResolvedValue(createMockTask());
       mockCommentRepo.create.mockReturnValue(comment);
@@ -3649,6 +4074,40 @@ describe('TaskService', () => {
       expect(result.task.status).toBe(TaskStatus.DONE);
     });
 
+    it('mixed visible/hidden docs preserve comment/status, canonical failure and duplicate-visible idempotence', async () => {
+      const comment = { id: 'privacy-report-comment', content: 'done' };
+      mockCommentFlow(comment);
+      mockUpdateFlow();
+      mockDocLinkFlow([
+        { id: 'doc-visible', spaceId: 'space-1' } as Doc,
+        { id: 'doc-hidden', spaceId: 'space-1' } as Doc,
+      ]);
+      mockDocSpacePolicy.can.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const existing = { taskId, docId: 'doc-visible', createdBy: actor.id } as TaskDocLink;
+      mockDocLinkRepo.findOne.mockResolvedValue(existing);
+      const result = await service.reportResult(
+        taskId,
+        { status: TaskStatus.DONE, comment: 'done', docIds: ['doc-visible', 'doc-hidden'] },
+        actor,
+      );
+      expect(result.comment).toEqual(comment);
+      expect(result.task.status).toBe(TaskStatus.DONE);
+      expect(result.docLinks).toEqual({
+        succeeded: ['doc-visible'],
+        failed: [
+          {
+            docId: 'doc-hidden',
+            status: 404,
+            code: ErrorCode.DOC_NOT_FOUND,
+            error: 'Document not found',
+          },
+        ],
+      });
+      expect(mockCommentRepo.save).toHaveBeenCalledTimes(1);
+      expect(mockTaskRepo.save).toHaveBeenCalledTimes(1);
+      expect(mockDocLinkRepo.save).not.toHaveBeenCalled();
+    });
+
     it('同 key 完整快照重放 → 返回快照 + idempotentReplay，评论/状态零副作用', async () => {
       const dto = {
         taskId,
@@ -3749,6 +4208,7 @@ describe('TaskService', () => {
     });
 
     it('status 失败 → 错误透传（comment 已发 + checkpoint 落 {comment}）', async () => {
+      mockFreshReport();
       mockCommentFlow({ id: 'comment-1', content: 'done' });
       mockIdempotencyRepo.save.mockImplementation((e: any) => Promise.resolve(e));
       // update 链路：任务存在，但 save 抛错
@@ -3777,6 +4237,7 @@ describe('TaskService', () => {
     });
 
     it('status 步骤抛 4xx 且本次已发评论 → 错误响应 data 带 commentPosted:true，幂等恢复路径不受影响', async () => {
+      mockFreshReport();
       mockCommentFlow({ id: 'comment-1', content: 'done' });
       mockIdempotencyRepo.save.mockImplementation((e: any) => Promise.resolve(e));
       // update 链路：任务存在，但 save 抛 4xx 业务错误
@@ -3828,6 +4289,7 @@ describe('TaskService', () => {
         }),
       );
       mockIdempotencyRepo.save.mockImplementation((e: any) => Promise.resolve(e));
+      mockTaskRepo.findOne.mockResolvedValue(createMockTask());
       mockDocLinkFlow([{ id: 'doc-1', spaceId: 'space-1' } as Doc]);
 
       const result = await service.reportResult(
@@ -3844,47 +4306,48 @@ describe('TaskService', () => {
       expect(result.idempotentReplay).toBeUndefined();
     });
 
-    it('并发同 key：评论 checkpoint 撞 23505 → 重读胜者记录继续（不重复 checkpoint 插入）', async () => {
-      const dto = {
-        taskId,
-        status: TaskStatus.DONE,
-        comment: 'done',
-        commitSha: undefined,
-        docIds: undefined,
-      };
-      // 入口查询 miss（并发窗口内无记录）
-      mockIdempotencyRepo.findOne.mockResolvedValueOnce(null);
-      mockCommentFlow({ id: 'comment-1', content: 'done' });
-      // 胜者已先插入 {comment} 快照；本请求 checkpoint 撞 23505
-      const pg23505 = Object.assign(new Error('duplicate key'), {
-        code: '23505',
-        constraint: 'uq_idempotency_actor_key',
+    it('入口 miss 后并发胜者已提交评论，锁内重读后只补状态', async () => {
+      const dto = { status: TaskStatus.DONE, comment: 'done' };
+      const comment = { id: 'comment-winner', content: 'done' };
+      const winner = idemRecord({
+        requestHash: reportRequestHash({ taskId, ...dto }),
+        responseSnapshot: { comment },
       });
-      mockIdempotencyRepo.save.mockRejectedValueOnce(pg23505);
-      const winnerRecord = idemRecord({
-        requestHash: reportRequestHash(dto),
-        responseSnapshot: { comment: { id: 'comment-winner', content: 'done' } },
-      });
-      mockIdempotencyRepo.findOne.mockResolvedValueOnce(winnerRecord);
-      // 后续 checkpoint 正常
-      mockIdempotencyRepo.save.mockImplementation((e: any) => Promise.resolve(e));
+      mockIdempotencyRepo.findOne.mockResolvedValueOnce(null).mockResolvedValue(winner);
       mockUpdateFlow();
-
       const result = await service.reportResult(
         taskId,
-        { status: TaskStatus.DONE, comment: 'done', clientRequestId: 'key-1' },
+        { ...dto, clientRequestId: 'key-1' },
         actor,
       );
-
-      // 败者评论已真实落库（无共享事务，无法回滚），保留自身评论；
-      // 胜者记录成为后续 checkpoint 基础（不重复插入），状态照常补跑
-      expect(result.comment).toEqual({ id: 'comment-1', content: 'done' });
+      expect(mockIdempotencyRepo.findOne).toHaveBeenLastCalledWith({
+        where: { actorId: actor.id, clientRequestId: 'key-1' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(result.comment).toEqual(comment);
+      expect(mockCommentRepo.save).not.toHaveBeenCalled();
       expect(mockTaskRepo.save).toHaveBeenCalledTimes(1);
-      // checkpoint 两次：首次撞 23505（拒绝），后续基于胜者记录更新
-      expect(mockIdempotencyRepo.save).toHaveBeenCalledTimes(2);
-      expect(mockIdempotencyRepo.save).toHaveBeenLastCalledWith(
-        expect.objectContaining({ id: 'record-1' }),
+      expect(mockIdempotencyRepo.save).toHaveBeenCalledTimes(1);
+      expect(mockIdempotencyRepo.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: winner.id,
+          responseSnapshot: expect.objectContaining({ comment }),
+        }),
       );
+    });
+
+    it('锁内才发现异载荷，拒绝在竞争者的检查点上发评论或改状态', async () => {
+      mockIdempotencyRepo.findOne.mockResolvedValueOnce(null).mockResolvedValue(idemRecord());
+      await expect(
+        service.reportResult(
+          taskId,
+          { status: TaskStatus.DONE, comment: 'done', clientRequestId: 'key-1' },
+          actor,
+        ),
+      ).rejects.toMatchObject({ response: { code: ErrorCode.IDEMPOTENCY_KEY_CONFLICT } });
+      expect(mockCommentRepo.save).not.toHaveBeenCalled();
+      expect(mockTaskRepo.save).not.toHaveBeenCalled();
+      expect(mockIdempotencyRepo.save).not.toHaveBeenCalled();
     });
   });
 
@@ -4000,7 +4463,9 @@ describe('TaskService', () => {
 
       await service.patchDescription(taskId, { oldString: '第一段', newString: '新' }, actor);
 
-      expect(mockEventService.create).toHaveBeenCalledWith(
+      expect(mockEventService.publish).toHaveBeenCalledTimes(1);
+      expect(mockEventService.persist).toHaveBeenCalledWith(
+        expect.objectContaining({ getRepository: expect.any(Function) }),
         expect.objectContaining({
           eventType: EventType.TASK_UPDATE,
           resourceType: 'task',
@@ -4166,8 +4631,8 @@ describe('TaskService', () => {
         newString: '新',
         expectedDescriptionHash: undefined,
       };
-      // 入口查询 miss（并发窗口内无记录）
-      mockIdempotencyRepo.findOne.mockResolvedValueOnce(null);
+      // 入口与行锁内均未命中，仍可能与另一个资源上的相同键冲突。
+      mockIdempotencyRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
       mockPatchFlow(createMockTask({ description: '第一段' }));
       // 事务内幂等记录 save 撞 23505（胜者已先插入）
       const pg23505 = Object.assign(new Error('duplicate key'), {

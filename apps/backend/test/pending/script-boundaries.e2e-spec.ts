@@ -13,6 +13,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './_temp-db';
@@ -23,13 +24,12 @@ const SPACE_ID = 'f2f2f2f2-0000-4000-8000-0000000000d1';
 const ACTOR_ID = 'f2f2f2f2-0000-4000-8000-0000000000d2';
 const DOC_ID = 'f2f2f2f2-0000-4000-8000-0000000000d3';
 
-describe('脚本边界形状端到端（真 PG · 迁移链临时库）', () => {
+describeTempDb('脚本边界形状端到端（真 PG · 迁移链临时库）', () => {
   let handle: TempDbHandle;
   jest.setTimeout(300_000);
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('boundaries');
-    if (!handle.available) return;
     await handle.db?.query(
       `INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`,
       [SPACE_ID, 'boundaries-pending-fixture', `bnd-${process.pid}`, ACTOR_ID],
@@ -73,7 +73,6 @@ describe('脚本边界形状端到端（真 PG · 迁移链临时库）', () => 
    *   回归）
    */
   it('① コーヒー：长音符 bigram 链命中', async () => {
-    if (!handle.available) return;
     const compiled = compileQuery('コーヒー');
     expect(compiled.arms).toEqual([`('コ'<->'ー')`, `('ー'<->'ヒ')`, `('ヒ'<->'ー')`]);
     await addSection(1, '午後のコーヒーは欠かせない');
@@ -90,7 +89,6 @@ describe('脚本边界形状端到端（真 PG · 迁移链临时库）', () => 
    *   不命中（迁移前行为回归）
    */
   it('② 1️⃣：裸查询 1 命中、1️⃣ 形查询归一命中', async () => {
-    if (!handle.available) return;
     await addSection(2, '步骤 1️⃣ 先备份数据库');
     await expect(tsHit(2, '1')).resolves.toBe(true);
     await expect(tsHit(2, '1️⃣')).resolves.toBe(true);
@@ -107,7 +105,6 @@ describe('脚本边界形状端到端（真 PG · 迁移链临时库）', () => 
    *   （schema 级不变量哨兵）
    */
   it('③ ⌨️：ts 腿恒不可达（字符类哨兵，预期零命中标记）', async () => {
-    if (!handle.available) return;
     await addSection(3, '快捷键 ⌨️ 映射表');
     const compiled = compileQuery('⌨️');
     // 查询侧：⌨ 是分隔符 ⇒ 空编译产物（消费方按面枚举走 trgm-only）
@@ -129,7 +126,6 @@ describe('脚本边界形状端到端（真 PG · 迁移链临时库）', () => 
    * - 失败含义: 全角段被误切分 ⇒ 整词查询零命中；或被归分隔符 ⇒ isEmpty 误报
    */
   it('④ ＡＢＣ：全角整词 run 命中', async () => {
-    if (!handle.available) return;
     const compiled = compileQuery('ＡＢＣ');
     expect(compiled.tsquery).toBe(`'ＡＢＣ'`);
     await addSection(4, '全角 ＡＢＣ 与 １２３ 混排');

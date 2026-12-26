@@ -40,7 +40,7 @@
  * ORM SQL 生成与 PG 枚举/约束行为（铁律 #23 教训）。
  *
  * DB 目标 = 本地开发库 chamber-postgres（docker-compose 默认参数，env 可覆盖）。
- * PG 不可达时整套降级跳过（warn 提示）——保持 test:e2e 在无库环境仍可全绿。
+ * PG 不可达时由 describeDb 在收集期判定，整支套件报 skipped（test:e2e 在无库环境仍 exit 0，但报告里计为 skipped）。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -64,15 +64,8 @@ import type { EventService } from '../src/modules/event/event.service';
 import type { RouteHealthService } from '../src/modules/docspace/route-health.service';
 import type { UnifiedActor } from '../src/common/types/actor.types';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `move-e2e-${Date.now()}`;
@@ -86,11 +79,10 @@ const testActor: UnifiedActor = {
 /** 种子 taskId（task_doc_links 裸 uuid 无 FK，无需真实 Task 行） */
 const TASK_ID = '00000000-0000-4000-8000-0000000000bb';
 
-describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', () => {
+describeDb('DocMoveService — 真实 PG 集成（原子 move + move impact）', () => {
   let ds: DataSource;
   let service: DocService;
   let moveService: DocMoveService;
-  let dbAvailable = false;
 
   /** 事件桩：记录全部 create 调用（种子 upsert 也会发 doc_created/updated，断言时过滤） */
   let eventCalls: Array<Record<string, unknown>>;
@@ -139,20 +131,15 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      // PG 不可达 → 整套降级跳过（本套件是环境依赖型集成测试）
-      console.warn(`[docspace-move e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // EventService 打桩：move 事务后的 DOC_MOVED 由本套件直接断言 create 调用
     // （不接真 EventService——它依赖 owner 代理解析，本地库 agents.rate_limit 缺列会炸，
     //  对齐 sse.e2e-spec.ts 的 OwnerProxyService 打桩先例；事件表写入属 EventService 单测面）
     eventCalls = [];
     const eventStub = {
+      persist: jest.fn(async (_manager, row) => row),
+      publish: (row: Record<string, unknown>) => eventCalls.push(row),
       create: jest.fn(async (e: Record<string, unknown>) => {
         eventCalls.push(e);
         return {};
@@ -284,8 +271,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
-
     // 硬删兜底清理（sections 走 CASCADE，显式删更直白；引用面按 docId 精确删除）
     for (const doc of [docA, docB, docC, docE, docF, ingestDoc]) {
       if (doc?.id) {
@@ -307,8 +292,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('impact：三清单全命中（入链 path + ?doc= 双形态 + section 定位 / taskLinks / docRoutes）+ 非命中隔离', async () => {
-    if (!dbAvailable) return;
-
     const impact = await moveService.computeMoveImpact(spaceId, docA, newPath);
 
     // ① 入链：B 的 path 链接（isPathBased + section 定位）与 ?doc= 链接（非 pathBased）各一
@@ -356,8 +339,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('collision：toPath 撞空间内未删 doc → 409 RESOURCE_CONFLICT + conflictDocId', async () => {
-    if (!dbAvailable) return;
-
     const err = await moveService
       .move(docA.id, { toPath: docC.path }, testActor)
       .then(() => null)
@@ -373,8 +354,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('stale expectedContentHash：事务外快速失败 → 409 DOC_CONTENT_CONFLICT（带当前 hash）', async () => {
-    if (!dbAvailable) return;
-
     const err = await moveService
       .move(docA.id, { toPath: newPath, expectedContentHash: 'stale-deadbeef' }, testActor)
       .then(() => null)
@@ -389,8 +368,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('toPath == 当前 path → 409 RESOURCE_CONFLICT（no-op 拒绝）', async () => {
-    if (!dbAvailable) return;
-
     const err = await moveService
       .move(docA.id, { toPath: oldPath }, testActor)
       .then(() => null)
@@ -400,7 +377,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('dryRun：跑完整校验链（含真实 hash 前提）→ wouldMove 预演视图，不写库', async () => {
-    if (!dbAvailable) return;
     const eventsBefore = eventCalls.length;
 
     const result = await moveService.move(
@@ -432,8 +408,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('非 native 来源 → 409 DOC_SOURCE_MISMATCH（ingest 文档由适配器管）', async () => {
-    if (!dbAvailable) return;
-
     const r = await service.upsert(
       spaceId,
       { path: `tmp/${RUN}/ingest.md`, content: '# Ingest\n\n同步文档。', source: 'git:test' },
@@ -452,8 +426,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('happy：原子 move 全链路——引用面不变量 + oldPath 释放 newPath 命中 + audit + DOC_MOVED 事件 + linkHealth 重算', async () => {
-    if (!dbAvailable) return;
-
     // 前置基线（铁律 #18 不变量检查：move 前后引用面零行变更）
     const versionsBefore = (
       (await ds.query(`SELECT count(*)::int AS n FROM doc_versions WHERE doc_id = $1`, [
@@ -565,8 +537,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('outbound：跨目录移动 dryRun——自身相对出链漂移面逐条标注（exists 三态 + 自引用 new path 命中 + ?doc= 豁免）', async () => {
-    if (!dbAvailable) return;
-
     // 同名换目录移动（真实的「归档到子目录」场景）：docE 的 ./e.md 自引用在移动后
     // 解析到自身 newPath——正是「被移文档自身以 newPath 计入集合」的判定依据
     const toDeep = `tmp/${RUN}/deep/e.md`;
@@ -619,8 +589,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('recheck：单文档重检落库 + 404 判空 + 空间级全量 {checked, broken}（真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     // 单文档：B 的 ./a.md 在 A 移动后已断（依赖 happy 用例先执行，jest 顺序保证）→
     // 重检计算 + 落库，broken 含 ./a.md
     const single = await service.recheckDocLinkHealth(docB.id);
@@ -642,8 +610,6 @@ describe('DocMoveService — 真实 PG 集成（原子 move + move impact）', (
   });
 
   it('文档不存在 → 404 DOC_NOT_FOUND（findById 判空，铁律 #22）', async () => {
-    if (!dbAvailable) return;
-
     await expect(
       moveService.move('00000000-0000-4000-8000-0000000000ff', { toPath: 'x.md' }),
     ).rejects.toMatchObject({

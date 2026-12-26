@@ -100,6 +100,8 @@ export interface TaskDependencyItem {
  * 包含 Task + dependencies + blockers。评论/活动按需通过 GET /tasks/:id/comments、/activities 独立获取。
  */
 export interface TaskDetail extends TaskSummary {
+  /** 当前 actor 的任务写权限，仅 GET /tasks/:id?includeEditPermission=true 返回。 */
+  canEdit?: boolean;
   /** 所属看板 ID（由 listId 推断，非数据库直接字段） */
   boardId?: string;
   /** 所属列 ID */

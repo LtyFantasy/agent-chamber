@@ -87,15 +87,8 @@ import {
   NOTIFY_CATEGORIES,
   type NotificationsConfig,
 } from '../src/config/notifications.config';
-
-/** 本地开发库连接（与既有真 PG 套件同约定） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀（隔离本套件写入的数据） */
 const RUN = `ntrt-${Date.now().toString(36)}`;
@@ -204,11 +197,10 @@ class NotifyRoutingAuthModule {}
 })
 class NotifyRoutingE2eModule {}
 
-describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG', () => {
+describeDb('通知路由双层判据（Notifications 二期批 2）— 真实 PG', () => {
   let app: INestApplication;
   let ds: DataSource;
   let orchestrator: NotifyOrchestrator;
-  let dbAvailable = false;
 
   const created = {
     actorIds: [] as string[],
@@ -423,12 +415,7 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
       synchronize: false,
       logging: false,
     });
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[notify-routing e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
 
     // 播种用户必须**先存在**：编排器在 app.init() 的 onModuleInit 里解析 NOTIFY_OWNER_USERNAMES
     seededUserId = await createHuman(UserRole.EDITOR, 'seeded', SEEDED_USERNAME);
@@ -461,8 +448,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
     await bindChannel(memberUserId, 'member');
     await bindChannel(softDeletedUserId, 'soft');
 
-    dbAvailable = true;
-
     const moduleRef = await Test.createTestingModule({
       imports: [NotifyRoutingE2eModule],
     }).compile();
@@ -472,7 +457,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   }, 120_000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (app) await app.close();
     const sweep = async (label: string, run: () => Promise<unknown>) => {
       try {
@@ -505,7 +489,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   }, 90_000);
 
   beforeEach(() => {
-    if (!dbAvailable) return;
     resetSnapshots();
   });
 
@@ -514,8 +497,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   // ══════════════════════════════════════════════════════════════════
 
   it('env_seed 回归门：播种出来的绑定让该用户成为候选（source=env_seed 且 last_test_status=seeded）', async () => {
-    if (!dbAvailable) return;
-
     const rows = (await ds.query(
       `SELECT source, last_test_status AS status, enabled, unbound_at AS unbound
          FROM user_notification_channels WHERE user_id = $1`,
@@ -545,8 +526,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   });
 
   it('软删用户零候选：actor 软删后其 deliveryEligible 绑定不再算候选（关系路径过滤真生效）', async () => {
-    if (!dbAvailable) return;
-
     const topicId = await createTopic('soft-delete', [softDeletedUserId]);
 
     // 对照：软删前是候选
@@ -584,8 +563,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   // ══════════════════════════════════════════════════════════════════
 
   it('PRIVATE 看板：非成员/非 creator 零推送；owner-proxy（本人的 agent 建的）应收', async () => {
-    if (!dbAvailable) return;
-
     // ① 别人的 PRIVATE 看板：seeded 用户什么都读不到
     const foreign = await createBoard('private-foreign', {
       creatorId: memberUserId,
@@ -610,8 +587,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   });
 
   it('open 看板：安全层全员放行，但注意力层只说"与我有关"（成员/creator 才收）', async () => {
-    if (!dbAvailable) return;
-
     const open = await createBoard('open-noise', {
       creatorId: memberUserId,
       visibility: 'open',
@@ -642,8 +617,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   });
 
   it('三方拦截根因：assignee ≠ board 读 / topic 参与者 ≠ space 读', async () => {
-    if (!dbAvailable) return;
-
     // assignee ≠ board 读：被指派给 seeded 任务的那张 PRIVATE 看板他读不到 ⇒ 不投
     const privateBoard = await createBoard('assignee-denied', {
       creatorId: memberUserId,
@@ -682,8 +655,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   // ══════════════════════════════════════════════════════════════════
 
   it('doc_deleted 整空间删除：space 行与 doc 行同批软删后，判据仍按删除前的可见性成立', async () => {
-    if (!dbAvailable) return;
-
     const space = await createSpaceWithDoc('deleted-space', {
       creatorId: seededAgentId,
       visibility: 'open',
@@ -711,8 +682,6 @@ describe('通知路由双层判据（Notifications 二期批 2）— 真实 PG',
   // ══════════════════════════════════════════════════════════════════
 
   it('查询计数：稳态（快照已缓存）下，路由 SQL 条数与候选人数**无关**', async () => {
-    if (!dbAvailable) return;
-
     const board = await createBoard('query-count', {
       creatorId: seededAgentId,
       visibility: 'open',

@@ -8,6 +8,8 @@
  * [代码职责]
  *   - 模块装配：全局采集拦截器注册 + 聚合并发服务 + 查询/上报 controller + 清理 cron
  *     + 本模块实体与 guard 依赖仓储注册
+ *   - 维护连接 lane 的进程内单例 provider：连接坐标从运行时 DataSource 继承，连接级参数
+ *     走维护档（database/maintenance-data-source.ts）——请求路径的注入不变
  *
  * [权威文档]
  *   - 主文档: docs/architecture.md §UsageStats 模块 — 模块总览与依赖方向
@@ -16,6 +18,9 @@
  * [关键不变量]
  *   - **禁止 REQUEST 作用域**：buffer service 与拦截器必须是应用级单例，
  *     否则聚合 Map 碎成每请求一份（统计恒空）、@Cron 失效（D9）
+ *   - **维护 lane 必须是本模块的单例**：它内部串行化维护调用（进程内至多 1 个维护池）。
+ *     若被实例化成多个 provider（或做成 REQUEST 作用域），两个 sweep 并发时就会各建一个
+ *     维护池，同时扫同一张大表（见 database/maintenance-data-source.ts 文件头）
  *   - **禁止重复 `ScheduleModule.forRoot()`**：已在 attachment.module.ts:82 注册一次，
  *     该 forRoot 的 explorer 全应用扫描自动发现任意模块的 @Cron（V7）；
  *     重复注册会创建第二个调度器
@@ -40,7 +45,10 @@
  */
 import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
-import { TypeOrmModule } from '@nestjs/typeorm';
+import { getDataSourceToken, TypeOrmModule } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
+import type { PostgresConnectionOptions } from 'typeorm/driver/postgres/PostgresConnectionOptions';
+import { MaintenanceDataSourceLane } from '../../database/maintenance-data-source';
 import { ApiUsageStatsHourly } from '../../database/entities/api-usage-stats-hourly.entity';
 import { User } from '../../database/entities/user.entity';
 import { ApiUsageController } from './api-usage.controller';
@@ -75,6 +83,18 @@ import { UsageStatsRetentionService } from './usage-stats-retention.service';
   providers: [
     UsageStatsBufferService,
     ApiUsageQueryService,
+    {
+      // 维护连接档的进程内单例：维护通道（VACUUM / 大批量 DELETE）的 DataSource 由
+      // database/maintenance-data-source.ts 的 lane 懒创建、用完即关；这里只把"从运行时
+      // DataSource 继承连接坐标"作为唯一入参。单例 ⇒ 两个 sweep 并发时也不会建两个维护池。
+      provide: MaintenanceDataSourceLane,
+      useFactory: (dataSource: DataSource) =>
+        new MaintenanceDataSourceLane({
+          // 运行时 options 是 DataSourceOptions 联合类型；此处运行时固定为 postgres
+          resolveRuntimeOptions: () => dataSource.options as PostgresConnectionOptions,
+        }),
+      inject: [getDataSourceToken()],
+    },
     UsageStatsRetentionService,
     ApiUsageNoStoreMiddleware,
     {

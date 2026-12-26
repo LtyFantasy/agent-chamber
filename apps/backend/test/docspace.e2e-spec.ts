@@ -330,6 +330,7 @@ describe('DocSpaceController (e2e)', () => {
     const space = makeSpace();
     const doc = makeDoc();
     const category = makeCategory();
+    const content = '# 你好世界\n\n这是一段中文测试内容。';
 
     // Permission: write access (creator match)
     mockRepos.DocSpace.findOne.mockResolvedValue(space);
@@ -370,15 +371,18 @@ describe('DocSpaceController (e2e)', () => {
     mockRepos.Event.create = jest.fn().mockReturnValue({});
     mockRepos.Event.save = jest.fn().mockResolvedValue({});
 
-    // Manager transaction needs to be set up
-    setupManagerQb('Doc', genericQb());
+    // 使用 createTestingApp 的实体分派。版本查询与清理分开建桩，避免用文档仓库
+    // 代替版本仓库，或只模拟 SELECT 却漏掉同一事务里的版本清理。
+    const history = genericQb({ getRawOne: jest.fn().mockResolvedValue({ max: null }) });
+    const prune = genericQb({ execute: jest.fn().mockResolvedValue({ affected: 0 }) });
+    mockRepos.DocVersion.createQueryBuilder.mockReturnValueOnce(history).mockReturnValueOnce(prune);
 
-    return request(app.getHttpServer())
+    await request(app.getHttpServer())
       .put(`/doc-spaces/${spaceId}/docs`)
       .set('Authorization', `Bearer ${authToken}`)
       .send({
         path: 'test.md',
-        content: '# 你好世界\n\n这是一段中文测试内容。',
+        content,
         title: '测试文档',
         docType: 'guide',
         category: 'tutorial',
@@ -389,6 +393,21 @@ describe('DocSpaceController (e2e)', () => {
         expect(res.body.data).toHaveProperty('path', 'test.md');
         expect(res.body.data).toHaveProperty('sectionCount');
       });
+
+    expect(history.where).toHaveBeenCalledWith('v.doc_id = :docId', { docId });
+    expect(mockRepos.DocVersion.save).toHaveBeenCalledTimes(1);
+    expect(mockRepos.DocVersion.save).toHaveBeenCalledWith(
+      expect.objectContaining({ docId, version: 1, content, authorActorId: actorId }),
+    );
+    expect(prune.delete).toHaveBeenCalledTimes(1);
+    expect(prune.where).toHaveBeenCalledWith('doc_id = :docId', { docId });
+    expect(prune.andWhere).toHaveBeenCalledWith('version < :keeperFloor', {
+      keeperFloor: expect.any(Number),
+    });
+    expect(prune.execute).toHaveBeenCalledTimes(1);
+    expect(prune.execute.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockRepos.DocVersion.save.mock.invocationCallOrder[0],
+    );
   });
 
   it.each([false, true])(
@@ -641,6 +660,57 @@ describe('DocSpaceController (e2e)', () => {
       });
   });
 
+  it('GET /doc-spaces/:id/search — hintFormat=v2 同码已镜像 → 省略 hint/hintCode，hints[] 不变', async () => {
+    const space = makeSpace();
+    mockRepos.DocSpace.findOne.mockResolvedValue(space);
+    mockRepos.DocSpaceMember.findOne.mockResolvedValue(null);
+
+    const searchQb = genericQb({ getRawMany: jest.fn().mockResolvedValue([]) });
+    const mgr: any = mockRepos.DocSection.manager;
+    mgr.createQueryBuilder = jest.fn().mockReturnValue(searchQb);
+    mockRepos.DocSection.findOne.mockResolvedValue(null);
+
+    return request(app.getHttpServer())
+      .get(`/doc-spaces/${spaceId}/search?q=不存在的词&hintFormat=v2`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200)
+      .expect((res: any) => {
+        expect(res.body.data.hits).toEqual([]);
+        // v2 只删已镜像的 legacy：同码 zero_hit 在 hints[] ⇒ 两键不出现（不是 null）。
+        // controller 传 hintContext ⇒ 零命中还会附引流码（read 族闸门外，默认可见）；
+        // hints[] 顺序 = 固定优先级（zero_hit 在 search_experiences_suggested 之前）。
+        expect(res.body.data).not.toHaveProperty('hint');
+        expect(res.body.data).not.toHaveProperty('hintCode');
+        expect(res.body.data.hints?.map((hint: any) => hint.code)).toEqual([
+          'zero_hit',
+          'search_experiences_suggested',
+        ]);
+        expect(res.body.data.hints?.[0]).toMatchObject({
+          code: 'zero_hit',
+          status: 'suggestion',
+          message: DOC_SEARCH_ZERO_HIT_HINT,
+          data: { q: '不存在的词' },
+        });
+      });
+  });
+
+  it('GET /doc-spaces/:id/search — 非法 hintFormat → DTO 层 400', async () => {
+    const space = makeSpace();
+    mockRepos.DocSpace.findOne.mockResolvedValue(space);
+    mockRepos.DocSpaceMember.findOne.mockResolvedValue(null);
+
+    return request(app.getHttpServer())
+      .get(`/doc-spaces/${spaceId}/search?q=test&hintFormat=v3`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(400)
+      .expect((res: any) => {
+        // ValidationPipe fallback 形态（无自定义 code）；错误体必须点名 hintFormat，
+        // 让调用方知道是哪个参数非法（而不是泛化 400）。
+        expect(res.body.code).toBe(ErrorCode.BAD_REQUEST);
+        expect(JSON.stringify(res.body)).toContain('hintFormat');
+      });
+  });
+
   // ─── Test 4b: v1.55 search 翻页/时间序参数（HTTP 层透传 + 排序接管）───
 
   it('GET /doc-spaces/:id/search — v1.55 offset/sort/时间窗透传 service（OFFSET + 时间序 ORDER BY 接管）', async () => {
@@ -665,7 +735,7 @@ describe('DocSpaceController (e2e)', () => {
     });
     // 捕获子查询 builder：时间窗过滤（createdAfter/createdBefore）在 subQuery 上执行
     const subQb = genericQb();
-    searchQb.from.mockImplementation((factoryFn: any, alias: string) => {
+    searchQb.from.mockImplementation((factoryFn: any, _alias: string) => {
       factoryFn(subQb);
       return searchQb;
     });
@@ -727,22 +797,20 @@ describe('DocSpaceController (e2e)', () => {
     mockRepos.DocSpaceMember.findOne.mockResolvedValue(null);
 
     const sectionQb = genericQb({
-      getMany: jest
-        .fn()
-        .mockResolvedValue([
-          makeSection({
-            position: 1,
-            headingPath: '你好世界 § 设置',
-            headingLevel: 2,
-            content: '设置正文',
-          }),
-          makeSection({
-            position: 3,
-            headingPath: '你好世界 § 进阶',
-            headingLevel: 2,
-            content: '进阶正文',
-          }),
-        ]),
+      getMany: jest.fn().mockResolvedValue([
+        makeSection({
+          position: 1,
+          headingPath: '你好世界 § 设置',
+          headingLevel: 2,
+          content: '设置正文',
+        }),
+        makeSection({
+          position: 3,
+          headingPath: '你好世界 § 进阶',
+          headingLevel: 2,
+          content: '进阶正文',
+        }),
+      ]),
     });
     mockRepos.DocSection.createQueryBuilder.mockReturnValue(sectionQb);
 
@@ -818,16 +886,14 @@ describe('DocSpaceController (e2e)', () => {
     mockRepos.DocSpaceMember.findOne.mockResolvedValue(null);
 
     const sectionQb = genericQb({
-      getMany: jest
-        .fn()
-        .mockResolvedValue([
-          makeSection({
-            position: 2,
-            headingPath: '你好世界 § 设计',
-            headingLevel: 2,
-            content: '设计正文',
-          }),
-        ]),
+      getMany: jest.fn().mockResolvedValue([
+        makeSection({
+          position: 2,
+          headingPath: '你好世界 § 设计',
+          headingLevel: 2,
+          content: '设计正文',
+        }),
+      ]),
     });
     mockRepos.DocSection.createQueryBuilder.mockReturnValue(sectionQb);
 
@@ -927,7 +993,6 @@ describe('DocSpaceController (e2e)', () => {
 
   it('POST /tasks/:id/doc-links — links a document to a task', async () => {
     const task = makeTask();
-    const board = makeBoard();
     const boardList = makeBoardList();
 
     // TaskService.findById uses taskRepo.findOne (not createQueryBuilder)
@@ -2187,7 +2252,7 @@ describe('DocSpaceController (e2e)', () => {
             returnedCount: 50,
             totalCount: 51,
             suggestedTool: 'list_doc_routes',
-            suggestedParams: { page: 1, pageSize: 100 },
+            suggestedParams: { spaceId, page: 1, pageSize: 100 },
           },
         });
       });

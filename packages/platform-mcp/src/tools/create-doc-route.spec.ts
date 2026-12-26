@@ -5,6 +5,7 @@
  * 0 候选/多候选 space 解析失败、上游写时校验 400 透传、list_doc_spaces 失败。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { createDocRouteTool } from './create-doc-route';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -40,9 +41,7 @@ beforeEach(() => {
 describe('create_doc_route', () => {
   it('happy path：space 三层匹配 → POST /doc-spaces/:id/routes 透传 DTO 字段', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(createdRoute);
 
     const result = await createDocRouteTool.handler(
@@ -76,9 +75,7 @@ describe('create_doc_route', () => {
 
   it('codeEntryType "pattern" 透传（T5：glob 泛化写法豁免 recheck 精确校验）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(createdRoute);
 
     await createDocRouteTool.handler(
@@ -103,9 +100,7 @@ describe('create_doc_route', () => {
 
   it('空值不携带（undefined/null 字段不进 body，保持请求干净）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(createdRoute);
 
     await createDocRouteTool.handler(
@@ -125,9 +120,7 @@ describe('create_doc_route', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await createDocRouteTool.handler(
       { spaceName: 'Ghost', intent: 'x', primaryDocId: 'doc-1' },
@@ -142,12 +135,12 @@ describe('create_doc_route', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Docs A', slug: 'docs-a' },
         { id: 'sp-2', name: 'Docs B', slug: 'docs-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await createDocRouteTool.handler(
       { spaceName: 'Docs', intent: 'x', primaryDocId: 'doc-1' },
@@ -162,9 +155,7 @@ describe('create_doc_route', () => {
 
   it('上游写时校验 400 结构化透传（headingPath 不可解析，铁律 #9 不包装）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(
       new PlatformApiError({
         status: 400,

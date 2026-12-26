@@ -50,6 +50,14 @@ export default function BoardsPage() {
     id: string;
     name: string;
     description?: string;
+    /** description 乐观锁 token：PATCH 带 description 时必填（与详情/digest 同源） */
+    descriptionHash?: string;
+    /**
+     * 用户是否实际改动了 description（含明确清空成 ''）。
+     * 未改动时 description/expectedDescriptionHash 两键都不发——后端要求二者成对出现，
+     * 仅发 hash 会 400；description=null 的看板也不能用 '' 冒充"未修改"。
+     */
+    descriptionDirty?: boolean;
     visibility?: Visibility;
   } | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -95,7 +103,12 @@ export default function BoardsPage() {
       data,
     }: {
       id: string;
-      data: { name: string; description?: string; visibility?: Visibility };
+      data: {
+        name: string;
+        description?: string;
+        expectedDescriptionHash?: string;
+        visibility?: Visibility;
+      };
     }) => Api.boards.update(id, data),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['boards'] });
@@ -122,11 +135,22 @@ export default function BoardsPage() {
 
   const handleUpdate = () => {
     if (!editBoard || !editBoard.name.trim()) return;
+    // description 只在用户实际改过时提交：与打开表单时快照的 hash 成对发送。
+    // 仅改 name/visibility 时两键都不发（后端禁止 hash 单独出现；也不把 null 强写成 ''）。
+    const shouldWriteDescription = editBoard.descriptionDirty === true;
     updateMutation.mutate({
       id: editBoard.id,
       data: {
         name: editBoard.name,
-        description: editBoard.description,
+        ...(shouldWriteDescription
+          ? {
+              description: editBoard.description ?? '',
+              // description 写必须带打开表单时快照的 hash（后端 400 指引 / 409 冲突恢复）
+              ...(editBoard.descriptionHash !== undefined && {
+                expectedDescriptionHash: editBoard.descriptionHash,
+              }),
+            }
+          : {}),
         visibility: editBoard.visibility,
       },
     });
@@ -141,6 +165,8 @@ export default function BoardsPage() {
         id: board.id,
         name: board.name,
         description: detail.description ?? undefined,
+        descriptionHash: detail.descriptionHash,
+        descriptionDirty: false,
         visibility: board.visibility,
       });
     } catch (err: unknown) {
@@ -358,7 +384,13 @@ export default function BoardsPage() {
               <Input
                 placeholder={t('form.descPlaceholder')}
                 value={editBoard.description || ''}
-                onChange={(e) => setEditBoard({ ...editBoard, description: e.target.value })}
+                onChange={(e) =>
+                  setEditBoard({
+                    ...editBoard,
+                    description: e.target.value,
+                    descriptionDirty: true,
+                  })
+                }
               />
             </div>
             <div className="space-y-2">

@@ -14,6 +14,11 @@
  *   - stats/heartbeat **零构造函数变更**：stats 走 this.agentRepo.manager raw SQL
  *     （对齐 findAll/getDeletionImpact 风格）；heartbeat 用
  *     manager.getRepository(AgentHeartbeat) + manager.transaction（A3-1 先例）
+ *   - findAll 的批量取数/统计/投影已抽成三个可复用成员（findListRowsByIds /
+ *     loadListStats / toListRecord），供 admin 实体目录（AdminEntityService）复用；
+ *     findAll 只是它们的组合，输出逐字段不变。toListRecord 刻意保留 **spread 实体**
+ *     的旧形状（含 systemPrompt 等字段，由 controller 的 pickPublicAgentFields 收口），
+ *     admin 目录不得直接复用它当响应——那里必须逐字段白名单构造
  *
  * [权威文档]
  *   - 主文档: docs/architecture.md §3.2.1 (Account / Auth / Agent)
@@ -73,9 +78,6 @@
  *         半完成态。修复：事务包裹（先批量 revoke 后软删），revoke 失败整体回滚，
  *         agent 未删可恢复。revokedReason='agent deleted' 为本次新增（resetKey 先例未设）。
  *         见 plans/rictor-swamp-thing-hulkling.md R15
- *   A3-2: deletion-impact 的 seatCount 必须 queryBuilder `config->>'bindActorId' = :id`
- *         写法——findOne/find 嵌套 jsonb 对象条件生成整列等值（永不命中，RT-SEAT-1 同类），
- *         mock 单测测不出 SQL 生成，需配打真实 PG 的 e2e。见 plans/rictor-swamp-thing-hulkling.md R13
  *   B-46: PATCH /agents/me 只传 description 时 name 被清空为 null。
  *         根因：Object.assign(agent, dto) 将 undefined 属性覆盖为 null。
  *         修复：显式字段判断 + 修复字段映射(config→modelConfig, avatar→avatarUrl)。
@@ -100,6 +102,7 @@ import { Agent } from '../../database/entities/agent.entity';
 import { Actor } from '../../database/entities/actor.entity';
 import { ApiKey } from '../../database/entities/api-key.entity';
 import { RoundtableSeat } from '../../database/entities/roundtable-seat.entity';
+import { excludesRoundtable } from '../../common/services/access-query-topic';
 import { AgentHeartbeat } from '../../database/entities/agent-heartbeat.entity';
 import {
   AgentStatus,
@@ -108,7 +111,7 @@ import {
   AuditAction,
   TaskStatus,
   ParticipantStatus,
-  SEAT_LIFECYCLE_STATUS,
+  TopicKind,
   // 提及过滤键名单源（D4）：与 topic.service 的读谓词/写合并同源，禁止本文件另起字面量
   NOTIFY_KEY_MENTIONS_ONLY,
 } from '@agent-chamber/shared';
@@ -122,6 +125,7 @@ import type {
 } from '@agent-chamber/shared';
 import { API_KEY_SCOPE_VALUES } from '@agent-chamber/shared';
 import { resolveKeyScopes } from '../../common/utils/api-key-scope';
+import { buildPaginatedResponse, normalizePagination } from '../../common/utils/pagination';
 import { projectApiKey } from './agent-key-projection';
 import {
   CreateAgentDto,
@@ -130,6 +134,7 @@ import {
   CreateAgentKeyDto,
   BriefingQueryDto,
   MyActivitiesQueryDto,
+  MY_ACTIVITIES_MAX_PAGE,
 } from './dto';
 import { AuditService } from '../audit/audit.service';
 import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
@@ -249,6 +254,20 @@ function intersectScopes(sets: readonly (readonly ApiKeyScope[])[]): ApiKeyScope
   return first.filter((scope) => rest.every((other) => other.includes(scope)));
 }
 
+/**
+ * 列表批量统计的三张 Map（findAll 与 admin 实体目录共用的中间形态）。
+ *
+ * keyPrefixMap 只有在调用方显式要求时才填充；缺失的 id 由投影层按 0 / undefined 兜底。
+ */
+export interface AgentListStats {
+  /** agentId → 参与话题数 */
+  topicCountMap: Map<string, number>;
+  /** agentId → 发送消息数 */
+  messageCountMap: Map<string, number>;
+  /** agentId → 当前生效 API Key 前缀（未请求或该 agent 无活跃 key 时缺键） */
+  keyPrefixMap: Map<string, string>;
+}
+
 @Injectable()
 export class AgentService {
   constructor(
@@ -256,8 +275,9 @@ export class AgentService {
     private agentRepo: Repository<Agent>,
     @InjectRepository(ApiKey)
     private apiKeyRepo: Repository<ApiKey>,
+    // 保留既有构造签名。停用后不读取座位，也不改动历史绑定。
     @InjectRepository(RoundtableSeat)
-    private seatRepo: Repository<RoundtableSeat>,
+    _seatRepo: Repository<RoundtableSeat>,
     private readonly auditService: AuditService,
     private readonly taskService: TaskService,
     private readonly taskDependencyService: TaskDependencyService,
@@ -296,78 +316,164 @@ export class AgentService {
       .getManyAndCount();
 
     // 批量查询每个 Agent 的话题数、消息数以及当前生效 API Key 前缀（避免 N+1）
-    const agentIds = items.map((a) => a.id);
+    const stats = await this.loadListStats(
+      items.map((a) => a.id),
+      { includeKeyPrefix: true },
+    );
+
+    return buildPaginatedResponse(
+      items.map((agent) => this.toListRecord(agent, stats)),
+      total,
+      +page,
+      +pageSize,
+    );
+  }
+
+  /**
+   * 按 id 批量取列表行（含 actor 与 owner/ownerActor 关联）。
+   *
+   * 列表投影的**取数面单源**：findAll 与 admin 实体目录共用同一 join 形状，
+   * 避免两处各写一份导致 ownerName 回退规则或软删过滤漂移。
+   *
+   * - `innerJoinAndSelect('agent.actor')`：软删条件落在 `actors.deleted_at`，TypeORM 会把它
+   *   塞进 LEFT JOIN 的 ON 子句；左连接下 NULL 行仍存活（LEFTJOIN-SOFTDEL 踩坑），必须内连接。
+   * - `leftJoinAndSelect('owner') / ('owner.actor')`：软删 owner 的 actor 列全 NULL，
+   *   此时 `owner.displayName` getter 回落 null，由 toListRecord 用 username 兜底。
+   * - 空数组短路：`IN ()` 在 PG 是语法错误，且调用方常拿到空页。
+   *
+   * 不排序：调用方按自己的主查询（如 actors 分页序）重排。
+   *
+   * @param ids agent id 列表
+   * @returns agent 实体数组（空入参 → 空数组）
+   */
+  async findListRowsByIds(ids: string[]): Promise<Agent[]> {
+    if (ids.length === 0) return [];
+    return this.agentRepo
+      .createQueryBuilder('agent')
+      .innerJoinAndSelect('agent.actor', 'actor')
+      .leftJoinAndSelect('agent.owner', 'owner')
+      .leftJoinAndSelect('owner.actor', 'ownerActor')
+      .where('actor.deleted_at IS NULL')
+      .andWhere('agent.id IN (:...ids)', { ids })
+      .getMany();
+  }
+
+  /**
+   * 批量取列表统计（话题数 / 消息数 / 可选 API Key 前缀）。
+   *
+   * 三条聚合都是 `= ANY($1)` 一次查完，避免 N+1；查询顺序固定
+   * topic → message → keyPrefix（keyPrefix 只在 `includeKeyPrefix` 时执行）。
+   *
+   * `includeKeyPrefix` 拆出来的原因：api_keys 属凭证元数据，admin 实体目录的响应契约
+   * 明确不含它——让调用方选择是否真的去查，既省一次查询，也不给"顺手带出去"留口子。
+   *
+   * 空数组短路（`= ANY('{}')` 虽合法，但返回空集仍要付三次往返）。
+   *
+   * @param ids agent id 列表
+   * @param options includeKeyPrefix：是否查询当前生效 Key 前缀
+   * @returns 三张 Map；缺失的 id 由调用方按 0 / undefined 兜底
+   */
+  async loadListStats(
+    ids: string[],
+    options: { includeKeyPrefix: boolean },
+  ): Promise<AgentListStats> {
     let topicCountMap = new Map<string, number>();
     let messageCountMap = new Map<string, number>();
     let keyPrefixMap = new Map<string, string>();
 
-    if (agentIds.length > 0) {
+    if (ids.length > 0) {
       // topic_participants.is_active 已删除（ConsolidateMembership），改用 status 列：
       // 旧 is_active=true 等价于 status IN ('invited','active')（枚举插值，review-0831 任务 e013af33）
       const topicCounts = (await this.agentRepo.manager.query(
         `SELECT tp.participant_id as "agentId", COUNT(tp.topic_id) as count
          FROM topic_participants tp
          INNER JOIN topics t ON t.id = tp.topic_id
-         WHERE tp.participant_id = ANY($1) AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL
+         WHERE tp.participant_id = ANY($1) AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL AND t.kind = '${TopicKind.NORMAL}'
          GROUP BY tp.participant_id`,
-        [agentIds],
+        [ids],
       )) as Array<{ agentId: string; count: string }>;
 
       const messageCounts = (await this.agentRepo.manager.query(
         `SELECT sender_id as "agentId", COUNT(id) as count
          FROM messages
-         WHERE sender_id = ANY($1) AND deleted_at IS NULL
+         WHERE sender_id = ANY($1) AND deleted_at IS NULL AND ${excludesRoundtable('messages.topic_id')}
          GROUP BY sender_id`,
-        [agentIds],
+        [ids],
       )) as Array<{ agentId: string; count: string }>;
-
-      const activeKeyPrefixes = (await this.apiKeyRepo.manager.query(
-        `SELECT DISTINCT ON (agent_id) agent_id as "agentId", key_prefix as "keyPrefix"
-         FROM api_keys
-         WHERE agent_id = ANY($1) AND revoked_at IS NULL
-         ORDER BY agent_id, created_at DESC`,
-        [agentIds],
-      )) as Array<{ agentId: string; keyPrefix: string }>;
 
       topicCountMap = new Map(topicCounts.map((r) => [r.agentId, parseInt(r.count, 10)]));
       messageCountMap = new Map(messageCounts.map((r) => [r.agentId, parseInt(r.count, 10)]));
-      keyPrefixMap = new Map(activeKeyPrefixes.map((r) => [r.agentId, r.keyPrefix]));
+
+      if (options.includeKeyPrefix) {
+        const activeKeyPrefixes = (await this.apiKeyRepo.manager.query(
+          `SELECT DISTINCT ON (agent_id) agent_id as "agentId", key_prefix as "keyPrefix"
+           FROM api_keys
+           WHERE agent_id = ANY($1) AND revoked_at IS NULL
+           ORDER BY agent_id, created_at DESC`,
+          [ids],
+        )) as Array<{ agentId: string; keyPrefix: string }>;
+
+        keyPrefixMap = new Map(activeKeyPrefixes.map((r) => [r.agentId, r.keyPrefix]));
+      }
     }
 
-    const itemsWithStats = items.map((agent) => {
-      // 不返回完整 owner / actor 嵌套对象，仅保留聚合后的 ownerName；
-      // 同时剔除大文本 description，列表仅返回摘要片段（spec.md §7.4a）
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { owner, actor: _actor, description, ...agentWithoutOwner } = agent;
-      void description;
-      return {
-        ...agentWithoutOwner,
-        status: agent.status,
-        ownerName: owner?.displayName ?? owner?.username ?? '-',
-        topicCount: topicCountMap.get(agent.id) || 0,
-        messageCount: messageCountMap.get(agent.id) || 0,
-        apiKeyPrefix: keyPrefixMap.get(agent.id),
-        descriptionSnippet: description?.slice(0, 200) ?? null,
-        // createdAt/updatedAt/avatarUrl 是 Agent 实体上的 getter，依赖 actor 对象；
-        // 解构后 actor 被剥离（spread 不拷贝原型 getter），必须显式赋值才能在
-        // JSON 响应中保留——漏掉 avatarUrl 会导致列表页头像退化为文字 fallback。
-        avatarUrl: agent.avatarUrl,
-        createdAt: agent.createdAt,
-        updatedAt: agent.updatedAt,
-        lastActiveAt: agent.lastActiveAt,
-      };
-    });
+    return { topicCountMap, messageCountMap, keyPrefixMap };
+  }
 
-    const totalPages = Math.ceil(total / pageSize);
+  /**
+   * 列表行投影（GET /agents 的响应形状，**逐字段等价**于抽取前的内联实现）。
+   *
+   * ⚠️ 返回对象是通过解构 spread 实体得到的，因此**带着 Agent 实体的运行配置字段**
+   * （systemPrompt / modelConfig / webhookUrl / rateLimit 等）。它的安全边界在
+   * controller 层的 `pickPublicAgentFields` 白名单，不在本函数。任何**绕过 controller**
+   * 直接把它当 HTTP 响应的用法都会泄配置——admin 实体目录因此不复用它，改为逐字段构造。
+   *
+   * 必须显式赋值的字段：createdAt / updatedAt / avatarUrl 是 Agent 实体 getter，
+   * 依赖 actor 对象；解构剥离 actor 后 spread 不拷贝原型 getter，漏掉会让响应丢字段。
+   *
+   * @param agent 已加载 actor/owner 的 Agent 实体
+   * @param stats loadListStats 的批量统计
+   * @returns 列表项（含 descriptionSnippet，不含完整 description）
+   */
+  toListRecord(agent: Agent, stats: AgentListStats) {
+    const { owner, actor: _actor, description, ...agentWithoutOwner } = agent;
+    void description;
     return {
-      items: itemsWithStats,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
+      ...agentWithoutOwner,
+      status: agent.status,
+      ownerName: owner?.displayName ?? owner?.username ?? '-',
+      topicCount: stats.topicCountMap.get(agent.id) || 0,
+      messageCount: stats.messageCountMap.get(agent.id) || 0,
+      apiKeyPrefix: stats.keyPrefixMap.get(agent.id),
+      descriptionSnippet: description?.slice(0, 200) ?? null,
+      avatarUrl: agent.avatarUrl,
+      createdAt: agent.createdAt,
+      updatedAt: agent.updatedAt,
+      lastActiveAt: agent.lastActiveAt,
     };
+  }
+
+  /**
+   * 批量统计「每个所有者名下的 Agent 数」（admin 实体目录的 human 行 agentCount）。
+   *
+   * 口径：`agents.owner_id ∈ ids` 且该 agent 的 actor **未软删**（inner join actors 上显式
+   * `deleted_at IS NULL`）。所有者本身是否软删不影响计数——已软删所有者名下的 Agent 仍
+   * 作为数据事实存在（目录里按 agent 条目展示），其 agentCount 也应与之自洽。
+   *
+   * @param ownerIds 人类 actor id 列表
+   * @returns ownerId → 数量；空入参 → 空 Map
+   */
+  async countByOwnerIds(ownerIds: string[]): Promise<Map<string, number>> {
+    if (ownerIds.length === 0) return new Map();
+    const rows = (await this.agentRepo.manager.query(
+      `SELECT a.owner_id as "ownerId", COUNT(a.id) as count
+       FROM agents a
+       INNER JOIN actors act ON act.id = a.id
+       WHERE a.owner_id = ANY($1) AND act.deleted_at IS NULL
+       GROUP BY a.owner_id`,
+      [ownerIds],
+    )) as Array<{ ownerId: string; count: string }>;
+    return new Map(rows.map((r) => [r.ownerId, parseInt(r.count, 10)]));
   }
 
   /**
@@ -414,16 +520,7 @@ export class AgentService {
       status: agent.status,
     }));
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items: directoryItems,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
-    };
+    return buildPaginatedResponse(directoryItems, total, +page, +pageSize);
   }
 
   async findOne(id: string) {
@@ -442,8 +539,11 @@ export class AgentService {
 
   async findMyTopics(agentId: string, query: { page?: number; pageSize?: number }) {
     const { page = 1, pageSize = 20 } = query;
-    const pageNum = Math.max(+page, 1);
-    const pageSizeNum = Math.min(Math.max(+pageSize, 1), 100);
+    // 站点边界：page 无上界、pageSize 封顶 100（与 task.findAll / docspace.findAll 同口径）。
+    // 数值转换 `+page` / `+pageSize` 留在原地——搬迁 diff 可逐字核对。
+    const { page: pageNum, pageSize: pageSizeNum } = normalizePagination(+page, +pageSize, {
+      maxPageSize: 100,
+    });
     const offset = (pageNum - 1) * pageSizeNum;
 
     // Count total
@@ -452,7 +552,7 @@ export class AgentService {
     const countResult = await this.agentRepo.manager.query(
       `SELECT COUNT(*) as total FROM topics t
        INNER JOIN topic_participants tp ON tp.topic_id = t.id
-       WHERE tp.participant_id = $1 AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL`,
+       WHERE tp.participant_id = $1 AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL AND t.kind = '${TopicKind.NORMAL}'`,
       [agentId],
     );
     const total = parseInt(countResult[0].total, 10);
@@ -462,22 +562,13 @@ export class AgentService {
       `SELECT t.id, t.title, t.status, t.creator_id as "creatorId", t.created_at as "createdAt", t.updated_at as "updatedAt"
        FROM topics t
        INNER JOIN topic_participants tp ON tp.topic_id = t.id
-       WHERE tp.participant_id = $1 AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL
+       WHERE tp.participant_id = $1 AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL AND t.kind = '${TopicKind.NORMAL}'
        ORDER BY t.updated_at DESC
        LIMIT $2 OFFSET $3`,
       [agentId, pageSizeNum, offset],
     );
 
-    const totalPages = Math.ceil(total / pageSizeNum);
-    return {
-      items,
-      total,
-      page: pageNum,
-      pageSize: pageSizeNum,
-      totalPages,
-      hasNext: pageNum < totalPages,
-      hasPrev: pageNum > 1,
-    };
+    return buildPaginatedResponse(items, total, pageNum, pageSizeNum);
   }
 
   /**
@@ -490,12 +581,27 @@ export class AgentService {
    * 在页边界排序不稳定会重复/漏条（三表 SQL 已 select id）。
    * 顺带收益：旧 limit='abc' → NaN → SQL 500，DTO 校验后变 400（改进非回归）。
    *
+   * **page 上限（P1-5）**：`fetchLimit = page * pageSize` 同时喂给三表 LIMIT，
+   * 内存放大 = 3 × page × pageSize，故 page 必须封顶。格式层由 DTO `@Max`
+   * （MY_ACTIVITIES_MAX_PAGE）拦截为 400；本层是服务层兜底——直接调 service 的
+   * 调用方（getMyBriefing、内部批处理）不经过 ValidationPipe。兜底选择**夹逼**
+   * 而非抛错（与 getMyBriefing 的 maxContentLength 同口径）：返回值里的 `page`
+   * 是实际生效页号，调用方据此可判断被夹过，不会拿到一个越界页码却毫无信号。
+   *
    * @param agentId 当前 agent id
    * @param query page/pageSize（pageSize 优先；limit 仅在 pageSize 缺省时生效，别名映射）
    */
   async findMyActivities(agentId: string, query: MyActivitiesQueryDto) {
-    const pageNum = Math.max(1, Math.floor(query.page ?? 1));
-    const pageSizeNum = Math.min(Math.max(Math.floor(query.pageSize ?? query.limit ?? 20), 1), 100);
+    // `|| 1` 兜住 NaN/0（非数字页号来自直接调用方）：Math.floor(NaN) 是 NaN，
+    // 会让 Math.max(1, NaN) 继续产出 NaN 并流进 SQL LIMIT。
+    const requestedPage = Math.floor(query.page ?? 1) || 1;
+    // 站点边界：page 封顶 MY_ACTIVITIES_MAX_PAGE（内存放大 = 3 × page × pageSize），
+    // pageSize 封顶 100。`Math.floor` / `|| 1` 留在原地——兜底语义不搬进 helper。
+    const { page: pageNum, pageSize: pageSizeNum } = normalizePagination(
+      requestedPage,
+      Math.floor(query.pageSize ?? query.limit ?? 20),
+      { maxPage: MY_ACTIVITIES_MAX_PAGE, maxPageSize: 100 },
+    );
     const fetchLimit = pageNum * pageSizeNum;
 
     // 三表各取 page*pageSize 条（offset 0，与旧 limit 语义兼容：page=1 时等价）
@@ -503,7 +609,7 @@ export class AgentService {
       this.agentRepo.manager.query(
         `SELECT 'message' as type, id, topic_id as "topicId", content, created_at as "createdAt"
          FROM messages
-         WHERE sender_id = $1 AND deleted_at IS NULL
+         WHERE sender_id = $1 AND deleted_at IS NULL AND ${excludesRoundtable('messages.topic_id')}
          ORDER BY created_at DESC
          LIMIT $2`,
         [agentId, fetchLimit],
@@ -526,7 +632,7 @@ export class AgentService {
         [agentId, fetchLimit],
       ),
       this.agentRepo.manager.query(
-        `SELECT COUNT(*)::int AS total FROM messages WHERE sender_id = $1 AND deleted_at IS NULL`,
+        `SELECT COUNT(*)::int AS total FROM messages WHERE sender_id = $1 AND deleted_at IS NULL AND ${excludesRoundtable('messages.topic_id')}`,
         [agentId],
       ),
       this.agentRepo.manager.query(
@@ -559,17 +665,8 @@ export class AgentService {
       parseInt(commentCount[0]?.total ?? '0', 10);
     const start = (pageNum - 1) * pageSizeNum;
     const items = all.slice(start, start + pageSizeNum);
-    const totalPages = Math.ceil(total / pageSizeNum);
 
-    return {
-      items,
-      total,
-      page: pageNum,
-      pageSize: pageSizeNum,
-      totalPages,
-      hasNext: pageNum < totalPages,
-      hasPrev: pageNum > 1,
-    };
+    return buildPaginatedResponse(items, total, pageNum, pageSizeNum);
   }
 
   /**
@@ -617,7 +714,7 @@ export class AgentService {
     return this.agentRepo.manager.query(
       `SELECT t.id AS "topicId", t.title AS "topicName", COUNT(m.id)::int AS "unreadCount"
        FROM topic_participants tp
-       JOIN topics t ON t.id = tp.topic_id AND t.deleted_at IS NULL
+       JOIN topics t ON t.id = tp.topic_id AND t.deleted_at IS NULL AND t.kind = '${TopicKind.NORMAL}'
        LEFT JOIN messages a ON a.id = tp.last_read_message_id AND a.deleted_at IS NULL
        LEFT JOIN messages m ON m.topic_id = tp.topic_id AND m.deleted_at IS NULL
          AND m.sender_id <> tp.participant_id
@@ -839,7 +936,10 @@ export class AgentService {
     });
     await this.apiKeyRepo.save(apiKey);
 
-    return { ...savedAgent, apiKey: rawKey };
+    // status 是 agent.entity 的 prototype getter（代理 `actor.status`），TS spread 类实例**不保留** getter——
+    // 省略它会让 POST /agents 的响应带着 `status: undefined` 出门，controller 白名单照抄后前端解析直接失败
+    // （GET /agents 走 toListRecord 显式取 getter，所以只有创建路径暴露过这个缺陷）。
+    return { ...savedAgent, status: savedAgent.status, apiKey: rawKey };
   }
 
   async update(id: string, dto: UpdateAgentDto) {
@@ -901,23 +1001,19 @@ export class AgentService {
   /**
    * 删除影响面查询（统一批 A3-2，R13：权限 = 与 DELETE 同权，调用者即删除者）
    *
-   * 删除确认弹窗展示用，返回四项聚合计数：
+   * 删除确认弹窗展示用，返回三项聚合计数：
    * - openTaskCount：assignee = 该 agent 且 status 非 done/archived 的 tasks（未软删）
    * - messageCount：该 agent 发送的消息数（未软删）
    * - topicCount：participant status IN ('invited','active') 的话题数
-   * - seatCount：⚠️ 铁律 #23——roundtable_seats 的 bindActorId 在 jsonb config 内，
-   *   findOne/find 嵌套 jsonb 对象条件生成整列等值（永不命中），必须 queryBuilder
-   *   `config->>'bindActorId' = :id` 路径写法；status != 'removed' 对齐座位唯一约束
-   *   uq_roundtable_seats_topic_bind_actor（removed 软删豁免，移除后可重建）。
    *
    * @param id agent id（已软删/不存在 → findOne 抛 404，天然符合"已删 agent 无影响面可查"）
-   * @returns AgentDeletionImpact 四项计数
+   * @returns AgentDeletionImpact 三项计数
    */
   async getDeletionImpact(id: string): Promise<AgentDeletionImpact> {
     // findOne 对软删 agent 抛 404（前置判空，铁律 #22）
     await this.findOne(id);
 
-    // 前三个 count 走 raw SQL（参照 findAll :90-105 批量范式；单 agent 场景直接 COUNT）。
+    // 三个 count 走 raw SQL（参照 findAll :90-105 批量范式；单 agent 场景直接 COUNT）。
     // 状态字面量经 shared 枚举模板插值（受信代码无注入面；review-0831 任务 e013af33 收敛）
     const [openTaskCount, messageCount, topicCount] = await Promise.all([
       this.agentRepo.manager.query<Array<{ count: string }>>(
@@ -927,28 +1023,21 @@ export class AgentService {
       ),
       this.agentRepo.manager.query<Array<{ count: string }>>(
         `SELECT COUNT(id) as count FROM messages
-         WHERE sender_id = $1 AND deleted_at IS NULL`,
+         WHERE sender_id = $1 AND deleted_at IS NULL AND ${excludesRoundtable('messages.topic_id')}`,
         [id],
       ),
       this.agentRepo.manager.query<Array<{ count: string }>>(
         `SELECT COUNT(topic_id) as count FROM topic_participants
-         WHERE participant_id = $1 AND status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}')`,
+         WHERE participant_id = $1 AND status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}')
+           AND ${excludesRoundtable('topic_participants.topic_id')}`,
         [id],
       ),
     ]);
-
-    // seatCount：jsonb 路径必须 queryBuilder（铁律 #23，见方法头注释）
-    const seatCount = await this.seatRepo
-      .createQueryBuilder('seat')
-      .where("seat.config->>'bindActorId' = :id", { id })
-      .andWhere(`seat.status != '${SEAT_LIFECYCLE_STATUS.REMOVED}'`)
-      .getCount();
 
     return {
       openTaskCount: parseInt(openTaskCount[0]?.count ?? '0', 10),
       messageCount: parseInt(messageCount[0]?.count ?? '0', 10),
       topicCount: parseInt(topicCount[0]?.count ?? '0', 10),
-      seatCount,
     };
   }
 
@@ -1050,13 +1139,13 @@ export class AgentService {
     const [messageCount, topicCount, taskCount] = await Promise.all([
       this.agentRepo.manager.query<Array<{ count: string }>>(
         `SELECT COUNT(id) as count FROM messages
-         WHERE sender_id = $1 AND deleted_at IS NULL`,
+         WHERE sender_id = $1 AND deleted_at IS NULL AND ${excludesRoundtable('messages.topic_id')}`,
         [id],
       ),
       this.agentRepo.manager.query<Array<{ count: string }>>(
         `SELECT COUNT(tp.topic_id) as count FROM topic_participants tp
          INNER JOIN topics t ON t.id = tp.topic_id
-         WHERE tp.participant_id = $1 AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL`,
+         WHERE tp.participant_id = $1 AND tp.status IN ('${ParticipantStatus.INVITED}', '${ParticipantStatus.ACTIVE}') AND t.deleted_at IS NULL AND t.kind = '${TopicKind.NORMAL}'`,
         [id],
       ),
       this.agentRepo.manager.query<Array<{ count: string }>>(
@@ -1072,7 +1161,7 @@ export class AgentService {
     >(
       `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date, COUNT(id) AS "messageCount"
        FROM messages
-       WHERE sender_id = $1 AND deleted_at IS NULL AND created_at >= $2 AND created_at < $3
+       WHERE sender_id = $1 AND deleted_at IS NULL AND ${excludesRoundtable('messages.topic_id')} AND created_at >= $2 AND created_at < $3
        GROUP BY date
        ORDER BY date DESC`,
       [id, fromEff, toEff],

@@ -106,7 +106,7 @@
  *   人工判断，而不是追求一个永远达不到的空清单。
  *
  * 环境：本地开发库 chamber-postgres（8744），连接参数沿用既有真 PG e2e 的 `TEST_DB_*`
- * 覆盖约定；PG 不可达时整套降级跳过（与既有真 PG 套件一致）。临时库名带 pid + 时间戳，
+ * 覆盖约定；PG 不可达时整支套件在收集期报 skipped（与既有真 PG 套件一致）。临时库名带 pid + 时间戳，
  * 用完即 drop；**不碰 dev 库数据、不碰 dev 库 schema**。若进程被强杀导致临时库残留：
  *   docker exec chamber-postgres psql -U chamber -d postgres \
  *     -c 'DROP DATABASE IF EXISTS "drift_tmp_..." WITH (FORCE)'
@@ -115,21 +115,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { DataSource, type DataSourceOptions } from 'typeorm';
 import { AppDataSource } from '../src/database/data-source';
-
-/** 本地开发库连接（既有真 PG e2e 惯例：env 覆盖便于换环境跑，禁止在此写死生产凭据） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
-
-/**
- * 维护库：PG 不允许在目标库内部 CREATE/DROP 它自己，故建库/删库必须连一个"别的"库。
- * 默认连模板库 `postgres`（PG 必有）。
- */
-const MAINTENANCE_DB = process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres';
+/** 维护库常量见正本 `./db-config`：PG 不允许在目标库内部 CREATE/DROP 它自己，故建库/删库连"别的"库（默认 `postgres`） */
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /**
  * 本次运行的临时库名。
@@ -300,7 +288,7 @@ function buildMismatchMessage(added: string[], removed: string[]): string {
   ].join('\n');
 }
 
-describe('迁移漂移门禁 — 迁移链产物 ↔ 实体元数据（基线比对）', () => {
+describeDb('迁移漂移门禁 — 迁移链产物 ↔ 实体元数据（基线比对）', () => {
   /** 维护连接：只做 CREATE/DROP DATABASE */
   let adminDs: DataSource;
   /** 临时库连接：跑全链迁移 + 做 diff（options 由 data-source.ts 克隆而来） */
@@ -309,8 +297,6 @@ describe('迁移漂移门禁 — 迁移链产物 ↔ 实体元数据（基线比
   let tempDbCreated = false;
   /** 本次实际执行的迁移（自证库由全链迁移建出） */
   let executedMigrations: { name: string }[] = [];
-  /** PG 不可达（与既有真 PG 套件一致地降级跳过；**建库/迁移失败不跳过**） */
-  let dbAvailable = false;
 
   // 全链迁移 + 全库 introspection 远超 jest 默认 5s
   jest.setTimeout(300_000);
@@ -325,23 +311,16 @@ describe('迁移漂移门禁 — 迁移链产物 ↔ 实体元数据（基线比
     adminDs = new DataSource(
       cloneDataSourceOptions({
         name: 'migration-drift-admin',
-        database: MAINTENANCE_DB,
+        database: MAINTENANCE_DB_NAME,
         // 维护连接不参与 metadata/diff：跳过实体与迁移加载（diff 用的那个连接保留 glob 原样）
         entities: [],
         migrations: [],
       }),
     );
 
-    try {
-      await adminDs.initialize();
-    } catch (err) {
-      console.warn(
-        `[migration-drift e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
+    await adminDs.initialize();
 
-    // ⚠️ 建库失败**不降级跳过**：PG 可达却建不出库 = 环境权限问题（角色缺 CREATEDB），
+    // ⚠️ 建库失败**不跳过**：PG 可达却建不出库 = 环境权限问题（角色缺 CREATEDB），
     // 静默跳过等于这道门禁悄悄消失。让错误直接暴露，并给出可操作的提示。
     try {
       await adminDs.query(`CREATE DATABASE "${TEMP_DB_NAME}"`);
@@ -362,7 +341,6 @@ describe('迁移漂移门禁 — 迁移链产物 ↔ 实体元数据（基线比
     // 全链迁移：与 `typeorm migration:run` 同款调用（transaction 模式走默认值，勿改，
     // 否则测的就不是生产部署时的那条路）
     executedMigrations = await db.runMigrations();
-    dbAvailable = true;
   });
 
   afterAll(async () => {
@@ -383,8 +361,6 @@ describe('迁移漂移门禁 — 迁移链产物 ↔ 实体元数据（基线比
   });
 
   it('迁移链产物与基线一致（新增/消失项即为漂移信号）', async () => {
-    if (!dbAvailable) return;
-
     // 自证①：加载到的迁移必须**全部执行**。若 glob 没加载到迁移（=0），diff 打的是一个
     // 空库，比对会变成"基线 vs 空库"的一堆 DROP，前提先在这里钉死。
     expect(executedMigrations.length).toBe(db.migrations.length);
@@ -438,7 +414,6 @@ describe('迁移漂移门禁 — 迁移链产物 ↔ 实体元数据（基线比
   });
 
   it('漂移探针：库内多出一列必须被检出，且体现为基线失配的新增项', async () => {
-    if (!dbAvailable) return;
     if (UPDATE_MODE) return; // 重写模式下不注入探针，避免把探针项写进基线
 
     // 门禁的失败形态是"集合失配"，而失配也可能因为比对逻辑写坏而不产生。

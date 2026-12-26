@@ -1,6 +1,6 @@
 # @agent-chamber/platform-mcp
 
-Agent Chamber 平台业务语义层 —— 在 automcp 通用 OpenAPI→MCP 映射之上提供高层编排 MCP tools（customTools 数组，见 `src/index.ts`；数量与全清单以根仓 `pnpm skill:gen` 生成的 SKILL §6.1a/§6.4 机器装配总览为准，此处不维护手抄计数）。
+Agent Chamber 平台业务语义层 —— 在 automcp 通用 OpenAPI→MCP 映射之上提供高层编排 MCP tools（customTools 数组，见 `src/index.ts`；可用工具以当前入口的 `tools/list` 为准）。
 
 ## 首批 5 个语义工具（示例；全清单见 SKILL §6.4）
 

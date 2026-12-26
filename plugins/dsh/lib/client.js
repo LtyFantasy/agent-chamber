@@ -454,10 +454,10 @@ function TaskHoverContent({ task }) {
 * 钻取 = 整行 HoverCard（listName/assignee/labels/dueDate/priority 全称）。
 * 整行是 <a target="_blank" rel="noopener noreferrer">：键盘 Tab 可达、回车即开平台任务页。
 * dueDate 非逾期「入 HoverCard」= 一行内不占位（密度纪律），信息在卡的「截止」字段。
-* @param taskUrlBase 深链基座（host 推导，含尾斜杠）——跨域部署由绑定 webBaseUrl 覆盖，勿在消费侧再拼域；
+* @param boardUrl 看板详情地址（host 给出的 Web 入口加当前看板 ID）；
 * 缺省（旧版 host 无契约字段）时标题降级纯文本，不渲染 <a>
 */
-function TaskRow({ task, taskUrlBase }) {
+function TaskRow({ task, boardUrl }) {
 	const now = Date.now();
 	const overdue = overdueLabel(task.dueDate, now);
 	const relativeUpdated = relativeFromIso(task.updatedAt, now);
@@ -485,7 +485,7 @@ function TaskRow({ task, taskUrlBase }) {
 				"data-chamber-task-mine": "true",
 				children: "·我"
 			}),
-			taskUrlBase && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+			boardUrl && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 				className: styles.openIcon,
 				"aria-hidden": "true",
 				children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(IconRightUpOutline14, {})
@@ -495,9 +495,9 @@ function TaskRow({ task, taskUrlBase }) {
 		className: styles.line2,
 		children: meta.join(" · ")
 	})] });
-	const anchor = taskUrlBase ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
+	const anchor = boardUrl ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
 		className: styles.link,
-		href: `${taskUrlBase}${encodeURIComponent(task.id)}`,
+		href: `${boardUrl}?taskId=${encodeURIComponent(task.id)}`,
 		target: "_blank",
 		rel: "noopener noreferrer",
 		"data-chamber-task-link": task.id,
@@ -523,10 +523,10 @@ function TaskRow({ task, taskUrlBase }) {
 * - 多 board → 组头 = chevron + board 名 + 折叠态行动 Pill + 进度 Pill；折叠态由父级记忆；
 * - 折叠 height 用 grid-template-rows 0fr↔1fr 过渡（唯一的折叠动效，无需魔数高度）；
 *   折叠时内容 visibility:hidden（移出 Tab 序 / 移出读屏，防键盘走进不可见行）；
-* - 组内 backlog 密度：非 backlog 全量 + backlog 前 5 条，其余收在「还有 N 条」后面。
+* - 组内只折叠已加载的 backlog。超出首页的任务另由看板入口访问。
 * 注意：组头里的 Pill 不传 onClick（span 形态）——组头本身已是 button，嵌套 button 是非法 HTML。
 */
-function BoardGroup({ board, single, collapsed, onToggle, taskUrlBase }) {
+function BoardGroup({ board, single, collapsed, onToggle, boardUrl }) {
 	const bodyId = (0, react.useId)();
 	const [backlogExpanded, setBacklogExpanded] = (0, react.useState)(false);
 	const tasks = board.tasks ?? [];
@@ -547,104 +547,111 @@ function BoardGroup({ board, single, collapsed, onToggle, taskUrlBase }) {
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", {
 		className: styles.group,
 		"data-chamber-board": board.id,
-		children: [!single && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-			type: "button",
-			className: styles.groupHeader,
-			"aria-expanded": !collapsed,
-			"aria-controls": bodyId,
-			onClick: () => onToggle(board.id, !collapsed),
-			"data-chamber-board-header": board.id,
-			children: [
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: styles.chevron,
-					"data-open": collapsed ? "false" : "true",
-					"aria-hidden": "true",
-					children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(IconChevronRightOutline14, {})
-				}),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: styles.groupName,
-					children: board.name
-				}),
-				collapsed && actionCount > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: styles.srOnly,
-					children: actionLabel
-				}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: styles.pillWrap,
-					"aria-hidden": "true",
-					title: actionLabel,
-					children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Pill, {
-						className: styles.pillDanger,
-						children: actionCount
-					})
-				})] }),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: styles.spacer }),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: styles.srOnly,
-					children: progressLabel
-				}),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: styles.pillWrap,
-					"aria-hidden": "true",
-					title: progressLabel,
-					children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Pill, { children: [
-						board.completedTaskCount,
-						"/",
-						board.taskCount
-					] })
-				})
-			]
-		}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-			className: styles.groupBody,
-			id: bodyId,
-			"data-collapsed": collapsed ? "true" : "false",
-			children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-				className: styles.groupClip,
-				children: board.error ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", {
-					className: styles.note,
-					"data-chamber-board-error": board.error.code,
-					children: [
-						"此看板读取失败（",
-						board.error.code,
-						"），下轮自动重试。"
-					]
-				}) : /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("ul", {
-					className: styles.list,
-					children: [
-						rows.map((task) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TaskRow, {
-							task,
-							taskUrlBase
-						}, task.id)),
-						hiddenBacklog > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
-							className: styles.item,
-							children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-								type: "button",
-								className: styles.more,
-								onClick: () => setBacklogExpanded(true),
-								"data-chamber-more": hiddenBacklog,
-								children: [
-									"还有 ",
-									hiddenBacklog,
-									" 条"
-								]
-							})
-						}),
-						backlogExpanded && backlogCount > BACKLOG_PREVIEW && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
-							className: styles.item,
-							children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-								type: "button",
-								className: styles.more,
-								onClick: () => setBacklogExpanded(false),
-								children: "收起"
-							})
-						}),
-						tasks.length === 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
-							className: styles.note,
-							children: "这个看板没有活跃任务"
+		children: [
+			!single && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+				type: "button",
+				className: styles.groupHeader,
+				"aria-expanded": !collapsed,
+				"aria-controls": bodyId,
+				onClick: () => onToggle(board.id, !collapsed),
+				"data-chamber-board-header": board.id,
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+						className: styles.chevron,
+						"data-open": collapsed ? "false" : "true",
+						"aria-hidden": "true",
+						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(IconChevronRightOutline14, {})
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+						className: styles.groupName,
+						children: board.name
+					}),
+					collapsed && actionCount > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+						className: styles.srOnly,
+						children: actionLabel
+					}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+						className: styles.pillWrap,
+						"aria-hidden": "true",
+						title: actionLabel,
+						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Pill, {
+							className: styles.pillDanger,
+							children: actionCount
 						})
-					]
+					})] }),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: styles.spacer }),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+						className: styles.srOnly,
+						children: progressLabel
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+						className: styles.pillWrap,
+						"aria-hidden": "true",
+						title: progressLabel,
+						children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(Pill, { children: [
+							board.completedTaskCount,
+							"/",
+							board.taskCount
+						] })
+					})
+				]
+			}),
+			(board.error || board.hasMoreTasks) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", {
+				className: styles.note,
+				"data-chamber-board-error": board.error?.code,
+				"data-chamber-truncated": board.hasMoreTasks,
+				children: [board.error ? `此看板读取失败（${board.error.code}），下轮自动重试。` : `仅加载前 ${tasks.length} 条活跃任务。`, boardUrl && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
+					className: styles.more,
+					href: boardUrl,
+					target: "_blank",
+					rel: "noopener noreferrer",
+					children: "查看看板"
+				})]
+			}),
+			/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+				className: styles.groupBody,
+				id: bodyId,
+				"data-collapsed": collapsed ? "true" : "false",
+				children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+					className: styles.groupClip,
+					children: !board.error && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("ul", {
+						className: styles.list,
+						children: [
+							rows.map((task) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TaskRow, {
+								task,
+								boardUrl
+							}, task.id)),
+							hiddenBacklog > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
+								className: styles.item,
+								children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+									type: "button",
+									className: styles.more,
+									onClick: () => setBacklogExpanded(true),
+									"data-chamber-more": hiddenBacklog,
+									children: [
+										"展开已加载的 ",
+										hiddenBacklog,
+										" 条"
+									]
+								})
+							}),
+							backlogExpanded && backlogCount > BACKLOG_PREVIEW && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
+								className: styles.item,
+								children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+									type: "button",
+									className: styles.more,
+									onClick: () => setBacklogExpanded(false),
+									children: "收起"
+								})
+							}),
+							tasks.length === 0 && !board.hasMoreTasks && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", {
+								className: styles.note,
+								children: "这个看板没有活跃任务"
+							})
+						]
+					})
 				})
 			})
-		})]
+		]
 	});
 }
 /**
@@ -827,8 +834,7 @@ function BindingCard({ reason }) {
 /**
 * 面板主体：30s 轮询 remote.chamber.getPanelState()（plan §2）+ visibilitychange 暂停
 * （plan §5.4：React effect cleanup + 页面隐藏不拉取，回可见立即补一拍）。
-* 状态合并纪律（批 3 规格 ⑧）：成功才有新 value；失败只记 error/stale，已有数据一律留着渲染
-* ——轮询失败不闪骨架、不白屏，面板作为环境感知面的连续性优先于「精确错误页」。
+* 同一绑定轮询失败保留旧值并标 stale，换绑失败清空旧身份的面板。
 */
 function ChamberPanel(props) {
 	const [model, setModel] = (0, react.useState)({
@@ -884,6 +890,15 @@ function ChamberPanel(props) {
 					code: failureCode(result.error),
 					message: result.error?.message ?? ""
 				};
+				if (error.code === "binding-changed") {
+					setModel({
+						phase: "error",
+						value: null,
+						error,
+						stale: false
+					});
+					return;
+				}
 				setModel((prev) => ({
 					phase: prev.value === null ? "error" : "ready",
 					value: prev.value,
@@ -945,14 +960,12 @@ function ChamberPanel(props) {
 	const state = model.value;
 	if (state.bound === false) return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(BindingCard, { reason: state.reason });
 	const boards = state.boards;
-	const taskUrlBase = typeof state.taskUrlBase === "string" && state.taskUrlBase !== "" ? state.taskUrlBase : void 0;
+	const boardsUrl = state.boardsUrl;
 	const single = boards.length === 1;
 	const completedTotal = boards.reduce((sum, board) => sum + board.completedTaskCount, 0);
 	const taskTotal = boards.reduce((sum, board) => sum + board.taskCount, 0);
-	const activeCount = boards.reduce((sum, board) => sum + (board.tasks?.length ?? 0), 0);
-	const hasBoardError = boards.some((board) => board.error !== void 0);
-	const showEmpty = activeCount === 0 && !hasBoardError;
-	const headerTitle = single ? boards[0]?.name ?? "Chamber" : "全部看板";
+	const showEmpty = boards.reduce((sum, board) => sum + (board.tasks?.length ?? 0), 0) === 0 && !state.partial;
+	const headerTitle = state.hasMoreBoards ? "已加载看板" : single ? boards[0]?.name ?? "Chamber" : "全部看板";
 	return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 		className: styles.root,
 		"data-chamber-state": showEmpty ? "empty" : "ready",
@@ -969,18 +982,40 @@ function ChamberPanel(props) {
 			className: styles.note,
 			"data-chamber-empty": "true",
 			children: "当前没有活跃任务。"
-		}) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+		}) : /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 			className: styles.body,
-			children: boards.map((board) => {
-				const boardActions = (board.tasks ?? []).some((task) => isActionStatus(task.status));
-				return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(BoardGroup, {
-					board,
-					single,
-					collapsed: single ? false : collapsed[board.id] ?? !(boardActions || board.error !== void 0),
-					onToggle: setBoardCollapsed,
-					taskUrlBase
-				}, board.id);
-			})
+			children: [
+				state.hasMoreBoards && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("p", {
+					className: styles.note,
+					"data-chamber-boards-truncated": "true",
+					children: [
+						"仅加载前 ",
+						boards.length,
+						" 个看板。",
+						boardsUrl && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("a", {
+							className: styles.more,
+							href: boardsUrl,
+							target: "_blank",
+							rel: "noopener noreferrer",
+							children: "查看全部看板"
+						})
+					]
+				}),
+				state.identityUnavailable && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+					className: styles.note,
+					children: "暂时无法标记我的任务。"
+				}),
+				boards.map((board) => {
+					const boardActions = (board.tasks ?? []).some((task) => isActionStatus(task.status));
+					return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(BoardGroup, {
+						board,
+						single,
+						collapsed: single ? false : collapsed[board.id] ?? !(boardActions || board.error !== void 0),
+						onToggle: setBoardCollapsed,
+						boardUrl: boardsUrl && board.id ? `${boardsUrl}/${encodeURIComponent(board.id)}` : void 0
+					}, board.id);
+				})
+			]
 		})]
 	});
 }
@@ -1003,7 +1038,7 @@ function chamberDefinition() {
 			order: 30,
 			title: () => "Chamber 任务面板",
 			icon: IconChecklistOutline14,
-			description: () => "我参与的看板与活跃任务（待办 / 待开始 / 进行中 / 已阻塞 / 审核中），30 秒自动刷新；点任务行在平台打开"
+			description: () => "预览看板和活跃任务，每 30 秒检查更新。点击任务行可在平台打开详情。"
 		}]
 	};
 }

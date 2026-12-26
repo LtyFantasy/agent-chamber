@@ -161,6 +161,30 @@ describe('TopicController (e2e)', () => {
       });
   });
 
+  it.each([
+    ['creator', '00000000-0000-4000-8000-000000000005', 400, ErrorCode.VALIDATION_ERROR],
+    ['non-creator', '00000000-0000-4000-8000-000000000009', 403, ErrorCode.PERMISSION_DENIED],
+  ] as const)(
+    'PATCH /topics/:id rejects explicit null status from %s without a partial title change',
+    async (_role, creatorId, status, code) => {
+      const id = '00000000-0000-4000-8000-000000000001';
+      mockRepos.Topic.findOne.mockResolvedValue({
+        id,
+        creatorId,
+        status: 'active',
+        title: 'before',
+      });
+      mockRepos.Agent.exists = jest.fn().mockResolvedValue(false);
+      const res = await request(app.getHttpServer())
+        .patch('/topics/' + id)
+        .set('Authorization', 'Bearer ' + authToken)
+        .send({ title: 'after', status: null })
+        .expect(status);
+      expect(res.body.code).toBe(code);
+      expect(mockRepos.Topic.save).not.toHaveBeenCalled();
+    },
+  );
+
   it('PATCH /topics/:id - success', async () => {
     mockRepos.Topic.findOne.mockResolvedValue({
       id: '00000000-0000-4000-8000-000000000001',
@@ -260,17 +284,15 @@ describe('TopicController (e2e)', () => {
       addSelect: jest.fn().mockReturnThis(),
       withDeleted: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
-      getMany: jest
-        .fn()
-        .mockResolvedValue([
-          {
-            id: '00000000-0000-4000-8000-000000000005',
-            type: 'human',
-            displayName: 'Test User',
-            avatarUrl: null,
-            deletedAt: null,
-          },
-        ]),
+      getMany: jest.fn().mockResolvedValue([
+        {
+          id: '00000000-0000-4000-8000-000000000005',
+          type: 'human',
+          displayName: 'Test User',
+          avatarUrl: null,
+          deletedAt: null,
+        },
+      ]),
     });
     mockRepos.User.findBy.mockResolvedValue([
       { id: '00000000-0000-4000-8000-000000000005', displayName: 'Test User', avatarUrl: null },
@@ -634,7 +656,7 @@ describe('TopicController (e2e)', () => {
       replyToId: null,
       createdAt: new Date('2024-01-01T00:00:03Z'),
     };
-    mockRepos.Message.findOne.mockResolvedValueOnce(startMsg).mockResolvedValueOnce(endMsg);
+    mockRepos.Message.query.mockResolvedValueOnce([{ reversed: false }]);
 
     mockRepos.Message.createQueryBuilder.mockReturnValue({
       where: jest.fn().mockReturnThis(),

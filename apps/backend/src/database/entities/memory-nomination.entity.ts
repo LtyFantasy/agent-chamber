@@ -190,6 +190,10 @@ export class MemoryNomination {
   @Column({ type: 'jsonb', nullable: false, default: [], name: 'source_refs' })
   sourceRefs: MemorySourceRef[];
 
+  /** 原 key/frozen payload 的内部双来源证明（旧 wire JSON 或 v2 wireObserved/storedAdmission）；缺证保持 NULL，绝不猜造。 */
+  @Column({ type: 'jsonb', nullable: true, select: false, name: 'admission_proof' })
+  admissionProof: Record<string, unknown> | null;
+
   /** 引擎侧提名 ID（幂等键 `chamber-<账本id>` 的去向；null = 尚未到达引擎） */
   @Column({ type: 'varchar', length: 128, nullable: true, name: 'engine_nomination_id' })
   engineNominationId: string | null;

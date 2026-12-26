@@ -45,7 +45,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { ErrorCode, UserRole } from '@agent-chamber/shared';
+import { ErrorCode, TopicKind, UserRole } from '@agent-chamber/shared';
 import { Attachment } from '../../database/entities/attachment.entity';
 import { Topic } from '../../database/entities/topic.entity';
 import { Doc } from '../../database/entities/doc.entity';
@@ -123,7 +123,7 @@ export class AttachmentAccessService {
    */
   private async canReadViaTopic(topicId: string, actor: UnifiedActor): Promise<boolean> {
     const topic = await this.topicRepo.findOne({ where: { id: topicId }, withDeleted: true });
-    if (!topic) return false;
+    if (!topic || topic.kind === TopicKind.ROUNDTABLE) return false;
     const hasAccess = await this.topicService.hasTopicAccess(topicId, actor.id);
     return this.permService.can(topic, actor, 'read', { hasAccess });
   }

@@ -6,7 +6,8 @@
  *
  * 维护一个黑名单，每发现新的魔法字符串就加进来。
  * 分组注释与 packages/shared/src/enums/index.ts 对齐（评审任务 ed67b65e 对账）。
- * 测试文件 (.spec.ts) 豁免，因为测试中常需要直接比较字符串。
+ * 测试文件（.spec.ts / .test.ts）豁免——这是 apps/backend/.eslintrc.js 的 ignorePatterns 职责，
+ * 不在本规则内判定（测试中常需要直接比较字符串）。
  *
  * 通用词误报面大的值不入黑名单（历史决策，见 ed67b65e 汇报）：
  * - 'dev'/'ready'（MilestoneStatus）：常见语境词（环境/就绪）
@@ -22,6 +23,14 @@
  * - 'online'/'busy'/'offline'：SEAT_RUNTIME_STATUSES（协议包）+ runner 行状态 +
  *   presence 相位（PRESENCE_PHASES，shared enums）三处同值
  * - 'removed'/'parked'：SEAT_LIFECYCLE_STATUSES（shared enums）
+ *
+ * 已知边界（**抓不到**的写法，本规则只审 `=== / !== / == / !=` 的 Literal 操作数）：
+ * - 模板字面量比较（TemplateLiteral，不是 Literal）
+ * - `switch (x) { case 'active': }`（SwitchCase，不是 BinaryExpression）
+ * - 非比较运算符：`x + 'active'`、`'active' in registry`
+ * - 调用参数与赋值：`['active'].includes(x)`、`o.status = 'active'`
+ * 这些形态在 eslint-rules/__tests__/no-magic-string-compare.test.mjs 的 valid 组里各有一条用例
+ * ——它们钉的是「当前口径」而不是「设计意图」，要扩规则时先改那条用例。
  */
 
 const MAGIC_STRINGS = [

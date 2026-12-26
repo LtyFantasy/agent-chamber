@@ -608,6 +608,8 @@ export class DocBundleService {
     // ── 按剩余额度逐项填充 ──
     let remainingBytes = DOC_BUNDLE_MAX_BYTES - docsSectionBytes - DOC_BUNDLE_ENVELOPE_MARGIN_BYTES;
     const items: DocBundleMediaEntry[] = [];
+    // Skipped metadata markers do not consume the independent included-payload count.
+    let includedMediaCount = 0;
 
     for (const candidate of candidates) {
       const { row } = candidate;
@@ -639,7 +641,7 @@ export class DocBundleService {
         continue;
       }
       // 条目数闸门与字节额度同族：超出条目数上限的项按"额度耗尽"报出（理由可解释）
-      if (items.length >= DOC_BUNDLE_MEDIA_MAX_ITEMS) {
+      if (includedMediaCount >= DOC_BUNDLE_MEDIA_MAX_ITEMS) {
         items.push({ skipped: 'budget_exceeded', ...meta });
         continue;
       }
@@ -714,6 +716,7 @@ export class DocBundleService {
         continue;
       }
       remainingBytes -= actualBytes;
+      includedMediaCount++;
       items.push({
         ...meta,
         mimeType: row.mimeType,

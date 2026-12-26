@@ -47,6 +47,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './pending/_temp-db';
@@ -149,7 +150,7 @@ const SAMPLES: {
   },
 ];
 
-describe('字符类行为式差分（真 PG · 迁移链临时库）', () => {
+describeTempDb('字符类行为式差分（真 PG · 迁移链临时库）', () => {
   let handle: TempDbHandle;
   let service: DocSearchService;
   jest.setTimeout(300_000);
@@ -158,7 +159,6 @@ describe('字符类行为式差分（真 PG · 迁移链临时库）', () => {
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('chardiff');
-    if (!handle.available) return;
 
     await db().query(
       `INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`,
@@ -196,17 +196,15 @@ describe('字符类行为式差分（真 PG · 迁移链临时库）', () => {
     `e1e1e1e1-0000-4000-8000-0000000010${index.toString(16).padStart(2, '0')}`;
 
   it('① 函数黄金值：`cjk_unigram_text` 的分隔位置与类清单逐字一致（手写期望串）', async () => {
-    if (!handle.available) return;
     for (const item of SAMPLES) {
-      const [{ out }] = (await db().query(`SELECT cjk_unigram_text($1) AS out`, [
-        item.sample,
-      ])) as { out: string }[];
+      const [{ out }] = (await db().query(`SELECT cjk_unigram_text($1) AS out`, [item.sample])) as {
+        out: string;
+      }[];
       expect({ sample: item.sample, out }).toEqual({ sample: item.sample, out: item.unigramText });
     }
   });
 
   it('② 编译产物黄金形态：① 切分 bigram / ② 整 run 保词 / ③ 整串丢弃', async () => {
-    if (!handle.available) return;
     for (const item of SAMPLES) {
       const compiled = compileQuery(item.sample);
       if (item.tsquery === null) {
@@ -227,30 +225,28 @@ describe('字符类行为式差分（真 PG · 迁移链临时库）', () => {
   });
 
   it('③ 分段等价（真库）：编译器不切 ② run ⇔ 函数不在该 run 内插空格；① 字必被切分', async () => {
-    if (!handle.available) return;
-
     // ② 整词 run（样本内必须**原样**出现在函数输出里 = 函数不在 run 内插空格；
     // 同时编译器必须把它当**一个**词项）——表与类清单同源，新增样本须同步本表
     const WORD_RUNS: Record<string, string[]> = {
-      'ＡＢＣ': ['ＡＢＣ'],
-      '接口ＡＢＣ': ['ＡＢＣ'],
-      '한글': ['한글'],
+      ＡＢＣ: ['ＡＢＣ'],
+      接口ＡＢＣ: ['ＡＢＣ'],
+      한글: ['한글'],
       '中英混排 english': ['english'],
     };
     // ① 可分字（函数必须**逐字两侧**插空格；多字样本则编译器走 bigram 短语）
     const CJK_CHARS: Record<string, string[]> = {
-      '〇': ['〇'],
-      '㐀': ['㐀'],
-      '々': ['々'],
+      〇: ['〇'],
+      㐀: ['㐀'],
+      々: ['々'],
       '全角！': ['全', '角'],
-      '接口ＡＢＣ': ['接', '口'],
+      接口ＡＢＣ: ['接', '口'],
       '中英混排 english': ['中', '英', '混', '排'],
     };
 
     for (const item of SAMPLES) {
-      const [{ out }] = (await db().query(`SELECT cjk_unigram_text($1) AS out`, [
-        item.sample,
-      ])) as { out: string }[];
+      const [{ out }] = (await db().query(`SELECT cjk_unigram_text($1) AS out`, [item.sample])) as {
+        out: string;
+      }[];
       const compiled = compileQuery(item.sample);
 
       for (const run of WORD_RUNS[item.sample] ?? []) {
@@ -290,8 +286,6 @@ describe('字符类行为式差分（真 PG · 迁移链临时库）', () => {
   });
 
   it('④ 单字化向量上的命中 ⇔ 预期（真触发器 + 真向量；③ 类样本走「无词项」分支）', async () => {
-    if (!handle.available) return;
-
     for (const item of SAMPLES) {
       const compiled = compileQuery(item.sample);
       if (compiled.tsquery === null) {
@@ -316,8 +310,6 @@ describe('字符类行为式差分（真 PG · 迁移链临时库）', () => {
   });
 
   it('④ 补充：子串语义 —— 样本嵌入更长的正文后仍命中（不是整串等值匹配）', async () => {
-    if (!handle.available) return;
-
     const embedded = 'e1e1e1e1-0000-4000-8000-0000000000ff';
     await db().query(
       `INSERT INTO docs (id, space_id, path, title, created_by) VALUES ($1, $2, $3, $4, $5)`,
@@ -341,8 +333,6 @@ describe('字符类行为式差分（真 PG · 迁移链临时库）', () => {
   });
 
   it('⑤ 服务级召回 ⇔ 预期：有词项样本命中；③ 类样本按「有无 trgm」分流（通道断言，非仅零命中）', async () => {
-    if (!handle.available) return;
-
     for (const item of SAMPLES) {
       const compiled = compileQuery(item.sample);
       const hits = (await service.search([SPACE_ID], { q: item.sample, limit: 20 })).hits;

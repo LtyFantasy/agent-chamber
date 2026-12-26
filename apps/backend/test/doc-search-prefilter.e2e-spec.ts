@@ -132,18 +132,8 @@ import {
 } from '../src/common/utils/search/search-tuning';
 import { DOC_SEARCH_POSITIONAL_ORDER_HINT } from '@agent-chamber/shared';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（既有真 PG e2e 的 TEST_DB_* 覆盖约定；禁止在此写死生产凭据） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
-
-/** 维护库：PG 不允许在目标库内部 CREATE/DROP 自己，故建库/删库连一个"别的"库 */
-const MAINTENANCE_DB = process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres';
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 临时库名（全局资源，带 pid + base36 时间戳防并行/残留撞名） */
 const TEMP_DB_NAME = `docsearch_tmp_${process.pid}_${Date.now().toString(36)}`;
@@ -572,14 +562,14 @@ interface RowEvidence {
   composite: number;
 }
 
-describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编译器）', () => {
+describeDb('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编译器）', () => {
   /** 维护连接：只做 CREATE/DROP DATABASE */
   let adminDs: DataSource;
   /** 临时库连接：跑全链迁移（故三条 GIN 索引 + 单字化触发器 + cjk_unigram_text 都在场） */
   let db: DataSource;
   /** 临时库是否已建出来（决定 afterAll 是否要 drop） */
   let tempDbCreated = false;
-  /** PG 不可达（降级跳过；**建库/迁移失败不跳过**，与 migration-drift 同口径） */
+  /** PG 不可达（整支套件在收集期报 skipped；**建库/迁移失败不跳过**，与 migration-drift 同口径） */
   let dbAvailable = false;
   /** 被测服务（手工装配：真仓储 + 真 SQL，不启 Nest app） */
   let service: DocSearchService;
@@ -690,7 +680,7 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
       port: DB_CONFIG.port,
       username: DB_CONFIG.username,
       password: DB_CONFIG.password,
-      database: MAINTENANCE_DB,
+      database: MAINTENANCE_DB_NAME,
       entities: [],
       migrations: [],
       synchronize: false,
@@ -699,16 +689,9 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
       logging: false,
     } as DataSourceOptions);
 
-    try {
-      await adminDs.initialize();
-    } catch (err) {
-      console.warn(
-        `[doc-search-prefilter e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
+    await adminDs.initialize();
 
-    // 建库失败**不降级跳过**：PG 可达却建不出库 = 角色缺 CREATEDB，静默跳过等于这道门禁消失
+    // 建库失败**不跳过**：PG 可达却建不出库 = 角色缺 CREATEDB，静默跳过等于这道门禁消失
     try {
       await adminDs.query(`CREATE DATABASE "${TEMP_DB_NAME}"`);
       tempDbCreated = true;
@@ -796,8 +779,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('① 召回超集判决：同一 fixture 上「无预过滤」与「预过滤」返回同一 docId#position 集合', async () => {
-    if (!dbAvailable) return;
-
     for (const testCase of QUERY_CASES) {
       const legacy = await mirrorKeys('normal', 'none', testCase.q);
       const prefixed = await mirrorKeys('normal', 'prefilter', testCase.q);
@@ -831,7 +812,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('② 反例(a)：ts 部分命中（>地板 / 全词 AND=false）不被丢弃，朴素 AND 预过滤必丢', async () => {
-    if (!dbAvailable) return;
     const q = 'alpha beta zzz';
     const fixture = FIXTURES.longPartial;
     const e = await evidence(fixture, q);
@@ -854,7 +834,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   });
 
   it('② 反例(b)：content 完全不含查询词的 heading 近形命中也必须被召回（heading % 唯一救主）', async () => {
-    if (!dbAvailable) return;
     const q = 'deployment';
     const fixture = FIXTURES.headingOnlyNearMiss;
     const e = await evidence(fixture, q);
@@ -874,7 +853,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   });
 
   it('③ CJK 部分命中（bigram OR）不被丢弃，朴素形状对 CJK 结构性失配必丢', async () => {
-    if (!dbAvailable) return;
     const q = '端口映射失效排查';
     const fixture = FIXTURES.partialCjk;
     const e = await evidence(fixture, q);
@@ -890,7 +868,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   });
 
   it('② 反例(c)：纯噪音双双零命中（预过滤与地板都不许放行）', async () => {
-    if (!dbAvailable) return;
     const q = 'alpha beta zzz';
     const fixture = FIXTURES.noise;
     const e = await evidence(fixture, q);
@@ -915,7 +892,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('④ 阈值真生效：0.05 < heading 相似度 < 0.3 且无 ts 命中的行必须被召回（退回 0.3 必丢）', async () => {
-    if (!dbAvailable) return;
     const q = 'deployment';
     const fixture = FIXTURES.thresholdBand;
 
@@ -950,8 +926,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑤ 词形表驱动：编译产物对每类词形都能命中真实单字化向量，且引号词位经 to_tsquery 再解析', async () => {
-    if (!dbAvailable) return;
-
     for (const form of WORD_FORM_CASES) {
       const compiled = compiledFor(form.q);
       const rows = (await db.query(
@@ -986,8 +960,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑥ 三条预过滤索引都在场，且新 heading 索引经迁移链建出（USING gin + gin_trgm_ops）', async () => {
-    if (!dbAvailable) return;
-
     const rows = (await db.query(
       `SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'doc_sections'`,
     )) as { indexname: string; indexdef: string }[];
@@ -1019,7 +991,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑦ 空/纯空白 q 短路返回空信封（且不抛 to_tsquery 相关错误）', async () => {
-    if (!dbAvailable) return;
     // 信封契约：短路返回 `{ hits: [] }`（空 q 不带 hint、不落零命中日志）
     expect(await service.search([SPACE_ID], { q: '' })).toEqual({ hits: [] });
     expect(await service.search([SPACE_ID], { q: '   ' })).toEqual({ hits: [] });
@@ -1032,8 +1003,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑧ trgm-only 模式（isEmpty 纯标点）：SQL 无任何 ts 段，结果与 trgm-only 对照件一致', async () => {
-    if (!dbAvailable) return;
-
     const compiled = compileQuery('!!!');
     expect(compiled.isEmpty).toBe(true); // 前提：纯标点 = 编译期词项表空
 
@@ -1053,7 +1022,8 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑨ single-char 模式：ts-only 候选 + 常数分 + 位置序 + 位置序 hint，且 SQL 无 `%`/similarity', async () => {
-    if (!dbAvailable) return;
+    // 防假绿：本用例是 positional_order 的 v1/v2 契约证据，PG 不可用必须显式失败而非静默跳过。
+    expect(dbAvailable).toBe(true);
 
     const q = '端';
     const compiled = compileQuery(q);
@@ -1062,12 +1032,21 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
     const expected = await mirrorKeys('degraded', 'prefilter', q);
     expect(expected.length).toBeGreaterThan(0); // 防两侧都空而假绿
 
-    const { hits, hint, hintCode } = await service.search([SPACE_ID], { q, limit: COMPARE_LIMIT });
+    const v1 = await service.search([SPACE_ID], { q, limit: COMPARE_LIMIT });
+    const { hits, hint, hintCode } = v1;
     expect(hits.map((h) => `${h.docId}#${h.position}`).sort()).toEqual(expected);
     // 常数分（全行同分：绕开逐行打分的可读刻度）+ 位置序声明 hint
     for (const hit of hits) expect(hit.score).toBe(SINGLE_CHAR_CONST_SCORE);
     expect(hint).toBe(DOC_SEARCH_POSITIONAL_ORDER_HINT);
     expect(hintCode).toBe('positional_order');
+
+    // v1.102.0-dev：hintFormat=v2 且同码已镜像 → 省略 legacy 两键；hits/hints[] 与 v1 完整一致
+    const v2 = await service.search([SPACE_ID], { q, limit: COMPARE_LIMIT }, { hintFormat: 'v2' });
+    expect(v2).not.toHaveProperty('hint');
+    expect(v2).not.toHaveProperty('hintCode');
+    expect(v2.hits).toEqual(v1.hits);
+    expect(v2.hints).toEqual(v1.hints);
+    expect(v2.hints?.some((hintEntry) => hintEntry.code === 'positional_order')).toBe(true);
 
     const sqls = await captureSqls(q);
     const main = pickMainSql(sqls, 'degraded');
@@ -1084,8 +1063,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑩ df-degraded 模式：df 预检超阈时同单字杠杆（ts-only + 常数分 + 位置序）', async () => {
-    if (!dbAvailable) return;
-
     const q = '端口映射失效排查';
     // 只强制「模式裁决」这一步（df 预检结果），其余（SQL 形态/打分/排序）全走真实实现
     const asSpy = service as unknown as { isDfOverThreshold: (c: unknown) => Promise<boolean> };
@@ -1126,8 +1103,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑪ `%` 腿消融两态与预过滤在场：arms≥1 删双腿 / arms=0 删 content 留 heading', async () => {
-    if (!dbAvailable) return;
-
     // 预过滤只可能**减少**候选行（召回保全由 K-gate 结构引理承担，见 ①）——故它被删掉时
     // ①②③④ 照样绿。这条用例是该优化「在场」的唯一守卫：抓取服务真实产出的 SQL 与形态。
 
@@ -1180,8 +1155,6 @@ describe('DocSpace 检索预过滤 — 真实 PG（迁移链临时库 + 真编�
   // ══════════════════════════════════════════════════════════════════════
 
   it('⑫ K-gate 结构门：bigram 命中数 < K 的行被拒（过地板也不过门），≥K 的放行', async () => {
-    if (!dbAvailable) return;
-
     const q = '端口映射失效排查';
     const compiled = compiledFor(q);
     expect(compiled.cjkCharCount).toBeGreaterThan(4); // ⇒ 缺省 K=2（≤4 字为 1）

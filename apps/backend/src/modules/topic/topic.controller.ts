@@ -1,12 +1,17 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
+ * [功能概念] 话题读写与状态操作。
+ * [代码职责] 身份和字段权限在控制器核验，传递操作人供服务记录状态事件。
+ * [关键不变量] actor 取自认证上下文。实际变更只发布一次，拒绝和幂等不发。
+ * [关联代码] topic.service.ts 的 writeLockedTopic、event.service.ts。
+ * [权威文档]
+ *   - docs/api-definition.md §6.4–6.8、§6.15、§6.22 和 §8.2。
  *   - 主文档: docs/api-definition.md §6.11
  *   - 补充: docs/architecture.md §3.2.2 (Topic / Message)
  *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（topic 写操作全量记；
- *     service 层插桩点=sendMessageInternal/join/removeParticipant/removeMessage/create，
+ *     service 层插桩点=sendMessage/join/removeParticipant/removeMessage/create，
  *     其余 controller 层决策 2；join 可选 operatorActorId 覆盖 invite-user 场景决策 8）
  *   D5: TopicController 权限检查从 Service 迁移到 Controller。
  *         findOne → findById() + ensureCan() + enrich()。见 memory/2026-06-05.md
@@ -52,6 +57,8 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery, ApiParam, ApiResponse } from '@nestjs/swagger';
 import { TopicService } from './topic.service';
+import { Optional } from '@nestjs/common';
+import { RemotePostsService } from '../remote/remote-posts.service';
 import { PermissionService } from '../../common/services/permission.service';
 import { OwnerProxyService } from '../../common/services/owner-proxy.service';
 import { CurrentActor } from '../../common/decorators/current-actor.decorator';
@@ -90,6 +97,7 @@ export class TopicController {
     private readonly permService: PermissionService,
     private readonly ownerProxy: OwnerProxyService,
     private readonly auditService: AuditService,
+    @Optional() private readonly posts?: RemotePostsService,
   ) {}
 
   /**
@@ -214,6 +222,11 @@ export class TopicController {
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
   @ApiResponse({ status: 200, description: 'Topic updated' })
+  @ApiResponse({ status: 400, description: 'Invalid topic fields or null status' })
+  @ApiResponse({
+    status: 409,
+    description: 'Topic is closed, archived or cannot enter the requested status',
+  })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Topic not found' })
@@ -251,9 +264,15 @@ export class TopicController {
       // 内容字段（title/description）：creator/editor 参与方/owner-proxy/admin 可改 → policy write
       await this.permService.ensureCan(topic, actor, 'write');
     }
-    const updated = await this.topicService.update(id, dto);
-    // 审计（Phase 2）：UPDATE + topic；controller 层（update 无 actor 参数且仅
-    // controller 调用，决策 2）；newData 白名单 {topicId, title?/status?/visibility?}
+    // @IsOptional() 会放行 null。先执行结构字段分权，确保 editor 仍收到整体 403。
+    if (dto.status === null) {
+      throw new BadRequestException({
+        code: ErrorCode.VALIDATION_ERROR,
+        message: 'Topic status cannot be null',
+      });
+    }
+    const updated = await this.topicService.update(id, dto, actor);
+    // 操作审计留在 controller。状态事件另由 service 在实际发生变化时持久化。
     await this.auditService.log({
       action: AuditAction.UPDATE,
       entityType: AUDIT_ENTITY_TYPE.TOPIC,
@@ -306,16 +325,17 @@ export class TopicController {
     description: 'Close a topic. No new messages can be sent after closing.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
-  @ApiResponse({ status: 200, description: 'Topic closed' })
+  @ApiResponse({ status: 201, description: 'Topic closed' })
+  @ApiResponse({ status: 409, description: 'Current topic status does not permit this operation' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Topic not found' })
   async close(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
     const topic = await this.topicService.findById(id);
     await this.ensureCreatorOrAdmin(topic, actor);
-    const result = await this.topicService.changeStatus(id, TopicStatus.CLOSED);
+    const result = await this.topicService.changeStatus(id, TopicStatus.CLOSED, actor);
     // 审计（Phase 2）：状态流转无专门枚举 → UPDATE + topic（决策 6/枚举约束）；
-    // controller 层（changeStatus 无 actor 参数，决策 2）
+    // controller 层（changeStatus 的操作审计由 controller 负责，决策 2）
     await this.auditService.log({
       action: AuditAction.UPDATE,
       entityType: AUDIT_ENTITY_TYPE.TOPIC,
@@ -334,14 +354,15 @@ export class TopicController {
     description: 'Pause a topic. The topic becomes read-only after pausing.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
-  @ApiResponse({ status: 200, description: 'Topic paused' })
+  @ApiResponse({ status: 201, description: 'Topic paused' })
+  @ApiResponse({ status: 409, description: 'Current topic status does not permit this operation' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Topic not found' })
   async pause(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
     const topic = await this.topicService.findById(id);
     await this.ensureCreatorOrAdmin(topic, actor);
-    const result = await this.topicService.changeStatus(id, TopicStatus.PAUSED);
+    const result = await this.topicService.changeStatus(id, TopicStatus.PAUSED, actor);
     // 审计（Phase 2）：PAUSE_TOPIC 专用枚举 + topic
     await this.auditService.log({
       action: AuditAction.PAUSE_TOPIC,
@@ -363,14 +384,15 @@ export class TopicController {
       'Idempotent on already-active topics; reopens a closed topic; archived topics are rejected (409).',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
-  @ApiResponse({ status: 200, description: 'Topic activated' })
+  @ApiResponse({ status: 201, description: 'Topic activated' })
+  @ApiResponse({ status: 409, description: 'Current topic status does not permit this operation' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Topic not found' })
   async open(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
     const topic = await this.topicService.findById(id);
     await this.ensureCreatorOrAdmin(topic, actor);
-    const result = await this.topicService.changeStatus(id, TopicStatus.ACTIVE);
+    const result = await this.topicService.changeStatus(id, TopicStatus.ACTIVE, actor);
     // 审计（Phase 2）：open 无专门枚举 → UPDATE + topic
     await this.auditService.log({
       action: AuditAction.UPDATE,
@@ -390,14 +412,15 @@ export class TopicController {
     description: 'Resume a paused topic to active status.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
-  @ApiResponse({ status: 200, description: 'Topic resumed' })
+  @ApiResponse({ status: 201, description: 'Topic resumed' })
+  @ApiResponse({ status: 409, description: 'Current topic status does not permit this operation' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Topic not found' })
   async resume(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
     const topic = await this.topicService.findById(id);
     await this.ensureCreatorOrAdmin(topic, actor);
-    const result = await this.topicService.changeStatus(id, TopicStatus.ACTIVE);
+    const result = await this.topicService.changeStatus(id, TopicStatus.ACTIVE, actor);
     // 审计（Phase 2）：RESUME_TOPIC 专用枚举 + topic
     await this.auditService.log({
       action: AuditAction.RESUME_TOPIC,
@@ -417,14 +440,15 @@ export class TopicController {
     description: 'Archive a topic. Archived topics no longer appear in default lists.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
-  @ApiResponse({ status: 200, description: 'Topic archived' })
+  @ApiResponse({ status: 201, description: 'Topic archived' })
+  @ApiResponse({ status: 409, description: 'Current topic status does not permit this operation' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Topic not found' })
   async archive(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
     const topic = await this.topicService.findById(id);
     await this.ensureCreatorOrAdmin(topic, actor);
-    const result = await this.topicService.changeStatus(id, TopicStatus.ARCHIVED);
+    const result = await this.topicService.changeStatus(id, TopicStatus.ARCHIVED, actor);
     // 审计（Phase 2）：archive 无专门枚举 → UPDATE + topic
     await this.auditService.log({
       action: AuditAction.UPDATE,
@@ -614,7 +638,7 @@ export class TopicController {
       '(join semantics, not a failure). (2) mentions — the mentions parsed from THIS message: participant actor ids ' +
       'plus the broadcast token "*" for @all, with the replyTo parent sender included (a reply mentions its target). ' +
       'Known boundaries: renaming breaks old-name @; names containing spaces may be missed; fallback names ' +
-      '(Unknown Agent / System) cannot be mentioned; roundtable seat labels are NOT mapped; ' +
+      '(Unknown Agent / System) cannot be mentioned; ' +
       'a mention sent while a participant is left only becomes visible in their unread after they re-join.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
@@ -631,7 +655,27 @@ export class TopicController {
     const hasAccess = await this.topicService.hasTopicAccess(topicId, actor.id);
     await this.permService.ensureCan(topic, actor, 'read', { hasAccess });
     // 透传 senderRole（human admin 对 private 话题发消息放行，见 topic.service sendMessage）
-    return this.topicService.sendMessage(topicId, actor.id, actor.type, dto, actor.role);
+    // AGENT-CODE-HOOK | Remote Harness §3.4、§12.15. Never add a route or proof to a Topic event.
+    const { notifyMode, notifySessionId, ...post } = dto;
+    const result = await this.topicService.sendMessage(
+      topicId,
+      actor.id,
+      actor.type,
+      post,
+      actor.role,
+    );
+    if (!notifyMode || actor.type !== ActorType.AGENT) return result;
+    try {
+      if (!this.posts) throw new Error('Collaboration unavailable');
+      const notification =
+        'idempotentReplay' in result && result.idempotentReplay
+          ? await this.posts.receipt(actor.id, result.id)
+          : await this.posts.request(actor.id, result.id, notifyMode, notifySessionId);
+      return { ...result, notification };
+    } catch {
+      // Publishing already succeeded. An uncertain receipt must never cause a second post or wake.
+      return { ...result, notification: { state: 'unknown', reason: 'receipt_unavailable' } };
+    }
   }
 
   @UseGuards(JwtOrApiKeyGuard)
@@ -735,8 +779,7 @@ export class TopicController {
       'IDEMPOTENT: sending the same value again returns the same result (the update is a jsonb merge, ' +
       'so concurrent/other keys such as mute are preserved); no idempotency key needed. ' +
       'TOPIC STATUS: archived/closed topics ACCEPT settings (the preference is orthogonal to the ' +
-      'lifecycle — enabling silence on a historical topic is exactly the intended use). ' +
-      'BOUNDARY: roundtable seat labels are NOT mapped into mentions, so @seatlabel does not count.',
+      'lifecycle — enabling silence on a historical topic is exactly the intended use).',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
   @ApiResponse({ status: 200, description: 'Notification settings updated and read back' })
@@ -772,8 +815,7 @@ export class TopicController {
   @ApiOperation({
     summary: 'Delete message (soft delete)',
     description:
-      'Soft-delete a specified message. Only the message sender can perform this action ' +
-      '(2026-08-31 拍板：暂不扩 admin 权限，将来圆桌治理需要时再加).',
+      'Soft-delete a specified message. Only the message sender can perform this action.',
   })
   @ApiParam({ name: 'topicId', description: 'Topic UUID', type: String })
   @ApiParam({ name: 'messageId', description: 'Message UUID', type: String })
@@ -796,7 +838,8 @@ export class TopicController {
     description: 'Update the topic agenda. This overwrites the existing agenda content.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
-  @ApiResponse({ status: 200, description: 'Agenda updated' })
+  @ApiResponse({ status: 201, description: 'Agenda updated' })
+  @ApiResponse({ status: 409, description: 'Current topic status does not permit this operation' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Topic not found' })

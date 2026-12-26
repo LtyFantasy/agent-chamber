@@ -5,16 +5,18 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念]
- *   - 文档空间正文相对链接解析与会话内缓存
+ *   - 文档空间正文链接解析、会话内缓存与持久 ZIP 传输入口
  * [代码职责]
  *   - 在当前空间解析 path，并将命中或未命中结果用于后续点击。
+ *   - 导出读者可用；导入要求 write 且非编辑态，成功沿 invalidateSpaceContent 全失效。
  * [权威文档]
  *   - DocSpace Agent Chamber / docs/frontend/frontend-architecture.md §8.5 文档空间详情页
  * [关键不变量]
  *   - 正负缓存仅属于当前空间访问；切空间或卸载后，旧请求不得缓存、导航或提示。
  *   - 请求以 Map 实例识别会话，A→B→A 也不得重新接纳第一次 A 的迟到结果。
  * [关联代码]
- *   - 同目录 page.test.tsx — 同实例跨空间、往返与卸载后的解析回归
+ *   - components/docs/import-bundle-dialog.tsx — 原 File 上传、显式确认和最近作业恢复
+ *   - 同目录 page.test.tsx — 同实例空间解析与传输入口/权限/失效回归
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
  *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
@@ -84,15 +86,6 @@ import { DocEditor } from '@/components/docs/doc-editor';
 import { DiagramViewer } from '@/components/docs/diagram-viewer';
 import { BatchUploadDialog } from '@/components/docs/batch-upload-dialog';
 import { ImportBundleDialog } from '@/components/docs/import-bundle-dialog';
-import { BUNDLE_BODY_MAX_BYTES, bundleDownloadName, serializedBodySize } from '@/lib/doc-bundle';
-import {
-  buildHumanExportEntries,
-  humanExportDownloadName,
-  type HumanExportFiles,
-  type HumanExportReadmeTexts,
-} from '@/lib/doc-human-export';
-import { zip } from 'fflate';
-import { ExportMenu } from '@/components/docs/export-menu';
 import { confirm, toast } from '@/lib/notify';
 import { MembersSheet } from '@/components/members/members-sheet';
 import type { MemberItem, MembersSheetLabels } from '@/components/members/types';
@@ -132,25 +125,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/**
- * fflate 异步 `zip` 的 Promise 包装。
- *
- * 用异步版（而非 `zipSync`）的理由：附件字节可达数 MB，同步压缩会长时间占用主线程。
- * fflate 在有 Worker 时走 worker，无 Worker（含 jsdom）自动同进程完成——行为一致，仅调度不同。
- *
- * 返回类型为 `BlobPart`（而非 Uint8Array）：fflate 回调声明的是
- * `Uint8Array<ArrayBufferLike>`，而 TS 5.7 起 `BlobPart` 只接受 ArrayBuffer 背书的视图；
- * 运行时 fflate 恒返回普通 ArrayBuffer 视图，故在此**唯一一处**收窄，避免调用方各写各的断言。
- */
-function zipAsync(files: HumanExportFiles): Promise<BlobPart> {
-  return new Promise((resolve, reject) => {
-    zip(files, (err, data) => {
-      if (err) reject(err);
-      else resolve(data as unknown as BlobPart);
-    });
-  });
 }
 
 /** 滚动到正文内指定标题（目录传 outline DTO heading——后端 heading_text 列直读，
@@ -202,10 +176,10 @@ export default function DocSpaceDetailPage() {
   const [editing, setEditing] = useState<{ mode: 'edit' | 'create' } | null>(null);
   const [spaceSettingsOpen, setSpaceSettingsOpen] = useState(false);
   const [batchUploadOpen, setBatchUploadOpen] = useState(false);
-  /** 空间级 bundle 导入对话框开关（canManage 可见） */
+  /** 导出与导入共用传输面板，最近自有作业可恢复。 */
   const [importBundleOpen, setImportBundleOpen] = useState(false);
-  /** 空间级 bundle 导出进行中（大空间导出可达数十秒，防连点） */
-  const [exporting, setExporting] = useState(false);
+  /** Both toolbar entries share one durable transfer/recovery panel. */
+  const [transferKind, setTransferKind] = useState<'export' | 'import'>('import');
   const [newCategoryName, setNewCategoryName] = useState('');
   /** 断链条目复制反馈（1.5s 后复位） */
   const [copiedHref, setCopiedHref] = useState<string | null>(null);
@@ -639,92 +613,6 @@ export default function DocSpaceDetailPage() {
     void queryClient.invalidateQueries({ queryKey: ['docs', 'search'] });
     // 反向引用（v1.90.0-dev）：回导按 path 覆盖任意篇正文 → 全空间入链集合整体可能变化
     void queryClient.invalidateQueries({ queryKey: ['docs', 'backlinks'] });
-  };
-
-  /**
-   * 人类可读 ZIP 的 README 文案（跟随 UI locale）。
-   *
-   * lib 不依赖 next-intl（纯函数、可在 node 侧复用），故文案在此注入；
-   * README 的 markdown 结构由 lib 拥有，这里只提供纯文本行。
-   */
-  const humanExportReadmeTexts = useMemo<HumanExportReadmeTexts>(
-    () => ({
-      title: t('bundle.export.readme.title'),
-      exportedAt: t('bundle.export.readme.exportedAt'),
-      docs: t('bundle.export.readme.docs'),
-      attachments: t('bundle.export.readme.attachments'),
-      unpacked: t('bundle.export.readme.unpacked'),
-      linksRewritten: t('bundle.export.readme.linksRewritten'),
-      invalidTitle: t('bundle.export.readme.invalidTitle'),
-      invalidHint: t('bundle.export.readme.invalidHint'),
-      invalidItem: t('bundle.export.readme.invalidItem'),
-      restoreHint: t('bundle.export.readme.restoreHint'),
-    }),
-    [t],
-  );
-
-  /**
-   * 导出整空间 bundle 并触发浏览器下载。
-   *
-   * - **pretty 打印**：后端文档化用途是快照 / 离线备份 / 落 git diff（体积代价 <1%）；
-   * - Blob 带 `{type:'application/json'}`；`revokeObjectURL` **延时 1s**（数 MB 下载防中断）；
-   * - 文件名 slug 由 `bundleDownloadName` 生成（纯中文名退化为空 → 回退 spaceId 前 8 位）；
-   * - 导出后自检：紧凑 JSON 超 10MiB 的包任何 HTTP/MCP 通道都导不回 → 警告 toast（对称闭环）。
-   */
-  const handleExportBundle = async () => {
-    setExporting(true);
-    try {
-      const bundle = await Api.docs.exportSpaceBundle(spaceId);
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = bundleDownloadName(bundle.space?.name ?? space?.name ?? '', spaceId);
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      if (serializedBodySize(bundle) > BUNDLE_BODY_MAX_BYTES) {
-        toast.warning({ title: t('bundle.export.tooLarge') });
-      }
-    } catch (err) {
-      // 通道分级单源（卡 240c74d6）：仅 4xx + 业务码透传服务端 message，断网时用本地文案——
-      // 旧写法 `|| axiosErr?.message` 会把 axios 的 'Network Error' 英文原文送上 toast。
-      toast.error({ title: errorMessageOf(err, t('bundle.export.failed')) });
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  /**
-   * 导出人类可读 ZIP（docs 目录树 + 附件原文件 + README）。
-   *
-   * 与 JSON 导出共用同一 endpoint 与 `exporting` 防连点；转换**纯前端**完成（零 API 变更）：
-   * bundle → `buildHumanExportEntries`（消毒 / 配对 / 正文 URL 相对化 / README）→
-   * fflate 异步 zip → Blob `application/zip` 下载。
-   * `revokeObjectURL` 延时 1s 同 JSON 侧（数 MB 下载防中断）；
-   * 失败原因优先透传服务端 message，兜底 ZIP 专属文案（与 JSON 失败文案区分，便于定位）。
-   */
-  const handleExportHumanZip = async () => {
-    setExporting(true);
-    try {
-      const bundle = await Api.docs.exportSpaceBundle(spaceId);
-      const { files } = buildHumanExportEntries(bundle, {
-        texts: humanExportReadmeTexts,
-        spaceId,
-      });
-      const zipped = await zipAsync(files);
-      const blob = new Blob([zipped], { type: 'application/zip' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = humanExportDownloadName(bundle.space?.name ?? space?.name ?? '', spaceId);
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (err) {
-      // 通道分级单源（卡 240c74d6）：仅 4xx + 业务码透传服务端 message，断网时用本地文案。
-      toast.error({ title: errorMessageOf(err, t('bundle.export.zipFailed')) });
-    } finally {
-      setExporting(false);
-    }
   };
 
   /** 邀请 Agent 加入空间（R2 Promise 契约：页面层 allSettled 循环调用；
@@ -1578,32 +1466,29 @@ export default function DocSpaceDetailPage() {
               {t('upload.button')}
             </Button>
           )}
-          {/* 数据搬运（D1）：导出对齐后端 read 语义（全读者可见），导入走 canManage 门（write）。
-              导出菜单双格式：JSON = 机器可读全量快照（可回导），ZIP = 人类可读目录树（仅供阅读/搬运） */}
-          <ExportMenu
-            labels={{
-              trigger: t('bundle.export.menu.trigger'),
-              jsonLabel: t('bundle.export.menu.jsonLabel'),
-              jsonDesc: t('bundle.export.menu.jsonDesc'),
-              zipLabel: t('bundle.export.menu.zipLabel'),
-              zipDesc: t('bundle.export.menu.zipDesc'),
-            }}
-            exporting={exporting}
+          {/* 统一 ZIP 同时可阅读与回导，生成/校验/执行交给持久后台作业。
+              导出保持 read 门；导入要求 canManage/write 且非编辑态，历史 JSON 仍可作为文件回导。 */}
+          <Button
+            variant="outline"
+            size="sm"
             title={editing ? t('bundle.export.editingTitle') : t('bundle.export.title')}
-            onExportJson={() => {
-              void handleExportBundle();
+            onClick={() => {
+              setTransferKind('export');
+              setImportBundleOpen(true);
             }}
-            onExportZip={() => {
-              void handleExportHumanZip();
-            }}
-          />
+          >
+            {t('bundle.export.button')}
+          </Button>
           {canManage && (
             <Button
               variant="outline"
               size="sm"
               disabled={!!editing}
               title={editing ? t('bundle.import.disabledEditing') : t('bundle.import.title')}
-              onClick={() => setImportBundleOpen(true)}
+              onClick={() => {
+                setTransferKind('import');
+                setImportBundleOpen(true);
+              }}
             >
               <ArchiveRestore className="mr-1 h-4 w-4" />
               {t('bundle.import.button')}
@@ -2118,12 +2003,13 @@ export default function DocSpaceDetailPage() {
         onUploaded={invalidateSpace}
       />
 
-      {/* 空间级 bundle 导入 Dialog（回导成功 → 空间 + 正文类查询整类失效，D5） */}
+      {/* 共享传输面板：导出/导入/最近作业；导入写入后沿既有全失效闭环刷新。 */}
       <ImportBundleDialog
         spaceId={spaceId}
         spaceName={space.name ?? ''}
         spaceVisibility={space.visibility ?? Visibility.OPEN}
-        spaceDocCount={space.docCount ?? 0}
+        initialKind={transferKind}
+        canImport={canManage && !editing}
         open={importBundleOpen}
         onOpenChange={setImportBundleOpen}
         onImported={invalidateSpaceContent}

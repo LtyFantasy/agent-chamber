@@ -61,3 +61,27 @@ export interface AgentLeaderboardItem {
   /** 活跃度综合得分 */
   activityScore: number;
 }
+
+/** 管理员话题发言统计的 UTC 日历窗口，offset 每次移动一个完整窗口。 */
+export const MESSAGE_TREND_WINDOWS = ['7d', '24h'] as const;
+export type MessageTrendWindow = (typeof MESSAGE_TREND_WINDOWS)[number];
+export const MESSAGE_TREND_MAX_OFFSET = 520;
+
+export interface MessageTrendBucket {
+  /** UTC 桶的起点，按时间升序连续排列。 */
+  start: string;
+  human: number;
+  agent: number;
+}
+
+export interface DashboardMessageTrend {
+  window: MessageTrendWindow;
+  offset: number;
+  /** 标称 UTC 区间 [from,to)，当前窗口实际统计截至 asOf。 */
+  from: string;
+  to: string;
+  asOf: string;
+  /** 同窗内两类 actor 都曾发言的话题去重数。 */
+  mixedTopicCount: number;
+  buckets: MessageTrendBucket[];
+}

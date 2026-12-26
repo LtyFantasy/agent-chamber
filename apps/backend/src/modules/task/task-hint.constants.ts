@@ -135,7 +135,9 @@ export const TASK_DEPENDENTS_PENDING_PLACEHOLDERS = [
  *
  * ⚠️ **两个键集是分开的**（architect P2-1，别混）：
  * - **模板占位符**（本表）= `{total}` / `{titles}` / `{overflow}` —— 渲染取值对象；
- * - **信封 `data` 键集** = `{taskId, boardId, matches, totalCount}` —— 结构化消费只读这里。
+ * - **信封 `data`** = **领域声明键 + 可选动作键**：本码声明
+ *   `{taskId, boardId, matches, totalCount}`，另可能带 shared `HintActionData` 的
+ *   `suggestedTool` / `suggestedParams`（结构化消费只读这里）。
  *
  * 之所以不是一一对应：`titles` 是**预拼串**（`renderHintTemplate` 对数组只会
  * `String()` 成逗号串，故标题必须在 provider 侧先 join 成「、」），而 `data.matches`

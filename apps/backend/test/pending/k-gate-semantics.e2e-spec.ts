@@ -15,6 +15,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './_temp-db';
@@ -26,13 +27,12 @@ const SPACE_ID = 'd0d0d0d0-0000-4000-8000-0000000000b1';
 const ACTOR_ID = 'd0d0d0d0-0000-4000-8000-0000000000b2';
 const DOC_ID = 'd0d0d0d0-0000-4000-8000-0000000000b3';
 
-describe('K-gate 结构门语义（真 PG · 迁移链临时库）', () => {
+describeTempDb('K-gate 结构门语义（真 PG · 迁移链临时库）', () => {
   let handle: TempDbHandle;
   jest.setTimeout(300_000);
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('kgate');
-    if (!handle.available) return;
     // fixture 落地（真表 + 真触发器 ⇒ search_vector 走批次 1 单字化算法）
     await handle.db?.query(
       `INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`,
@@ -65,7 +65,6 @@ describe('K-gate 结构门语义（真 PG · 迁移链临时库）', () => {
    *   同一 bigram 伪造通过，结构门退化（计划 §2.3 B2 混淆变量回归）
    */
   it('① 测试测试：distinct arm 只计 1（K=2 不得被重复 bigram 伪造）', async () => {
-    if (!handle.available) return;
     await addSection(1, '这里只有测试一次连写出现');
     // 编译器侧：去重后恰好 2 arm（契约单测已钉；此处证真库口径一致）
     const compiled = compileQuery('测试测试');
@@ -92,7 +91,6 @@ describe('K-gate 结构门语义（真 PG · 迁移链临时库）', () => {
    *   实测 `= t`），短查询 K=2 被伪造通过
    */
   it('② 「闸」/【出境】闸：arm 集合无标点，单字括号查询不挂门', async () => {
-    if (!handle.available) return;
     const bracketSingle = compileQuery('「闸」');
     expect(bracketSingle.arms).toHaveLength(0); // 单字 ⇒ 无 bigram ⇒ 无门
     expect(bracketSingle.tsquery).toBe(`'闸'`);
@@ -113,8 +111,9 @@ describe('K-gate 结构门语义（真 PG · 迁移链临时库）', () => {
    *   71 字查询真命中 kcount 6→1 被 K=2 拒）
    */
   it('③ 71 字查询：kGate arm 集合 ≡ compiledQ arm 集合（截断不造成静默丢召回）', async () => {
-    if (!handle.available) return;
-    const chars = Array.from({ length: 71 }, (_, i) => String.fromCodePoint(0x4e00 + i * 32)).join('');
+    const chars = Array.from({ length: 71 }, (_, i) => String.fromCodePoint(0x4e00 + i * 32)).join(
+      '',
+    );
     const compiled = compileQuery(chars);
     expect(compiled.arms).toHaveLength(64);
     const group = buildSearchSql({ vector: 's.search_vector', text: 's.content' }, compiled, {
@@ -145,7 +144,6 @@ describe('K-gate 结构门语义（真 PG · 迁移链临时库）', () => {
    * - 失败含义: 无钳制 ⇒ K=2 > 1 arm 门恒假 ⇒ 任何文档都零召回且无报错
    */
   it('④ 出出出出出：K 钳到 1，单 arm 命中节过门', async () => {
-    if (!handle.available) return;
     const compiled = compileQuery('出出出出出');
     expect(compiled.arms).toEqual([`('出'<->'出')`]);
     expect(chooseKGateK(compiled.cjkCharCount, compiled.arms.length)).toBe(1);

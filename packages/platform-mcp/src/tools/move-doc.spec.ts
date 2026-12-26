@@ -6,6 +6,7 @@
  * move HTTP 失败、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { moveDocTool } from './move-doc';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -40,9 +41,7 @@ describe('move_doc', () => {
 
   it('happy path（spaceName + fromPath 双通道定位 + toPath）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -140,7 +139,7 @@ describe('move_doc', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [] });
+    request.mockResolvedValueOnce(spacePage([]));
 
     const result = await moveDocTool.handler(
       { spaceName: 'Ghost', fromPath: 'x.md', toPath: 'y.md' },
@@ -154,12 +153,12 @@ describe('move_doc', () => {
 
   it('>1 候选 → isError + candidates', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project Alpha', slug: 'project-alpha' },
         { id: 'sp-2', name: 'Project Beta', slug: 'project-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await moveDocTool.handler(
       { spaceName: 'Project', fromPath: 'x.md', toPath: 'y.md' },
@@ -174,9 +173,7 @@ describe('move_doc', () => {
 
   it('fromPath 定位失败（文档不存在）→ isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await moveDocTool.handler(
@@ -191,9 +188,7 @@ describe('move_doc', () => {
 
   it('move HTTP 失败 → isError（409 冲突结构化透传）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });

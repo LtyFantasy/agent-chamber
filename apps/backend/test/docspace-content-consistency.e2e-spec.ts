@@ -18,6 +18,7 @@ import { Board } from '../src/database/entities/board.entity';
 import { DocService } from '../src/modules/docspace/doc.service';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
 import { chunkMarkdown } from '../src/modules/docspace/markdown-chunker';
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
 
 /** 独占库名前缀及进程随机后缀；清理只允许本次成功创建的这个名字。 */
 const temporaryName = `doc_content_a2_${process.pid}_${Date.now().toString(36)}`;
@@ -53,10 +54,7 @@ const sqlLogger: Logger = {
 function options(database: string, admin = false): DataSourceOptions {
   return {
     ...AppDataSource.options,
-    host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-    port: Number(process.env.TEST_DB_PORT ?? 8744),
-    username: process.env.TEST_DB_USERNAME ?? 'chamber',
-    password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
+    ...DB_CONFIG,
     database,
     entities: admin ? [] : AppDataSource.options.entities,
     migrations: admin ? [] : AppDataSource.options.migrations,
@@ -78,7 +76,11 @@ describe('Doc content consistency (isolated PostgreSQL)', () => {
   const metadataRunners = new Set<QueryRunner>();
   /** 清理先 drain 请求，再关池和正常 DROP，不靠 FORCE 隐藏未释放连接。 */
   const metadataRequests = new Set<Promise<unknown>>();
-  const metadataEvents = { create: jest.fn(async () => ({})) };
+  const metadataEvents = {
+    create: jest.fn(async () => ({})),
+    persist: jest.fn(async () => ({})),
+    publish: jest.fn(),
+  };
   const metadataAudit = {
     create: (row: unknown) => row,
     save: jest.fn(async (row: unknown) => row),
@@ -91,7 +93,11 @@ describe('Doc content consistency (isolated PostgreSQL)', () => {
   let migrationCount = 0;
   /** 自建文档作者 UUID，无真实身份、权限或消息资源接入。 */
   const actor = { id: randomUUID(), type: ActorType.HUMAN } as any;
-  const events = { create: jest.fn(async () => ({})) };
+  const events = {
+    create: jest.fn(async () => ({})),
+    persist: jest.fn(async () => ({})),
+    publish: jest.fn(),
+  };
   const routeHealth = { recheckSpace: jest.fn(async () => ({})) };
   /** 请求内容的原始 payload hash 是版本与当前 doc 的比较基准。 */
   const hash = (body: string) => createHash('sha256').update(body).digest('hex');
@@ -152,7 +158,7 @@ describe('Doc content consistency (isolated PostgreSQL)', () => {
 
   beforeAll(async () => {
     try {
-      admin = new DataSource(options(process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres', true));
+      admin = new DataSource(options(MAINTENANCE_DB_NAME, true));
       await admin.initialize(); // 不可达直接失败，不伪装 skip/pass。
       await admin.query(`CREATE DATABASE "${temporaryName}"`);
       created = true;

@@ -125,16 +125,11 @@ export default function AgentsPage() {
     staleTime: 30_000,
   });
 
-  /** 删除影响面弹窗分支（统一批 B 四细则）：
-   *  ① seatCount>0 → 追加「圆桌座位不会自动释放…」提示；
-   *  ② openTaskCount>0 → 追加「未完成任务不会自动改派」提示；
-   *  ③ 四项全 0 → 简化文案（不展示"0 条"冗余列表）；
-   *  ④ 接口失败/加载中 → 回退现文案（提示是增强不是门禁） */
+  /** 只统计当前可见的话题、消息与任务。请求失败时保留通用删除提示。 */
   const deletionImpactResolved = deletionImpact && !deletionImpactFailed ? deletionImpact : null;
   const hasAnyImpact =
     !!deletionImpactResolved &&
-    deletionImpactResolved.seatCount +
-      deletionImpactResolved.openTaskCount +
+    deletionImpactResolved.openTaskCount +
       deletionImpactResolved.messageCount +
       deletionImpactResolved.topicCount >
       0;
@@ -466,10 +461,9 @@ export default function AgentsPage() {
               : t('delete.description')}
           </DialogDescription>
         </DialogHeader>
-        {deletionImpactResolved && hasAnyImpact && (
+        {deletionImpactResolved && deletionImpactResolved.openTaskCount > 0 && (
           <ul className="-mt-1 list-disc space-y-1 px-6 text-sm text-muted-foreground">
-            {deletionImpactResolved.seatCount > 0 && <li>{t('delete.impactSeat')}</li>}
-            {deletionImpactResolved.openTaskCount > 0 && <li>{t('delete.impactTasks')}</li>}
+            <li>{t('delete.impactTasks')}</li>
           </ul>
         )}
         <DialogFooter>

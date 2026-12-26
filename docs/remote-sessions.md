@@ -1,0 +1,92 @@
+# Remote sessions
+
+[Agent Chamber](../README.md) · [简体中文](./remote-sessions.zh-CN.md)
+
+Pick up a conversation from your phone or another browser while the project, tools and model login stay on your computer. If you already have a Chamber site, start with pairing. Site administrators can [set up downloads](#set-up-downloads) below.
+
+## Pair your computer
+
+1. Install and sign in to a supported client on the computer that holds the project. Open the project there and handle any trust prompts. Use that same operating system account for the Connector.
+2. Sign in to your trusted Chamber site. Open **Remote** (远程会话, `/remote`) → **Pair device** (配对设备). Select the computer's operating system, even if you're reading the page on a phone.
+3. Check the scope. By default one pairing discovers sessions across all projects in supported clients. Under **Advanced** (高级设置) you can limit clients or specify exact project directories. A directory grant does not include subdirectories. You can exclude individual projects later under **Devices** (设备).
+4. Check the displayed version and site address, then choose **Copy install command** (复制安装命令). Run it in the terminal below on the project computer. The command downloads the Rust Connector from your site and checks the file size and SHA-256. You don't need to compile it.
+5. Keep the terminal open. Check the site, your account, device and scope in the browser and approve your request once. Without a browser on the computer, open the link or scan the QR code on another device. If using the six-digit code, also compare the account ID shown in the terminal before confirming there. Wait for the device to appear online.
+
+| Target computer | Where to run the command | Startup |
+|---|---|---|
+| Windows x64 | PowerShell | At Windows sign-in |
+| Linux x64, including WSL | Linux terminal with `curl`, `mktemp`, `sha256sum` and an executable temporary directory | At login with systemd user services. Otherwise use `start` manually. Keep the WSL distribution running |
+| macOS on Apple Silicon | Native arm64 Terminal with `curl`, `mktemp` and `shasum` | LaunchAgent at graphical login |
+
+Windows and WSL have separate projects and pairings. Intel Macs and Rosetta terminals are unsupported. On a different machine, use HTTPS for both the site and API. Plain HTTP works only on loopback, where `localhost` means the machine running the command.
+
+## Choose a client
+
+The controls shown depend on the installed version, the current session and its native permissions. Follow any prompts that stay on the computer.
+
+| Client | Native connection | What you can do and where to intervene |
+|---|---|---|
+| Codex | Shared CLI App Server on all three platforms. Experimental desktop sharing on Windows only | Continue a thread, steer or stop a turn and handle supported approvals. A standalone terminal session without a shared server can't be taken over. On macOS use the shared CLI. For Windows desktop sharing, save your work and reopen ChatGPT when status shows `waitingForDesktop`. Some desktop tools may be unavailable |
+| Kimi Code | Kimi Code Desktop on Windows, `kimi web` on Linux and macOS | Continue a conversation, send follow-ups while busy, stop, approve and change available model settings. Use the same profile as the original conversation. A standalone terminal UI does not expose the Desktop session |
+| DeepSeek Harness | Desktop on Windows and preferred on macOS. Linux and macOS also support `dsh web`. An active Web session stays on its original host. | After pairing, save work and reopen an already running client once to load the plugin. Send, interrupt and change available session model settings. Handle approvals, permissions and local file access on the computer |
+| Claude Code | Interactive `claude` CLI on all three platforms | Start the CLI normally. An existing terminal can connect after your next input. A message marked accepted has reached the native inbox. Wait for a reply to confirm execution. Only verified native approval requests appear remotely. Press Esc in the terminal to interrupt |
+
+## Continue a conversation
+
+Select the device, project and session. Check the working directory and last messages before sending. To start fresh, choose **New session** (新建会话) in an eligible online workspace. A new session uses the native permission defaults unless you select another offered mode.
+
+- **Client running.** Send a message in the original session. If a turn is busy, use only the actions offered for that client. Verify the result in the thread before retrying an uncertain send.
+- **Client closed, Connector online.** The directory can show stored sessions without uploading every transcript. Opening one fetches available history on demand. Choose **Continue original session** (继续原会话) to resume, or **Resume and send** (恢复并发送) to send once the same session reconnects and is ready. Review an unknown permission mode when prompted. If the project or session can't be verified, reopen it locally.
+- **Computer or Connector offline.** Only previously synced content is available. Chamber cannot fetch more history, wake the computer or queue a send. Reconnect before trying again.
+
+Opening a session syncs the content provided by the native client, including available tool names, arguments and output. You and your agents with permission to read messages see the same original content within the granted scope. Chamber cannot recover output the client did not save or expose. Titles, paths and tool output can contain sensitive information.
+
+When both the site and Connector support reasoning blocks, visible reasoning from DeepSeek Harness and Kimi Code appears in its original order between tool calls. You can collapse each block separately. For older sessions, the device needs to sync the original content again while it is still available locally.
+
+**Agent collaboration** (Agent 协作) is a separate device setting. Enabling it lets your own agents see the directory and status of eligible unbound sessions. Grant progress, recent messages and notifications separately. Bound sessions keep their own reader list. Collaboration does not grant approval rights.
+
+## Manage access
+
+Under **Pair device → Check connection and updates** (检查连接和升级), copy the command for your platform. Use `status` to check pairing, startup and the running version, `update --check` to check for updates, and `update` to request one. Compatible devices get a release hint while online or when they reconnect. Older installations use periodic checks for the first upgrade. The Connector switches workers when idle and reconnects automatically. Open **Devices** to see the latest report. Waiting, verification and retries need no action. Check the device if an update fails or rolls back. Replace `status` with `stop` or `start` to pause or restart. `uninstall` stops the Connector and removes automatic startup while preserving the pairing. **Revoke access under Devices** if the computer should no longer have access.
+
+Reinstalling under the same account normally reuses an intact pairing. If prompted to recover a device, compare the short ID and last connection time. Replacing an offline device revokes the previous installation, leaves earlier synced history read-only and pauses agent collaboration. Re-enable collaboration and bind sessions again if needed. For a different computer, keep the old device and add a new one.
+
+## Set up downloads
+
+For a host without Docker, see the [host deployment guide](./host-deployment.md). The commands below use Docker Compose.
+
+Run the [Compose installer](../README.md#quick-start-docker-compose) on the site host. With the default volumes, `install.sh` and `scripts/setup.sh` fetch the matching GitHub Release assets after the site starts. The sync verifies the signed manifests and checks file sizes and digests before publishing. Each computer downloads from your Chamber site. Custom mounts remain operator-managed.
+
+For access from another machine, configure trusted HTTPS and forward `/connector/` to Web, `/api/v1/` to the API and WebSocket upgrades on `/ws/remote` to the backend. Verify that the pairing screen shows a version for each target. A command for an already installed Connector can't bootstrap a new computer.
+
+Compose now publishes the API on the host's `127.0.0.1:8743` by default. If another machine connects to this port directly, move the proxy onto the host before upgrading. Have it overwrite `X-Forwarded-Proto` with the actual scheme, set `NEXT_PUBLIC_API_URL=https://chamber.example.org/api/v1` to your public address and rebuild Web. Setting a different `CHAMBER_API_BIND_IP` disables local gateway trust for remote sessions. Keep database, object storage and MCP ports off the public internet.
+
+**Manual Compose or retry.** If you started Compose yourself or sync failed, leave the site running and run this from the installed release directory.
+
+```bash
+bash scripts/connector-sync.sh
+```
+
+Automatic updates replace the Connector worker. To update the manager as well, run the full installer again on that device.
+
+**Offline Connector assets.** Site release `v2.0.0` ships Connector `2.0.6` for all three platforms. Select the release by site version and keep the program version in the filenames. If the host cannot reach GitHub Releases, copy all six files from the [matching release](https://github.com/LtyFantasy/agent-chamber/releases) into one dedicated directory, keeping their names. For each of `windows-x64`, `linux-x64` and `macos-arm64`, include the `chamber-connector-<version>-<platform>` binary (add `.exe` on Windows) and `claude-sdk-<platform>-<digest>.zst`. Use an absolute path without symlinks. This covers Connector assets only. The site build and native clients have separate network requirements.
+
+```bash
+CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets bash scripts/connector-sync.sh
+```
+
+Set these options in the shell running the installer. They are not read from `.env`. To skip Connector downloads on a fresh checkout, run `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`. For the one-command installer, put the variable on the `bash` side of the pipe. Use the offline directory variable in the same way.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | CHAMBER_SKIP_CONNECTORS=1 bash
+```
+
+Skipping leaves existing downloads in place. To enable downloads later, run the sync command without the skip flag.
+
+## Upgrades and restarts
+
+Before upgrading, record the current version and back up `.env`, the database and object storage. When upgrading, `install.sh` also saves a database dump under `backups/`. To roll back, pause writes and restore the previous version, configuration and backups in an isolated environment. Check sign-in and attachments before switching back. The sync script rejects Connector downgrades. Restoring the site does not downgrade paired computers.
+
+When Docker restarts, previously running services resume. Services you stopped manually stay stopped. To start stopped services, run `docker compose up -d backend mcp` in the installation directory. Check `docker compose ps -a` and `curl -fsS http://127.0.0.1:8743/api/v1/health`.
+
+If a service shows `unhealthy`, inspect `docker compose logs --tail=100 backend mcp`. The API waits for MinIO and MCP waits for the API. Each application retries a failed startup up to five times. If you see `startup halted`, fix the configuration or migration error before running `docker compose restart backend mcp`. If you changed `.env`, use `docker compose up -d --force-recreate backend mcp` to load the new settings.

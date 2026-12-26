@@ -897,6 +897,25 @@
       "visibilityPublic": "公开",
       "visibilityPrivate": "私有",
       "editorHint": "结构字段（可见性）仅创建者可修改"
+    },
+    "search": {
+      "label": "在当前看板找任务",
+      "placeholder": "任务标题、描述或完整 ID",
+      "clear": "返回看板",
+      "status": "任务状态",
+      "milestone": "里程碑",
+      "labels": "标签",
+      "scope": "{board} · {status}",
+      "empty": "当前筛选下无结果。",
+      "allStatuses": "查看全部状态",
+      "clearFilters": "清除筛选",
+      "resultCount": "匹配 {count} 项任务",
+      "updated": "更新于 {date}",
+      "previous": "上一页",
+      "next": "下一页",
+      "page": "{page} / {pages}",
+      "loaded": "已加载 {count} 项",
+      "leftResults": "任务已不再匹配当前筛选。"
     }
   },
   "docs": {
@@ -1121,112 +1140,103 @@
     },
     "bundle": {
       "export": {
-        "title": "导出当前空间快照（JSON）",
-        "editingTitle": "导出为服务器当前版本，不含未保存的编辑",
-        "failed": "导出失败，请重试",
-        "tooLarge": "该包超出 10MiB 请求体上限，无法经网页/API 回导，需拆分空间或走文件通道",
-        "zipFailed": "生成人类可读版失败，请重试",
-        "menu": {
-          "trigger": "导出",
-          "jsonLabel": "导出 bundle（JSON）",
-          "jsonDesc": "完整快照：全部文档 + 附件字节，可回导平台",
-          "zipLabel": "导出人类可读版（ZIP）",
-          "zipDesc": "docs 目录树 + 附件原文件，直接浏览"
-        },
-        "readme": {
-          "title": "%space%（人类可读导出）",
-          "exportedAt": "导出时间：%time%",
-          "docs": "文档：%count% 篇",
-          "attachments": "附件原文件：%count% 个",
-          "unpacked": "正文引用但未打包的附件：%count% 个（正文保留原引用，联网仍可访问）",
-          "linksRewritten": "正文中的附件链接已改写为相对路径，本地 Markdown 预览可直接显示图片",
-          "invalidTitle": "路径异常的文档",
-          "invalidHint": "以下文档原路径含 `..`、空段或反斜杠，已改名放入 `__invalid-path__/`：",
-          "invalidItem": "`%from%` → `%to%`",
-          "restoreHint": "本 ZIP 仅供阅读与搬运，**不可回导平台**；回导请使用「导出 bundle（JSON）」。"
-        }
+        "button": "导出 ZIP",
+        "title": "导出可阅读、可回导的 ZIP",
+        "editingTitle": "导出为服务器当前版本，不含未保存的编辑"
       },
       "import": {
-        "button": "导入 bundle",
-        "title": "从导出文件恢复文档",
+        "button": "导入备份",
+        "title": "从 ZIP 或历史 JSON 备份恢复",
         "disabledEditing": "编辑中，请先保存或取消当前编辑"
-      },
-      "cancel": "取消",
-      "done": "完成",
-      "backToSelect": "返回重选",
-      "retry": "重试",
-      "dialog": {
-        "title": "导入空间 bundle",
-        "description": "bundle 是平台导出的整包 JSON（文档 + 分类 + 路由 + 媒体）；逐篇上传 md 请用「批量上传」",
-        "selectFile": "选择 bundle 文件",
-        "noFileHint": "尚未选择文件（.json）",
-        "importing": "导入中...大空间可能需要 1-2 分钟",
-        "importingHint": "导入中请勿关闭；即使中断，重新导入同一文件是安全的",
-        "importingProgress": "导入中..."
-      },
-      "errors": {
-        "fileTooLargeToRead": "该文件超过 32 MB 读取上限，已拒绝读取",
-        "tooLarge": "该 bundle 超出服务端 10MiB 请求体上限，任何 HTTP/MCP 通道均无法回导，需拆分空间或联系运维走文件通道",
-        "invalidJson": "该文件不是合法的 JSON，无法解析",
-        "missingSpace": "该文件缺少空间信息，不是合法 bundle",
-        "unsupportedVersion": "不支持的 bundle 版本（仅支持 formatVersion 1 或 2）",
-        "docsNotArray": "该文件不是平台导出的 bundle"
-      },
+      }
+    },
+    "transfer": {
+      "title": "空间导入与导出",
+      "description": "导出可阅读、可回导的 ZIP，或导入 ZIP 与历史 JSON 备份。",
+      "backgroundHint": "可以关闭此面板，后台任务会继续。重新打开后可恢复最近的作业。",
+      "startExport": "创建 ZIP 导出",
+      "chooseFile": "选择 ZIP 或 JSON 文件",
+      "reselect": "重新选择原文件：{name}（{bytes} 字节）",
+      "resumeUpload": "继续上传",
+      "fileMismatch": "请重新选择名称和大小相同的原文件，继续此上传。",
+      "invalidCheckpoint": "无法使用当前上传进度，请先刷新作业再重试。",
+      "invalidFile": "请选择非空的 .zip 或 .json 文件。",
+      "requestFailed": "无法连接传输服务，请刷新此作业查看进度。",
+      "networkHint": "连接异常不会取消后台任务，也不代表作业失败。请先刷新，再决定是否新建作业。",
+      "recentFailed": "最近作业加载失败。",
+      "downloadFailed": "下载失败，请用“下载 ZIP”重试同一个导出。",
+      "itemsFailed": "逐项结果加载失败。",
+      "refresh": "刷新作业",
+      "download": "下载 ZIP",
+      "retryFailed": "重试失败项",
+      "newTransfer": "开始另一个传输",
+      "recent": "我的最近作业",
+      "refreshRecent": "刷新最近作业",
+      "loading": "加载中…",
+      "noRecent": "暂无最近作业。",
+      "source": "来源：{name}",
+      "sourceId": "来源空间 ID：{id}",
+      "sourceUnknown": "此历史 JSON 备份未记录来源空间 ID，来源 ID 未知。",
+      "target": "目标：{name}（{id}）",
+      "sourceVisibility": "来源可见性：{visibility}",
+      "targetVisibility": "目标可见性：{visibility}",
+      "differentSource": "此包来自其他空间，文档和附件 ID 将映射到当前目标空间。",
+      "documents": "文档：新增 {added} 篇，已有路径 {existing} 篇",
+      "structure": "分类：{categories} · 路由：{routes} · 已包含附件：{attachments}",
+      "references": "遗漏项：{omitted} · 包外引用：{external}",
+      "partial": "这是部分包，遗漏项不会被恢复，包外引用不会被抓取。",
+      "overwrite": "同时替换目标空间的名称、图例、可见性与设置（默认关闭）。",
+      "confirmImport": "确认导入",
+      "visibilityConfirmTitle": "确认更改目标空间可见性？",
+      "visibilityConfirm": "导入此空间元数据会把可见性从“{from}”改为“{to}”，是否继续？",
+      "receipts": "跨阶段处理项：成功 {succeeded} · 失败 {failed} · 总计 {total}",
+      "bytes": "已上传：{uploaded} 字节 · 已处理：{processed} 字节",
+      "failedOnly": "仅显示失败项",
+      "itemsPage": "第 {page}/{pages} 页 · 共 {total} 个匹配项",
+      "previous": "上一页",
+      "next": "下一页",
+      "close": "关闭",
       "visibility": {
         "open": "公开",
-        "private": "私有"
+        "private": "私密"
       },
-      "preview": {
-        "sourceMismatch": "来源空间「{source}」与当前空间「{target}」不同名，请确认这是要恢复的那份包",
-        "notDeleting": "导入只新增/覆盖包内文档，不会删除包外已有文档",
-        "mediaBroken": "{count} 个媒体文件未打包，这些图片回导后将是断链，本页面不提供补取",
-        "emptyBundle": "该 bundle 不含文档",
-        "coverageLoading": "正在核对覆盖范围...",
-        "coverageUnknown": "无法核对覆盖范围；请「返回重选」后再选一次，或稍后重试",
-        "coverageExact": "将写入 {total} 篇，其中 {overwrite} 篇覆盖已有内容",
-        "coverageAtLeast": "将写入 {total} 篇，至少覆盖 {overwrite} 篇已有内容（空间共 {spaceTotal} 篇，仅核对前 {checked} 篇）",
-        "counts": "分类 {categories} · 路由 {routes} · 文档 {docs} · 媒体 {media}（跳过 {mediaSkipped}） · 未打包附件 {mediaOmitted}",
-        "source": "来源空间：{name}",
-        "exportedAt": "导出时间：{time}",
-        "formatVersion": "格式版本：v{version}",
-        "concurrency": "若他人正在编辑同篇文档，其保存会覆盖本次导入的该篇正文，重新导入可复原"
+      "kind": {
+        "export": "导出",
+        "import": "导入"
       },
-      "overwrite": {
-        "label": "同时覆盖空间元信息（名称 / 图例 / settings / 可见性）",
-        "scopeTitle": "勾选后的真实写范围：",
-        "scopeName": "名称、图例（整字段替换）",
-        "scopeSettings": "settings 整对象替换（原有键全部丢失）",
-        "scopeVisibility": "可见性可能被改为包内值",
-        "visibilityChange": "可见性：当前 {from} → 导入后 {to}",
-        "visibilityConfirmTitle": "将修改空间可见性",
-        "visibilityConfirmDesc": "当前 {from} → 导入后 {to}。确认继续吗？",
-        "confirm": "确认导入",
-        "confirmDanger": "确认导入（覆盖 {overwrite} 篇）",
-        "confirmDangerAtLeast": "确认导入（覆盖 ≥{overwrite} 篇）"
-      },
-      "result": {
-        "title": "导入结果",
-        "emptyDocs": "该 bundle 不含文档",
-        "docsSection": "文档",
-        "categoriesSection": "分类",
-        "routesSection": "路由",
-        "mediaSection": "媒体",
-        "spaceMetaSection": "空间元信息",
-        "created": "新建",
-        "updated": "更新",
-        "unchanged": "未变化",
+      "status": {
+        "uploading": "等待上传",
+        "queued": "排队中",
+        "running": "进行中",
+        "awaiting_confirmation": "等待确认",
+        "completed": "已完成",
+        "completed_with_errors": "完成但有失败项",
         "failed": "失败",
-        "reused": "复用",
-        "skipped": "跳过",
-        "spaceMetaUpdated": "已覆盖",
-        "spaceMetaSkipped": "未改动",
-        "failuresTitle": "未导入项（{count}）",
-        "failuresHint": "未导入项在正文中将显示为断链/缺失；重新导入同一文件即可修复，不会产生重复"
+        "expired": "已过期"
       },
-      "error": {
-        "partialWarning": "失败可能发生在部分内容已写入之后；重新导入同一文件是安全的（幂等）",
-        "fallback": "导入请求失败"
-      }
+      "phase": {
+        "upload": "上传",
+        "validate": "校验包",
+        "snapshot": "获取文档快照",
+        "attachments": "附件",
+        "archive": "生成 ZIP",
+        "categories": "分类",
+        "documents": "文档",
+        "bind_attachments": "绑定附件",
+        "routes": "路由",
+        "space_meta": "空间元数据",
+        "done": "结束"
+      },
+      "itemStatus": {
+        "pending": "待处理",
+        "succeeded": "成功",
+        "failed": "失败",
+        "skipped": "已跳过"
+      },
+      "referencesHint": "遗漏项不会被恢复，包外引用不会被抓取。",
+      "cancel": "取消",
+      "noItems": "暂无匹配的逐项结果。",
+      "retryExport": "重试导出"
     }
   },
   "monitoring": {

@@ -45,6 +45,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './pending/_temp-db';
@@ -64,7 +65,9 @@ const ACTOR_ID = 'e0e0e0e0-0000-4000-8000-0000000000a2';
  * snippet 通道判别用的长正文填充（左右各一份 ⇒ ±150 窗口**两侧都被裁** ⇒ trgm 通道
  * 必产 `…` 省略标记；ts 通道（ts_headline）不产 U+2026）
  */
-const SNIPPET_FILLER = 'unrelated filler about travel reimbursements and office supplies. '.repeat(4);
+const SNIPPET_FILLER = 'unrelated filler about travel reimbursements and office supplies. '.repeat(
+  4,
+);
 
 /**
  * fixture：五条 doc（各 1 section），覆盖五种召回形态
@@ -114,7 +117,7 @@ const DOCS = {
   },
 } as const;
 
-describe('中文检索端到端（真 PG · 迁移链临时库）', () => {
+describeTempDb('中文检索端到端（真 PG · 迁移链临时库）', () => {
   let handle: TempDbHandle;
   let service: DocSearchService;
   jest.setTimeout(300_000);
@@ -124,7 +127,6 @@ describe('中文检索端到端（真 PG · 迁移链临时库）', () => {
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('searchcjk');
-    if (!handle.available) return;
 
     await db().query(
       `INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`,
@@ -156,15 +158,13 @@ describe('中文检索端到端（真 PG · 迁移链临时库）', () => {
     await destroyMigrationChainTempDb(handle);
   });
 
-  const search = async (q: string) =>
-    (await service.search([SPACE_ID], { q, limit: 20 })).hits;
+  const search = async (q: string) => (await service.search([SPACE_ID], { q, limit: 20 })).hits;
 
   // ══════════════════════════════════════════════════════════════════════
   // ① AND→OR 召回增益（改造前「中文搜不到」的机理与修复的实证）
   // ══════════════════════════════════════════════════════════════════════
 
   it('① AND→OR 召回增益：朴素 `plainto_tsquery` 对单字化向量恒零命中，编译产物 OR 链召回目标节', async () => {
-    if (!handle.available) return;
     const q = '端口映射失效排查';
     const compiled = compileQuery(q);
     expect(compiled.isEmpty).toBe(false);
@@ -200,7 +200,6 @@ describe('中文检索端到端（真 PG · 迁移链临时库）', () => {
   });
 
   it('① 补充：部分命中被召回，只共享 1 个 bigram 的被 K-gate 拒（门的粒度 = 不同 bigram 计数）', async () => {
-    if (!handle.available) return;
     // 「端口不可达」= 5 CJK 字 ⇒ 缺省 K=2：
     // - docker 节含「不可达」⇒ 命中 `不-可`、`可-达` 两个 bigram ⇒ 过门并被召回
     // - ops 节只共享 `端-口` 一个 bigram ⇒ **被门拒**（过地板也不过门 = 有意收窄）
@@ -220,8 +219,6 @@ describe('中文检索端到端（真 PG · 迁移链临时库）', () => {
   // ══════════════════════════════════════════════════════════════════════
 
   it('② cd 排序：命中 bigram 越多分越高；单点尺度与章节长度无关（W1≥2 的结构性原因）', async () => {
-    if (!handle.available) return;
-
     // 三个临时章节（测完即删）：
     // - singleShort / singleLong：**同一单一 bigram 命中集**，长度差 20 倍（验长度无关）
     // - triple：3 个 bigram（端-口 / 口-映 / 映-射）
@@ -291,8 +288,6 @@ describe('中文检索端到端（真 PG · 迁移链临时库）', () => {
   // ══════════════════════════════════════════════════════════════════════
 
   it('③ CJK snippet：命中行走 ts_headline 通道且产物经 cleanup（无双空格/无标记残留/不泄漏单字化表示）', async () => {
-    if (!handle.available) return;
-
     const hits = await search('端口映射失效排查');
     const hit = hits.find((h) => h.docId === DOCS.ops.docId);
     expect(hit).toBeDefined();
@@ -317,13 +312,16 @@ describe('中文检索端到端（真 PG · 迁移链临时库）', () => {
   // ══════════════════════════════════════════════════════════════════════
 
   it('④ snippet 通道判别：ts 命中行走 ts_headline，纯 trgm 命中行走 ±150 窗口（判别钉本体 + 省略标记）', async () => {
-    if (!handle.available) return;
-
     // 判别钉本体 = 私有方法调用序（`buildHit` 的 `tsMatched` 分支）：
     // 只断言"片段长什么样"不足以抓住"ts 行被误判成 trgm"这一方向的静默降级
     // （±150 窗口在长正文上也给得出看起来合理的片段），故直接钉调用面。
     const internal = service as unknown as {
-      buildTsHeadlineSnippet: (docId: string, position: number, compiled: unknown, q: string) => Promise<unknown>;
+      buildTsHeadlineSnippet: (
+        docId: string,
+        position: number,
+        compiled: unknown,
+        q: string,
+      ) => Promise<unknown>;
     };
     const spy = jest.spyOn(internal, 'buildTsHeadlineSnippet');
     let hits: Awaited<ReturnType<typeof search>>;

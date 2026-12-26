@@ -7,7 +7,8 @@ import { UnifiedActor } from '../types/actor.types';
 import { OwnerProxyService } from '../services/owner-proxy.service';
 import { ActorType, UserRole, TaskStatus } from '@agent-chamber/shared';
 import { Logger } from '@nestjs/common';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
+import { PermissionService } from '../services/permission.service';
 
 /**
  * TaskPolicy 单测矩阵（F4-2 加固后的形状）。
@@ -108,6 +109,34 @@ describe('TaskPolicy', () => {
     );
   };
 
+  it('keeps the facade, list reload and Board policy on the supplied transaction manager', async () => {
+    const board = makeBoard();
+    const actor = makeActor();
+    const task = makeTask();
+    const transactionChain = {
+      withDeleted: jest.fn().mockReturnThis(),
+      leftJoinAndSelect: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      getOne: jest.fn().mockResolvedValue({ id: task.listId, boardId: board.id, board }),
+    };
+    const transactionRepo = { createQueryBuilder: jest.fn(() => transactionChain) };
+    const manager = { getRepository: jest.fn(() => transactionRepo) } as unknown as EntityManager;
+    boardPolicy.can.mockResolvedValue(true);
+    const facade = new PermissionService(
+      {} as never,
+      boardPolicy,
+      {} as never,
+      policy,
+      {} as never,
+    );
+    await facade.ensureCan(task, actor, 'write', undefined, manager);
+    expect(manager.getRepository).toHaveBeenCalledWith(BoardList);
+    expect(listRepo.createQueryBuilder).not.toHaveBeenCalled();
+    expect(transactionChain.addSelect).toHaveBeenCalledWith('board.deletedAt');
+    expect(boardPolicy.can).toHaveBeenCalledWith(actor, board, 'write', manager);
+  });
+
   describe('定主键重载形状（S-N1 死代码坑守卫）', () => {
     it('重载带 withDeleted + addSelect(board.deletedAt)：否则软删板分支永不触发', async () => {
       mockList();
@@ -201,7 +230,7 @@ describe('TaskPolicy', () => {
       const actor = makeActor({ id: 'member-1' });
 
       await expect(policy.can(actor, makeTask(), 'read')).resolves.toBe(true);
-      expect(boardPolicy.can).toHaveBeenCalledWith(actor, expect.anything(), 'read');
+      expect(boardPolicy.can).toHaveBeenCalledWith(actor, expect.anything(), 'read', undefined);
     });
 
     it('OPEN 软删板外人 read 仍允许（OPEN 语义不变）', async () => {
@@ -267,7 +296,12 @@ describe('TaskPolicy', () => {
       expect(result).toBe(true);
       // 只查一次（write）；再查一次 read 是纯浪费且掩盖"board write ⇒ read"的蕴含关系
       expect(boardPolicy.can).toHaveBeenCalledTimes(1);
-      expect(boardPolicy.can).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'write');
+      expect(boardPolicy.can).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        'write',
+        undefined,
+      );
     });
 
     it('write delegates owner proxy to BoardPolicy (no duplicate query)', async () => {
@@ -333,7 +367,11 @@ describe('TaskPolicy', () => {
         'delete',
       );
       expect(result).toBe(true);
-      expect(ownerProxy.isOwnerProxy).toHaveBeenCalledWith('creator-1', expect.anything());
+      expect(ownerProxy.isOwnerProxy).toHaveBeenCalledWith(
+        'creator-1',
+        expect.anything(),
+        undefined,
+      );
     });
 
     it('non-owner human cannot delete others task', async () => {

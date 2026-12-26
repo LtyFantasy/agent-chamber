@@ -270,8 +270,21 @@ describe('TaskHygieneHintProvider', () => {
         code: TASK_HINT.DONE_WITHOUT_REPORT,
         status: 'suggestion',
         resourceKey: 'task-1',
-        data: { taskId: 'task-1', commentCount: 0, docLinkCount: 0 },
+        data: {
+          taskId: 'task-1',
+          commentCount: 0,
+          docLinkCount: 0,
+          // tool-only：只给候选工具，不给半成品参数（结果证据必须由调用方提供）
+          suggestedTool: 'report_task_result',
+        },
       });
+      // data = 领域声明键 + 可选动作键（suggestedParams 刻意缺席）
+      expect(Object.keys(candidates[0].data ?? {}).sort()).toEqual([
+        'commentCount',
+        'docLinkCount',
+        'suggestedTool',
+        'taskId',
+      ]);
     });
 
     it('toStatus 的 ci 判定：`DONE` / `Done` 一样命中', async () => {
@@ -339,6 +352,8 @@ describe('TaskHygieneHintProvider', () => {
         resourceKey: 'task-1',
         data: { taskId: 'task-1' },
       });
+      // 本码没有可执行下一步 ⇒ 不造动作键（无 action:none 占位）
+      expect(Object.keys(candidates[0].data ?? {}).sort()).toEqual(['taskId']);
     });
 
     it('任务非 done → 空候选（不打扰进行中的任务）', async () => {
@@ -411,12 +426,17 @@ describe('TaskHygieneHintProvider', () => {
             { id: 'd-1', title: '下游一', status: TaskStatus.IN_PROGRESS },
             { id: 'd-2', title: '下游二', status: TaskStatus.TODO },
           ],
+          // 可直接调用：只读原子工具的 id 参数
+          suggestedTool: 'task_controller_find_dependents',
+          suggestedParams: { id: 'task-1' },
         },
       });
-      // **data 键集封闭**：消费方只读这里（结构化值），不解析 message
+      // **data = 领域声明键 + 可选动作键**：消费方只读这里（结构化值），不解析 message
       expect(Object.keys(candidate.data ?? {}).sort()).toEqual([
         'dependencyType',
         'dependents',
+        'suggestedParams',
+        'suggestedTool',
         'taskId',
         'toStatus',
         'totalCount',
@@ -772,12 +792,17 @@ describe('TaskHygieneHintProvider', () => {
               matchedBy: 'tier1',
             },
           ],
+          // 可直接调用：batch_get_tasks 的 ids = 本次回显的命中卡
+          suggestedTool: 'batch_get_tasks',
+          suggestedParams: { ids: ['t-1'] },
         },
       });
-      // **信封 data 键集封闭**：消费方只读这里（不解析 message）
+      // **data = 领域声明键 + 可选动作键**：消费方只读这里（不解析 message）
       expect(Object.keys(candidate.data ?? {}).sort()).toEqual([
         'boardId',
         'matches',
+        'suggestedParams',
+        'suggestedTool',
         'taskId',
         'totalCount',
       ]);

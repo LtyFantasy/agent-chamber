@@ -35,7 +35,7 @@
  * ③ 已删 agent 再调 deletion-impact → 404（findOne 软删判空）。
  *
  * 与 docspace-idempotency.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres，
- * PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按 FK 依赖逆序硬删兜底清理。
+ * PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按 FK 依赖逆序硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
@@ -65,23 +65,15 @@ import { BoardList } from '../src/database/entities/board-list.entity';
 import { Task } from '../src/database/entities/task.entity';
 import { RoundtableSeat } from '../src/database/entities/roundtable-seat.entity';
 import { User } from '../src/database/entities/user.entity';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据（清理范围） */
 const RUN = `del-impact-${Date.now()}`;
 
-describe('Agent 删除影响面 + 事务化吊销 Key — 真实 PG 集成', () => {
+describeDb('Agent 删除影响面 + 事务化吊销 Key — 真实 PG 集成', () => {
   let ds: DataSource;
   let service: AgentService;
-  let dbAvailable = false;
 
   /** 本次运行创建的实体 id（afterAll 按 FK 依赖逆序清理） */
   const created: {
@@ -110,15 +102,7 @@ describe('Agent 删除影响面 + 事务化吊销 Key — 真实 PG 集成', () 
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[agent-deletion-impact e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 与生产同构直连：AgentService 三 repo（agent / apiKey / roundtableSeat）
     service = new AgentService(
@@ -143,7 +127,6 @@ describe('Agent 删除影响面 + 事务化吊销 Key — 真实 PG 集成', () 
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）
     for (const id of created.seatIds) await ds.getRepository(RoundtableSeat).delete({ id });
     for (const id of created.taskIds) await ds.getRepository(Task).delete({ id });
@@ -165,8 +148,6 @@ describe('Agent 删除影响面 + 事务化吊销 Key — 真实 PG 集成', () 
   }, 30000);
 
   it('deletion-impact 四计数口径正确（含 seatCount jsonb 路径）+ 删除后 Key 吊销 + 再查 404', async () => {
-    if (!dbAvailable) return;
-
     // ── 1. 建 owner user + agent（actor + agents 行 + api_key 行）──
     // agents.owner_id 有物理 FK → users（onDelete RESTRICT），必须建真实 user 行；
     // users.id = actors.id（PrimaryColumn），需先建 HUMAN actor；role 用 EDITOR
@@ -320,13 +301,16 @@ describe('Agent 删除影响面 + 事务化吊销 Key — 真实 PG 集成', () 
     );
     created.seatIds.push(removedSeat.id);
 
-    // ── 6. 调 deletion-impact 断言四计数（jsonb 路径真实 SQL 生成验证，铁律 #23）──
+    // ── 6. 调 deletion-impact 断言可用模块计数（jsonb 路径真实 SQL 生成验证，铁律 #23）──
     const impact = await service.getDeletionImpact(agent.id);
     expect(impact).toEqual({
       openTaskCount: 1, // done 任务被排除
       messageCount: 1,
       topicCount: 1,
-      seatCount: 1, // removed 座位被排除
+    });
+    expect(impact).not.toHaveProperty('seatCount');
+    expect(await ds.getRepository(RoundtableSeat).findOneBy({ id: seat.id })).toMatchObject({
+      status: seat.status,
     });
 
     // ── 7. 删除 agent → 断言 Key 已吊销（revokedAt + revokedReason，A3-1）──

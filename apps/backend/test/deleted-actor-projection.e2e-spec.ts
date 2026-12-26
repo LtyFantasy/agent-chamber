@@ -37,7 +37,7 @@
  * ④ 未删状态对照：deletedAt 恒 null。
  *
  * 与 agent-deletion-impact.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres
- * （localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按 FK
+ * （localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按 FK
  * 依赖逆序硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -60,25 +60,17 @@ import { Board } from '../src/database/entities/board.entity';
 import { Task } from '../src/database/entities/task.entity';
 import { RoundtableSeat } from '../src/database/entities/roundtable-seat.entity';
 import { User } from '../src/database/entities/user.entity';
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** system 哨兵固定 UUID（roundtable.service 播种，公告通道 join 的 actor） */
 const SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
 
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
-
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `proj-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-describe('已删除 Actor 消息/参与者投影语义 — 真实 PG 集成', () => {
+describeDb('已删除 Actor 消息/参与者投影语义 — 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let topicService: TopicService;
   let agentService: AgentService;
 
@@ -106,15 +98,7 @@ describe('已删除 Actor 消息/参与者投影语义 — 真实 PG 集成', ()
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[deleted-actor-projection e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 与生产同构直连：ActorProfileService 三 repo（actor / agent / user）——
     // 投影语义的唯一收口点（R1），TopicService 其余依赖用空 mock（本套件
@@ -162,7 +146,6 @@ describe('已删除 Actor 消息/参与者投影语义 — 真实 PG 集成', ()
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）
     for (const id of created.messageIds) await ds.getRepository(Message).delete({ id });
     for (const id of created.participantIds) {
@@ -310,8 +293,6 @@ describe('已删除 Actor 消息/参与者投影语义 — 真实 PG 集成', ()
   }
 
   it('消息列表投影：软删 agent 真名保留 + senderType=agent + deletedAt 非空（未删对照 null）', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createOwnerAndAgent();
     const { msg } = await createTopicWithData(agent);
 
@@ -352,8 +333,6 @@ describe('已删除 Actor 消息/参与者投影语义 — 真实 PG 集成', ()
   }, 30000);
 
   it('topic 详情 participants：软删 agent 带 deletedAt + 名字保留 + 不含 system 哨兵', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createOwnerAndAgent();
     const { topic } = await createTopicWithData(agent);
 

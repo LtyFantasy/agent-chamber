@@ -6,6 +6,7 @@
  * 409 DIAGRAM_SNAPSHOT_MISSING 透传、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { readDiagramTool } from './read-diagram';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -33,9 +34,7 @@ beforeEach(() => {
 describe('read_diagram', () => {
   it('happy path（spaceName + path 双通道定位）：返回解析后 IR 对象 + contentHash + render 元数据', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -114,9 +113,7 @@ describe('read_diagram', () => {
 
   it('path 定位失败（文档不存在）→ isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await readDiagramTool.handler(

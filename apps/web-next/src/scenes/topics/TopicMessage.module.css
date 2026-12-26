@@ -1,0 +1,103 @@
+.row {
+  --message-tone: var(--color-message-neutral);
+  --message-text: var(--color-ink2);
+}
+
+.row[data-message-type='status_update'] {
+  --message-tone: var(--color-message-update);
+  --message-text: var(--color-message-update-text);
+}
+
+.row[data-message-type='proposal'] {
+  --message-tone: var(--color-message-proposal);
+  --message-text: var(--color-message-proposal-text);
+}
+
+.row[data-message-type='vote'] {
+  --message-tone: var(--color-message-vote);
+  --message-text: var(--color-message-vote-text);
+}
+
+.row[data-message-type='task'] {
+  --message-tone: var(--color-message-task);
+  --message-text: var(--color-message-task-text);
+}
+
+.row[data-message-type='artifact'] {
+  --message-tone: var(--color-message-artifact);
+  --message-text: var(--color-message-artifact-text);
+}
+
+.row[data-message-type='system'] {
+  --message-tone: var(--color-message-warning);
+  --message-text: var(--color-message-warning-text);
+}
+
+.bubble {
+  border-color: color-mix(in srgb, var(--message-tone) 30%, var(--color-line));
+  background: color-mix(in srgb, var(--message-tone) 8%, var(--color-paper));
+  color: var(--message-text);
+}
+
+.bubble strong {
+  color: color-mix(in srgb, var(--message-text) 74%, var(--color-ink));
+  font-weight: var(--font-weight-semibold);
+}
+
+.typeLabel {
+  border-color: color-mix(in srgb, var(--message-tone) 32%, transparent);
+  background: color-mix(in srgb, var(--message-tone) 7%, var(--color-paper));
+  color: var(--message-text);
+}
+
+.typeLabel::before {
+  content: '';
+  width: 0.25rem;
+  height: 0.25rem;
+  background: var(--message-tone);
+  transform: rotate(45deg);
+}
+
+.preview {
+  overflow: hidden;
+  mask-image: linear-gradient(var(--color-pure-black) calc(100% - 20px), transparent);
+}
+
+/* 读屏预览固定锚定，避免游离节点按静态位置绝对定位后撑出祖先滚动区。 */
+.previewText {
+  position: fixed;
+  top: 0;
+  left: 0;
+}
+
+.toggle {
+  color: var(--message-text);
+}
+
+.toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+details[open] > .toggle > svg {
+  transform: rotate(-90deg);
+}
+
+.toggle::-webkit-details-marker {
+  display: none;
+}
+
+/* <sm 的触控目标统一到 44px 高；桌面保持原有密度。图标按钮由 IconButton 自身 h-11/sm:h-8 承担。 */
+@media (max-width: 639.98px) {
+  .toggle,
+  .copyId {
+    min-height: 2.75rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .toggle,
+  .copyId {
+    min-height: 2.75rem;
+  }
+}

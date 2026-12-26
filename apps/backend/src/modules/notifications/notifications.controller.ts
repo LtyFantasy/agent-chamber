@@ -164,11 +164,7 @@ export class NotificationsController {
       'clientRequestId (after backing off) to actually send again. The same key with a different ' +
       'text/link is refused with HTTP 409/code 9002. ' +
       'This deployment may have notifications disabled entirely: then every call returns ' +
-      'delivered=0/reason=notify_disabled. APPROVALS AND SAFETY VALVES: roundtable approval ' +
-      'requests and safety-valve trips are NOT pushed yet (a future roundtable batch — the ' +
-      'platform currently cannot notify you about them at all), and an agent PARKED waiting for ' +
-      'an approval cannot call this endpoint at all (its process is blocked on the reverse RPC). ' +
-      'Do not expect this endpoint to substitute for approval notifications.',
+      'delivered=0/reason=notify_disabled.',
   })
   @ApiResponse({
     status: 200,

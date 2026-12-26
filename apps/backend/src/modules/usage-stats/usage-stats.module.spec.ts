@@ -11,6 +11,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ApiUsageStatsHourly } from '../../database/entities/api-usage-stats-hourly.entity';
 import { User } from '../../database/entities/user.entity';
+import { MaintenanceDataSourceLane } from '../../database/maintenance-data-source';
 import { ApiUsageController } from './api-usage.controller';
 import { ApiUsageQueryService } from './api-usage-query.service';
 import { UsageEventsController } from './usage-events.controller';
@@ -41,6 +42,17 @@ describe('UsageStatsModule DI wiring', () => {
     expect(providers).toContain(UsageStatsBufferService);
     expect(providers).toContain(ApiUsageQueryService);
     expect(providers).toContain(UsageStatsRetentionService);
+  });
+
+  it('providers 注册维护连接 lane 的进程内单例（缺失 ⇒ 清理服务 DI 运行时炸）', () => {
+    const providers = (Reflect.getMetadata('providers', UsageStatsModule) ?? []) as Array<{
+      provide?: unknown;
+      useFactory?: unknown;
+    }>;
+    const laneProvider = providers.find((p) => p?.provide === MaintenanceDataSourceLane);
+    // 必须是 factory provider：lane 需要运行时 DataSource 的 options 才能派生维护档
+    expect(laneProvider).toBeDefined();
+    expect(typeof laneProvider?.useFactory).toBe('function');
   });
 
   it('不得重复注册 ScheduleModule.forRoot()（imports 只有 forFeature 一项）', () => {

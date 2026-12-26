@@ -38,6 +38,7 @@
  *   □ 修复 Bug 见 change-checklists.md §8
  * =============================================================================
  */
+import { isRoundtableEnabled } from './common/roundtable-availability';
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { MEMORY_FEATURE_ENABLED } from '@agent-chamber/shared';
 import { ConfigModule } from '@nestjs/config';
@@ -82,6 +83,7 @@ import { SearchModule } from './modules/search/search.module';
 import { WebhookModule } from './modules/webhook/webhook.module';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { RoundtableModule } from './modules/roundtable/roundtable.module';
+import { RemoteModule } from './modules/remote/remote.module';
 import { DownloadsModule } from './modules/downloads/downloads.module';
 import { AttachmentModule } from './modules/attachments/attachment.module';
 import { HealthModule } from './health/health.module';
@@ -161,10 +163,12 @@ import { HINT_FACT_PROVIDERS } from './modules/hints/hint.interceptor';
     MonitoringModule,
     // 圆桌模式（M1 计划阶段 3）：WS 控制面（/ws/runner）+ runner 注册表 + 座位管理
     // REST + 注入管线（@OnEvent('event.created') 触发，见 roundtable.service.ts）
-    RoundtableModule,
+    ...(isRoundtableEnabled() ? [RoundtableModule] : []),
+    // 仅人类 JWT 的私有会话；设备独立认证 /ws/remote，与 Agent Key 和 Runner 分离。
+    RemoteModule,
     // 下载分发（M1「最后一公里」P2）：公开提供 install-runner.sh / runner bundle / 对接指南，
     // 供 curl | bash 一键安装链路使用；无 DB 依赖、全 @Public()
-    DownloadsModule,
+    ...(isRoundtableEnabled() ? [DownloadsModule] : []),
     // MinIO 媒体附件（P0）：上传代理校验链 + 全鉴权读取 + 配额事务，
     // 见 modules/attachments/（plan wiccan-carnage-rocket）
     AttachmentModule,

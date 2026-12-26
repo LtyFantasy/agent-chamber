@@ -18,10 +18,13 @@ export {
 export { RecallMemoryDto } from './recall.dto';
 export {
   MemoryViewDetailParamsDto,
+  MemoryViewGroupParamsDto,
   MemoryViewHistoryParamsDto,
   MemoryViewRelationsParamsDto,
   MemoryViewRepresentationParamsDto,
   QueryMemoryViewGraphDto,
+  QueryMemoryViewGroupDirectoryDto,
+  QueryMemoryViewGroupDto,
   QueryMemoryViewHistoryDto,
   QueryMemoryViewRelationAdvisoriesDto,
   QueryMemoryViewRelationsDto,

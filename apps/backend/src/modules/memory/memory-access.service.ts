@@ -77,6 +77,7 @@ import { In, Repository } from 'typeorm';
 import {
   ErrorCode,
   MEMORY_BINDING_TYPE,
+  TopicKind,
   MEMORY_FORMATION_STATE,
   MEMORY_NOMINATION_STATUS,
   UserRole,
@@ -431,8 +432,10 @@ export class MemoryAccessService {
     id: string,
   ): Promise<Topic | Board | DocSpace | null> {
     switch (type) {
-      case 'topic':
-        return this.topicRepo.findOne({ where: { id } });
+      case 'topic': {
+        const topic = await this.topicRepo.findOne({ where: { id } });
+        return topic?.kind === TopicKind.ROUNDTABLE ? null : topic;
+      }
       case 'board':
         return this.boardRepo.findOne({ where: { id } });
       case 'docSpace':
@@ -569,7 +572,9 @@ export class MemoryAccessService {
     const message = cache.messages.get(ref.id);
     if (!message) return { visible: false, currentVersionHash: null };
     const topic = cache.topics.get(message.topicId);
-    if (!topic) return { visible: false, currentVersionHash: null };
+    if (!topic || topic.kind === TopicKind.ROUNDTABLE) {
+      return { visible: false, currentVersionHash: null };
+    }
     return { visible: isVisibleIn(topic.id, topicIds), currentVersionHash: null };
   }
 
@@ -663,6 +668,7 @@ export class MemoryAccessService {
       .getMany();
 
     const byMemoryId = new Map<string, MappedLedgerRow>();
+    const ambiguousIds = new Set<string>();
     let hasCommitted = false;
     let hasInFlight = false;
 
@@ -684,7 +690,8 @@ export class MemoryAccessService {
         sourceRefs: row.sourceRefs ?? [],
         engineMemoryIds: ids,
       };
-      for (const memoryId of ids) {
+      for (const memoryId of new Set(ids)) {
+        if (ambiguousIds.has(memoryId)) continue;
         if (byMemoryId.has(memoryId)) {
           // 冲突 ⇒ fail-closed + warn：宁可把这条过滤掉（记 unmapped），也不指向不确定的行
           logger.warn(
@@ -692,6 +699,7 @@ export class MemoryAccessService {
               'excluding it from the mapping (fail-closed)',
           );
           byMemoryId.delete(memoryId);
+          ambiguousIds.add(memoryId);
           continue;
         }
         byMemoryId.set(memoryId, projected);

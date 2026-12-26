@@ -51,6 +51,8 @@ export class CreateDocRouteDto {
   intent: string;
 
   @ApiPropertyOptional({
+    type: String,
+    nullable: true,
     description: '路由分组（可空），如 "architecture"、"troubleshooting"',
     example: 'architecture',
     maxLength: 100,
@@ -68,6 +70,8 @@ export class CreateDocRouteDto {
   primaryDocId: string;
 
   @ApiPropertyOptional({
+    type: String,
+    nullable: true,
     description: '主文档定位锚点（doc_sections.heading_path 精确匹配；可空 = 文档级跳转）',
     example: '## 4. 实施步骤',
     maxLength: 512,
@@ -78,6 +82,8 @@ export class CreateDocRouteDto {
   primaryHeadingPath?: string;
 
   @ApiPropertyOptional({
+    type: String,
+    nullable: true,
     description: '次文档 ID（可空；看完主文档后需要再看时跳转）',
     example: '5f3d1b2a-0000-4000-8000-000000000002',
   })
@@ -86,6 +92,8 @@ export class CreateDocRouteDto {
   secondaryDocId?: string;
 
   @ApiPropertyOptional({
+    type: String,
+    nullable: true,
     description: '次文档定位锚点（可空）',
     example: '## 5. 关键设计决策',
     maxLength: 512,
@@ -96,6 +104,8 @@ export class CreateDocRouteDto {
   secondaryHeadingPath?: string;
 
   @ApiPropertyOptional({
+    type: String,
+    nullable: true,
     description: '代码入口（仓库内相对路径；Service 层校验：≤512、禁绝对路径与 `..` 段）',
     example: 'apps/backend/src/modules/docspace/doc.service.ts',
     maxLength: 512,

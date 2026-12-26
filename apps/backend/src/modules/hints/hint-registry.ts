@@ -11,13 +11,14 @@
  * [代码职责]
  *   - `HintDefinition`：单条元数据记录（见字段注释，含阶段二预留钩子）。
  *   - 七张记录表：`DOC_HINT_DEFINITIONS`（docspace 18 码）、`MEMORY_HINT_DEFINITIONS`
- *     （memory formation 子态 13 码，由 {@link MEMORY_HINT_CODES} 派生）、
+ *     （memory formation 子态码表，由 {@link MEMORY_HINT_CODES} 派生——**条数以该数组为准，
+ *     勿在注释里写死数字**，它已多次漂移）、
  *     `MEMORY_NOMINATION_DEFINITIONS`（memory_nomination_suggested 1 码，**独立显式条目**
  *     ——它不是 formation 子态，不进派生数组）、**`MEMORY_USAGE_DEFINITIONS`（cursor_reset_required
  *     1 码，独立 `memory_read` family）**、`TASK_HYGIENE_DEFINITIONS`（task 纪律族
- *     4 码）、`BOARD_DIGEST_DEFINITIONS`（board digest 截断 1 码）与
- *     `SECURITY_HINT_DEFINITIONS`（security 凭证扫描 1 码）——四张同款「独立显式数组」，
- *     因为它们都是**运行期附挂**（不在 docspace 契约的 `DocHintCode` 里）。
+ *     4 码）、`BOARD_DIGEST_DEFINITIONS`（board digest 运行期附挂 2 码：截断教学 1 +
+ *     超期未处理 1）与 `SECURITY_HINT_DEFINITIONS`（security 凭证扫描 1 码）——四张同款
+ *     「独立显式数组」，因为它们都是**运行期附挂**（不在 docspace 契约的 `DocHintCode` 里）。
  *   - 查询 API（纯函数，模块级）：`getHintDefinition` / `listHintDefinitions` /
  *     `hintPriorityIndex`（code → 名次）/ `hintFamilyOf` / `hintTtlOf`。
  *   - `HintRegistry`：`@Injectable()` 薄门面（同一份静态表的 DI 形态；provider 经构造器
@@ -56,7 +57,7 @@
  *
  * [持久踩坑]
  *   HINT-REG-1(memory 码内联): memory 侧的码值全部是**字面量内联**在本文件里的
- *     （依赖方向纪律禁止 `modules/hints` import `modules/memory`）——formation 13 码在
+ *     （依赖方向纪律禁止 `modules/hints` import `modules/memory`）——formation 子态码在
  *     {@link MEMORY_HINT_CODES}，拦截器通道 1 码在 {@link MEMORY_NOMINATION_DEFINITIONS}。
  *     改 `memory.constants.ts` 的 `MEMORY_HINT` 键值 / `MEMORY_NOMINATION_HINT_CODE` 时
  *     **必须同步本文件**，否则注册表查不到该码（provider 静默不产出）。
@@ -298,7 +299,7 @@ const MEMORY_MESSAGE_SOURCE =
   'modules/memory/memory.constants.ts MEMORY_HINT + buildFormationHint()';
 
 /**
- * memory 的 13 个 **formation 子态** hint 码（**字面量内联**，顺序对齐
+ * memory 的 **formation 子态** hint 码（**字面量内联**，顺序对齐
  * `memory.constants.ts` 的 `MEMORY_HINT`）。
  *
  * ⚠️ 数组范围 = formation 子态码，**不是**「memory 侧全部码」——拦截器通道的
@@ -309,6 +310,15 @@ const MEMORY_MESSAGE_SOURCE =
  * `modules/memory`——真源改码值时必须同步本数组（见 [持久踩坑] HINT-REG-1）。
  */
 const MEMORY_HINT_CODES: readonly string[] = [
+  'reform_ack_required',
+  'reform_owner_unproven',
+  'reform_confirmation_required',
+  'reform_evidence_invalid',
+  'retry_rejected_confirmation_required',
+  'explicit_retry_mode_mismatch',
+  'explicit_retry_parent_ineligible',
+  'explicit_retry_prepare_failed',
+  'explicit_retry_child_rejected',
   'same_key_resend',
   'not_delivered_resend',
   'config_invalid',
@@ -327,11 +337,12 @@ const MEMORY_HINT_CODES: readonly string[] = [
 ];
 
 /**
- * memory **formation 子态** 13 码元数据（下一步指引）。
+ * memory **formation 子态**码元数据（下一步指引；**条数 = {@link MEMORY_HINT_CODES} 长度**，
+ * 不在注释里写死数字）。
  *
  * memory 侧现有**两条 hint 通道**，本数组只管第一条：
  * ① formation 的 `hint` + `hintCode` **单值附挂**（不是 hints[] 数组、不参与 ≤3 截尾、
- *    无去重窗口）⇒ `priorityRank` 恒 `null`、`ttlMs` 恒缺省；13 条除 code 外元数据全同，
+ *    无去重窗口）⇒ `priorityRank` 恒 `null`、`ttlMs` 恒缺省；每条除 code 外元数据全同，
  *    故由码表派生（漂移面收敛到 {@link MEMORY_HINT_CODES} 一处）。
  * ② 拦截器 `hints[]` 信封通道（`memory_nomination_suggested`，见下一段）。
  */
@@ -349,7 +360,7 @@ export const MEMORY_HINT_DEFINITIONS: readonly HintDefinition<string>[] = MEMORY
  * memory **写路径拦截器通道**的元数据（阶段二首个 provider 挂面）。
  *
  * 与 formation 段的差别（决定了它为什么必须独立成条而不是并进派生数组）：
- * - 它是 `hints[]` **信封**里的一条（参与 ≤3 截尾与去重窗口），formation 的 13 码是
+ * - 它是 `hints[]` **信封**里的一条（参与 ≤3 截尾与去重窗口），formation 的子态码是
  *   `hint`/`hintCode` **单值**旁路；
  * - `ttlMs` = **10min**（阶段三决策 1：通用化后触发面远大于词表时代——「该提名了」是
  *   低频思考动作，10min 已足以防连打，24h 会把真实的多条裁决压成一次；是「注册表 ttlMs
@@ -374,7 +385,7 @@ export const MEMORY_NOMINATION_DEFINITIONS: readonly HintDefinition<string>[] = 
 /**
  * memory **Usage 读面**的动作码元数据（alpha.19；独立 `memory_read` family）。
  *
- * ⚠️ **不进** {@link MEMORY_HINT_DEFINITIONS}（那 13 条是 formation 子态，`family='memory'`
+ * ⚠️ **不进** {@link MEMORY_HINT_DEFINITIONS}（那张表是 formation 子态，`family='memory'`
  * 的双向相等守卫见 `modules/memory/memory.constants.spec.ts`）。本码是**读路径**的动作码：
  * 携 cursor 的 409/400 在平台侧统一落 502 + `hintCode=cursor_reset_required`，消费动作
  * 只有一条——丢弃已累积页、按原 filter/limit 重拉首页一次。
@@ -453,19 +464,34 @@ export const TASK_HYGIENE_DEFINITIONS: readonly HintDefinition<string>[] = [
 const BOARD_HINT_MESSAGE_SOURCE = 'modules/board/board-hint.constants.ts BOARD_HINT_MESSAGES[code]';
 
 /**
- * board digest 段（阶段三，决策 9）——`board_digest_truncated` 单码。
+ * board digest 段（阶段三决策 9 + B1101 扩码）——两条运行期附挂码：
+ * `board_digest_truncated`（段被 limit 截断的教学）+ `board_task_stale`（按优先级分层的
+ * 超期未处理汇总）。
  *
  * 形态 = board digest 响应的**运行期附挂** hints（BoardDigest DTO 不声明该键），
- * 故它进不了 `DocHintCode`（那是 docspace 契约，见 `hint-core` 的类型分层），
+ * 故它们进不了 `DocHintCode`（那是 docspace 契约，见 `hint-core` 的类型分层），
  * 只能在这里登记元数据——与 `MEMORY_NOMINATION_DEFINITIONS` 同款先例。
  *
- * - `family: 'read'`：它是读侧「这段被截断了，怎么拿全」的引导（与 docspace 读侧同族）。
- * - `ttlMs` = 24h：教学定位（分页姿势学一次就够），不是每次提醒。
+ * - `family`：截断码 `'read'`（读侧「这段被截断了，怎么拿全」的引导，与 docspace 读侧同族）；
+ *   超期码 `'board'`（看板任务纪律——它讲的是「创建至今仍停在未完成状态的卡」，不是读姿势）。
+ *   profile 侧一律委托 {@link hintFamilyOf}，两处同值由 board 守卫 spec 钉。
+ * - `ttlMs` = 24h：截断码是教学定位（分页姿势学一次就够）；超期码是低频行为提醒
+ *   （一天喊一次足够，追着喊等于噪音）。两条同窗口但理由不同，勿混读。
  */
 export const BOARD_DIGEST_DEFINITIONS: readonly HintDefinition<string>[] = [
   {
     code: 'board_digest_truncated',
     family: 'read',
+    priorityRank: null,
+    ttlMs: 24 * 60 * 60 * 1000,
+    ownerSurface: 'board_digest',
+    messageSource: BOARD_HINT_MESSAGE_SOURCE,
+  },
+  {
+    // B1101：超期未处理汇总。**不是教学码**——文案给的是「该动手了」+ 具体动作，
+    // 不含截断码那套「已够用可忽略」的免责。产出面仍是 board_digest（同一个读取面）。
+    code: 'board_task_stale',
+    family: 'board',
     priorityRank: null,
     ttlMs: 24 * 60 * 60 * 1000,
     ownerSurface: 'board_digest',
@@ -500,8 +526,8 @@ export const SECURITY_HINT_DEFINITIONS: readonly HintDefinition<string>[] = [
 ];
 
 /**
- * 全表（docspace 18 + memory formation 13 + memory nomination 1 + **memory usage 1**
- * + task hygiene 4 + board digest 1 + security 1 = 39；码值全局唯一）
+ * 全表（docspace 18 + memory formation 22 + memory nomination 1 + **memory usage 1**
+ * + task hygiene 4 + board digest 2 + security 1 = 49；码值全局唯一）
  */
 export const HINT_DEFINITIONS: readonly HintDefinition[] = [
   ...DOC_HINT_DEFINITIONS,

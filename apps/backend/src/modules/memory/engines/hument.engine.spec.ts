@@ -11,6 +11,7 @@
  * ④ **never-throw 联合**：fetch 抛错 / 超时 / 非 2xx / 体破损各自落到固定分类，绝不抛异常。
  */
 import { Logger } from '@nestjs/common';
+import { createServer } from 'node:http';
 import {
   HUMENT_DIAGNOSTICS_HEADER,
   HUMENT_DIAGNOSTICS_VALUE,
@@ -74,14 +75,20 @@ describe('HumentEngine', () => {
   }
 
   /** 取第 n 次调用（默认第 0 次）的 URL 与请求初始化 */
-  function callAt(index = 0): { url: string; init: RequestInit; headers: Headers; body: Record<string, unknown> } {
+  function callAt(index = 0): {
+    url: string;
+    init: RequestInit;
+    headers: Headers;
+    body: Record<string, unknown>;
+  } {
     const [url, init] = fetchMock.mock.calls[index] as [string, RequestInit];
     return {
       url,
       init,
       headers: new Headers(init.headers),
       // GET 无 body（`init.body` 是 undefined；JSON.parse(undefined) 会抛）
-      body: init.body === undefined ? {} : (JSON.parse(String(init.body)) as Record<string, unknown>),
+      body:
+        init.body === undefined ? {} : (JSON.parse(String(init.body)) as Record<string, unknown>),
     };
   }
 
@@ -89,16 +96,20 @@ describe('HumentEngine', () => {
     (global as unknown as { fetch: unknown }).fetch = ORIGINAL_FETCH;
   });
 
-  it('路由表逐条对齐 Hument 合同（六写/读端点 + 五读面）', () => {
+  it('路由表逐条对齐 Hument 合同', () => {
     expect(HUMENT_ROUTES).toEqual({
       nominations: '/v1/memory/nominations',
       nominationsInspect: '/v1/memory/nominations/inspect',
+      nominationsRetry: '/v1/memory/nominations/retry',
+      formationInspect: '/v1/memory/formation/inspect',
       memoryInspect: '/v1/memory/inspect',
       recalls: '/v1/recalls',
       corrections: '/v1/memory-corrections',
       correctionsInspect: '/v1/memory-corrections/inspect',
       memoryViewsGraph: '/v1/memory-views/graph',
-      // 带路径参数的四条是**函数**：引擎 id 不是 UUID，不能假定它是 URL 安全的字面量
+      memoryViewsGroups: '/v1/memory-views/groups',
+      // 带路径参数的路由是函数，由映射器编码引擎 ID。
+      memoryViewsGroup: expect.any(Function),
       memoryViewsDetail: expect.any(Function),
       memoryViewsHistory: expect.any(Function),
       memoryViewsRepresentation: expect.any(Function),
@@ -110,6 +121,7 @@ describe('HumentEngine', () => {
       healthReady: '/v1/health/ready',
     });
 
+    expect(HUMENT_ROUTES.memoryViewsGroup('group/1')).toBe('/v1/memory-views/groups/group%2F1');
     expect(HUMENT_ROUTES.memoryViewsDetail('mem-1')).toBe('/v1/memory-views/memories/mem-1');
     expect(HUMENT_ROUTES.memoryViewsHistory('mem-1', 'R2')).toBe(
       '/v1/memory-views/memories/mem-1/history/R2',
@@ -177,9 +189,7 @@ describe('HumentEngine', () => {
     });
 
     it('`degraded_cells` 非空仍算 ready（降级单元是引擎自报事实，不是不可用）', async () => {
-      const engine = engineWith(
-        fakeResponse({ ...READY_BODY, degraded_cells: ['workspace-a'] }),
-      );
+      const engine = engineWith(fakeResponse({ ...READY_BODY, degraded_cells: ['workspace-a'] }));
       expect(await engine.healthCheck()).toEqual({ ok: true, value: undefined });
     });
 
@@ -187,7 +197,12 @@ describe('HumentEngine', () => {
       const brokenBodies = [
         { ...READY_BODY, status: 'degraded' },
         // 缺 service
-        { status: 'ready', version: '1', contract_version: 'hument-runtime-0.1', degraded_cells: [] },
+        {
+          status: 'ready',
+          version: '1',
+          contract_version: 'hument-runtime-0.1',
+          degraded_cells: [],
+        },
         // contract_version 漂移（版本错配 = 不该假装健康）
         { ...READY_BODY, contract_version: 'hument-runtime-0.2' },
         // degraded_cells 类型不对
@@ -266,7 +281,12 @@ describe('HumentEngine', () => {
         schema_version: 'hument-nomination-diagnostics-v1',
         outcome: 'memory_committed',
         reason_code: 'memory_materialized',
-        mutation: { mutation_id: 'mut-1', journal_id: 'jrn-1', memory_id: 'mem-1', memory_ids: ['mem-1', 'mem-2'] },
+        mutation: {
+          mutation_id: 'mut-1',
+          journal_id: 'jrn-1',
+          memory_id: 'mem-1',
+          memory_ids: ['mem-1', 'mem-2'],
+        },
       },
     };
 
@@ -341,6 +361,20 @@ describe('HumentEngine', () => {
       expect(result.ok).toBe(true);
       if (!result.ok) throw new Error('unreachable');
       expect(result.value).toEqual({
+        jobId: 'job-1',
+        admissionEvidence: {
+          schema_version: 'hument-memory-nomination-response-v1',
+          nomination_id: 'nom-1',
+          job_id: 'job-1',
+          event_id: 'evt-1',
+          duplicate: false,
+          replay: false,
+          accepted: true,
+          durable: true,
+          source_locators: [],
+          source_state: 'unverified',
+          content_digest: 'a'.repeat(64),
+        },
         engineNominationId: 'nom-1',
         canonicalNominationId: undefined,
         duplicate: false,
@@ -397,7 +431,8 @@ describe('HumentEngine', () => {
 
   describe('inspectNomination（**只读**：诊断头在、幂等键不在）', () => {
     const INSPECT_RESPONSE = {
-      schema_version: 'hument-memory-nomination-inspect-response-v1',
+      schema_version: 'hument-memory-nomination-inspect-response-v2',
+      view: 'current_projection',
       nomination_id: 'nom-1',
       event_id: 'evt-1',
       boundary_id: 'bnd-1',
@@ -432,7 +467,7 @@ describe('HumentEngine', () => {
       expect(headers.get(HUMENT_DIAGNOSTICS_HEADER)).toBe('v1');
       expect(headers.get(HUMENT_IDEMPOTENCY_HEADER)).toBeNull();
       expect(body).toEqual({
-        schema_version: 'hument-memory-nomination-inspect-v1',
+        schema_version: 'hument-memory-nomination-inspect-v2',
         workspace_id: 'ws-1',
         actor_id: 'actor-1',
         nomination_id: 'nom-1',
@@ -448,6 +483,118 @@ describe('HumentEngine', () => {
       expect(body.memory_id).toBe('mem-1');
       expect(Object.keys(body)).not.toContain('nomination_id');
     });
+  });
+
+  describe('inspectStoredAdmission original key and strict decoder', () => {
+    const NOMINATE_INPUT = {
+      ledgerId: 'led-proof',
+      category: 'ruling',
+      content: 'frozen body',
+      rationale: 'frozen why',
+      sourceLocators: [] as string[],
+    };
+    const proof = {
+      schema_version: 'hument-memory-nomination-stored-admission-v1',
+      nomination_id: 'original-alias',
+      canonical_nomination_id: 'canonical',
+      admission_kind: 'alias',
+      payload_digest: 'a'.repeat(64),
+      content_digest: 'b'.repeat(64),
+      created_at: '2026-11-08T00:00:00Z',
+      payload_matches: false,
+      producer: {
+        binding_id: 'producer',
+        namespace_id: 'namespace',
+        workspace_id: 'ws-1',
+        actor_id: 'actor-1',
+        scope: 'actor_private',
+        adapter: 'fixture',
+        adapter_version: 'nomination-v1',
+      },
+    };
+    const response = {
+      schema_version: 'hument-memory-nomination-inspect-response-v2',
+      view: 'stored_admission',
+      stored_admission: proof,
+    };
+    it.each([[], ['chamber://doc/a#h123', 'chamber://doc/b#h456', 'chamber://doc/a#h123']])(
+      'preserves original omission/order/duplicates and healthy payload_matches=false: %j',
+      async (...args) => {
+        const sourceLocators = args as string[];
+        const engine = engineWith(fakeResponse(response));
+        const result = await engine.inspectStoredAdmission(TARGET, {
+          ...NOMINATE_INPUT,
+          sourceLocators,
+        });
+        expect(result).toEqual({ ok: true, value: proof });
+        const { body, headers } = callAt();
+        expect(body).toEqual({
+          schema_version: 'hument-memory-nomination-inspect-v2',
+          workspace_id:TARGET.workspaceId,actor_id:TARGET.actorId,
+          idempotency_key: buildNominationIdempotencyKey(NOMINATE_INPUT.ledgerId),
+          expected_payload: {
+            intent: 'remember',
+            category: NOMINATE_INPUT.category,
+            content: NOMINATE_INPUT.content,
+            rationale: NOMINATE_INPUT.rationale,
+            ...(sourceLocators.length ? { source_locators: sourceLocators } : {}),
+          },
+        });
+        expect(headers.get(HUMENT_IDEMPOTENCY_HEADER)).toBeNull();
+        expect(headers.get('X-Hument-Credential-Ref')).toBe(TARGET.credentialRef);
+      },
+    );
+    it.each([
+      { ...response, view: 'current_projection' },
+      {...response,stored_admission:{...proof,admission_kind:['canonical']}},
+      {...response,stored_admission:{...proof,admission_kind:{toString:'x'}}},
+      { ...response, schema_version: 'hument-memory-nomination-inspect-response-v1' },
+      { ...response, stored_admission: { ...proof, retry_of_nomination_id: null } },
+      {
+        ...response,
+        stored_admission: { ...proof, producer: { ...proof.producer, binding_id: undefined } },
+      },
+      { ...response, stored_admission: { ...proof, payload_matches: undefined } },
+    ])('rejects malformed view/schema/proof without fabricating a nomination: %j', async (body) => {
+      const result = await engineWith(fakeResponse(body)).inspectStoredAdmission(
+        TARGET,
+        NOMINATE_INPUT,
+      );
+      expect(result).toMatchObject({ ok: false, failure: { kind: 'invalid_response' } });
+    });
+    it('current view cannot be consumed as original submit evidence and missing current canonical ID is allowed', async () => {
+      const body = {
+        schema_version: 'hument-memory-nomination-inspect-response-v2',
+        view: 'current_projection',
+        redaction: 'nomination-inspect-v1',
+        nomination_id: 'canonical',
+        duplicate: false,
+        deferred: false,
+        source_locators: [],
+        content_digest: 'b'.repeat(64),
+      };
+      const current = await engineWith(fakeResponse(body)).inspectNomination(TARGET, {
+        nominationId: 'canonical',
+      });
+      expect(current).toMatchObject({
+        ok: true,
+        value: { engineNominationId: 'canonical', currentEvidence: { nomination_id: 'canonical' } },
+      });
+      if (current.ok) expect(current.value).not.toHaveProperty('admissionEvidence');
+      expect(await engineWith(fakeResponse(body)).nominate(TARGET, NOMINATE_INPUT)).toMatchObject({
+        ok: false,
+        failure: { kind: 'invalid_response' },
+      });
+    });
+  });
+
+  it.each([
+    {schema_version:'hument-memory-nomination-inspect-response-v2',redaction:'nomination-inspect-v1'},
+    {schema_version:'hument-memory-nomination-inspect-response-v1',view:'current_projection',redaction:'nomination-inspect-v1'},
+    {schema_version:'hument-memory-nomination-inspect-response-v2',view:'stored_admission',redaction:'nomination-inspect-v1'},
+  ])('ID inspect strictly requires the v2 current projection view: %j',async envelope=>{
+    const result=await engineWith(fakeResponse({...envelope,nomination_id:'parent',duplicate:false,deferred:false})).inspectNomination(TARGET,{nominationId:'parent'});
+    expect(result).toMatchObject({ok:false,failure:{kind:'invalid_response'}});
   });
 
   describe('recall（mode=manual / scopes 缺省 / 预算透传 / 幂等键每次新 uuid）', () => {
@@ -534,7 +681,11 @@ describe('HumentEngine', () => {
 
     it('归一化：recallId / presentationEventId / items / trace 原样透传', async () => {
       const engine = engineWith(fakeResponse(RECALL_RESPONSE));
-      const result = await engine.recall(TARGET, { query: 'q', contextIdentity: 'c', contextEpoch: 0 });
+      const result = await engine.recall(TARGET, {
+        query: 'q',
+        contextIdentity: 'c',
+        contextEpoch: 0,
+      });
       if (!result.ok) throw new Error('unreachable');
       expect(result.value.recallId).toBe('rec-1');
       expect(result.value.presentationEventId).toBe('pres-1');
@@ -578,6 +729,141 @@ describe('HumentEngine', () => {
 
       expect(result.value.items).toEqual([item]);
       expect(result.value.items[0].score).toBe(42);
+    });
+  });
+
+  describe('recall alpha.20 delivery contract', () => {
+    /** 新交付合同只校验安全分界，disclosure 内部开放字段仍由引擎拥有。 */
+    const deliveryItem = {
+      memory_id: 'mem-1',
+      body: '已脱敏正文',
+      disclosure: { mode: 'redacted' },
+    };
+
+    it.each(['已脱敏正文', '', 'norisk 形成正文'])(
+      '保留引擎交付 body=%j 与开放 disclosure 字段',
+      async (body) => {
+        const item = {
+          ...deliveryItem,
+          body,
+          disclosure: { mode: 'redacted', future_field: { retained: true } },
+        };
+        const engine = engineWith(
+          fakeResponse({
+            recall_id: 'r',
+            items: [item],
+            trace: {},
+            privacy_delivery: { mode: 'redacted' },
+          }),
+        );
+        const result = await engine.recall(TARGET, {
+          query: 'q',
+          contextIdentity: 'c',
+          contextEpoch: 0,
+        });
+        expect(result.ok).toBe(true);
+        if (!result.ok) throw new Error('expected valid delivery');
+        expect(result.value.items).toEqual([item]);
+      },
+    );
+
+    it.each([
+      ['body missing', { ...deliveryItem, body: undefined }],
+      ['body null', { ...deliveryItem, body: null }],
+      ['body number', { ...deliveryItem, body: 7 }],
+      ['body false', { ...deliveryItem, body: false }],
+      ['body array', { ...deliveryItem, body: [] }],
+      ['body object', { ...deliveryItem, body: {} }],
+      ['disclosure null', { ...deliveryItem, disclosure: null }],
+      ['disclosure false', { ...deliveryItem, disclosure: false }],
+      ['disclosure array', { ...deliveryItem, disclosure: [] }],
+      ['disclosure string', { ...deliveryItem, disclosure: 'redacted' }],
+    ])('%s ⇒ invalid_response，不降级 legacy', async (_label, item) => {
+      const engine = engineWith(fakeResponse({ recall_id: 'r', items: [item], trace: {} }));
+      const result = await engine.recall(TARGET, {
+        query: 'q',
+        contextIdentity: 'c',
+        contextEpoch: 0,
+      });
+      expect(result).toMatchObject({ ok: false, failure: { kind: 'invalid_response' } });
+      expect(JSON.stringify(result)).not.toContain('已脱敏正文');
+    });
+
+    it.each([null, false, [], 'redacted', 1])(
+      '存在畸形 privacy_delivery=%j ⇒ invalid_response（空 items 也不降级）',
+      async (privacyDelivery) => {
+        const engine = engineWith(
+          fakeResponse({
+            recall_id: 'r',
+            items: [],
+            trace: {},
+            privacy_delivery: privacyDelivery,
+          }),
+        );
+        expect(
+          await engine.recall(TARGET, { query: 'q', contextIdentity: 'c', contextEpoch: 0 }),
+        ).toMatchObject({ ok: false, failure: { kind: 'invalid_response' } });
+      },
+    );
+
+    it('新顶层 marker 下任何条目无 disclosure ⇒ invalid_response，不能混入 legacy', async () => {
+      const engine = engineWith(
+        fakeResponse({
+          recall_id: 'r',
+          trace: {},
+          privacy_delivery: {},
+          items: [deliveryItem, { memory_id: 'mem-2', body: '原始正文' }],
+        }),
+      );
+      expect(
+        await engine.recall(TARGET, { query: 'q', contextIdentity: 'c', contextEpoch: 0 }),
+      ).toMatchObject({ ok: false, failure: { kind: 'invalid_response' } });
+    });
+
+    it.each([
+      ['redacted', { body: '已脱敏正文', disclosure: {} }, true],
+      ['withheld', { body: '', disclosure: {} }, true],
+      ['norisk', { body: 'norisk 形成正文', disclosure: {} }, true],
+      ['missing body', { disclosure: {} }, false],
+      ['missing disclosure', { body: '不应交付' }, false],
+    ])('真实 loopback HTTP 的 %s 交付合同', async (_label, item, valid) => {
+      // 使用临时独占回环端口与原生 fetch，补上 mock transport 无法验证的 HTTP 边界。
+      const server = createServer((_request, response) => {
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(
+          JSON.stringify({
+            recall_id: 'r',
+            trace: {},
+            privacy_delivery: {},
+            items: [{ memory_id: 'mem-1', ...item }],
+          }),
+        );
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      try {
+        const port = (server.address() as { port: number }).port;
+        const engine = new HumentEngine({ baseUrl: `http://127.0.0.1:${port}`, timeoutMs: 5000 });
+        const result = await engine.recall(TARGET, {
+          query: 'q',
+          contextIdentity: 'c',
+          contextEpoch: 0,
+        });
+        expect(result.ok).toBe(valid);
+        if (result.ok)
+          expect(result.value.items[0].body).toBe('body' in item ? item.body : undefined);
+        else expect(result.failure.kind).toBe('invalid_response');
+      } finally {
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }
+    });
+
+    it.each([{}, { privacy_delivery: {} }])('真实空 items 保持成功（%j）', async (marker) => {
+      const engine = engineWith(fakeResponse({ recall_id: 'r', items: [], trace: {}, ...marker }));
+      expect(
+        await engine.recall(TARGET, { query: 'q', contextIdentity: 'c', contextEpoch: 0 }),
+      ).toMatchObject({ ok: true, value: { items: [] } });
     });
   });
 
@@ -795,7 +1081,15 @@ describe('HumentEngine', () => {
     it('request_id 优先取响应头，缺失时回退错误体', async () => {
       const engine = engineWith(
         fakeResponse(
-          { error: { code: 'internal', message: 'x', request_id: 'req-body-2', retryable: true, details: {} } },
+          {
+            error: {
+              code: 'internal',
+              message: 'x',
+              request_id: 'req-body-2',
+              retryable: true,
+              details: {},
+            },
+          },
           { status: 500, headers: { 'X-Request-ID': 'req-header-2' } },
         ),
       );
@@ -805,7 +1099,9 @@ describe('HumentEngine', () => {
     });
 
     it('非 2xx 且体不可解析 → 仍落 http（状态码足够分类，不因缺 code 而升级成 unknown 之外的分类）', async () => {
-      const engine = engineWith(fakeResponse(undefined, { status: 503, rawText: '<html>gateway</html>' }));
+      const engine = engineWith(
+        fakeResponse(undefined, { status: 503, rawText: '<html>gateway</html>' }),
+      );
       const result = await engine.nominate(TARGET, NOMINATE_INPUT);
       if (result.ok) throw new Error('unreachable');
       expect(result.failure.kind).toBe('http');
@@ -833,7 +1129,11 @@ describe('HumentEngine', () => {
       expect(r1.failure.kind).toBe('invalid_response');
 
       const noRecallId = engineWith(fakeResponse({ items: [], trace: {} }));
-      const r2 = await noRecallId.recall(TARGET, { query: 'q', contextIdentity: 'c', contextEpoch: 0 });
+      const r2 = await noRecallId.recall(TARGET, {
+        query: 'q',
+        contextIdentity: 'c',
+        contextEpoch: 0,
+      });
       if (r2.ok) throw new Error('unreachable');
       expect(r2.failure.kind).toBe('invalid_response');
 
@@ -853,8 +1153,14 @@ describe('HumentEngine', () => {
       const results = await Promise.all([
         engine.nominate(TARGET, NOMINATE_INPUT),
         engine.inspectNomination(TARGET, { nominationId: 'n' }),
+        engine.inspectStoredAdmission(TARGET, NOMINATE_INPUT),
         engine.recall(TARGET, { query: 'q', contextIdentity: 'c', contextEpoch: 0 }),
-        engine.correct(TARGET, { newLedgerId: 'l', oldMemoryId: 'o', newMemoryId: 'n', rationale: 'r' }),
+        engine.correct(TARGET, {
+          newLedgerId: 'l',
+          oldMemoryId: 'o',
+          newMemoryId: 'n',
+          rationale: 'r',
+        }),
         engine.inspectCorrection(TARGET, { correctionId: 'c' }),
         engine.readMemory(TARGET, 'm'),
         // 五读面同样必须 never-throw（它们是 GET，但传输原语是同一个——见 requestJson 不变量）
@@ -950,9 +1256,18 @@ describe('HumentEngine', () => {
     it('request_id 安全门对齐 hument validRemoteRequestID（长度 1..128 + 受限字符集）', async () => {
       const allowedPunctuation = "!#$%&'*+-.^_`|~";
       const accepted = await engineWith(
-        fakeResponse({ nomination_id: 'nom-1', duplicate: false, deferred: false, durable: true }, {
-          headers: { 'X-Request-ID': `${'a'.repeat(100)}${allowedPunctuation}` },
-        }),
+        fakeResponse(
+          {
+            schema_version: 'hument-memory-nomination-response-v1',
+            nomination_id: 'nom-1',
+            duplicate: false,
+            deferred: false,
+            durable: true,
+          },
+          {
+            headers: { 'X-Request-ID': `${'a'.repeat(100)}${allowedPunctuation}` },
+          },
+        ),
       ).nominate(TARGET, NOMINATE_INPUT);
       if (!accepted.ok) throw new Error('expected success');
       expect(accepted.value.requestId).toBe(`${'a'.repeat(100)}${allowedPunctuation}`);
@@ -961,9 +1276,18 @@ describe('HumentEngine', () => {
       // 时就抛 TypeError，测不到门（门本身对任何非 ASCII 字符一律拒绝）
       for (const requestId of ['a'.repeat(129), 'has space', 'req-id-é']) {
         const rejected = await engineWith(
-          fakeResponse({ nomination_id: 'nom-1', duplicate: false, deferred: false, durable: true }, {
-            headers: { 'X-Request-ID': requestId },
-          }),
+          fakeResponse(
+            {
+              schema_version: 'hument-memory-nomination-response-v1',
+              nomination_id: 'nom-1',
+              duplicate: false,
+              deferred: false,
+              durable: true,
+            },
+            {
+              headers: { 'X-Request-ID': requestId },
+            },
+          ),
         ).nominate(TARGET, NOMINATE_INPUT);
         if (!rejected.ok) throw new Error('expected success');
         expect(rejected.value.requestId).toBeUndefined();
@@ -973,6 +1297,7 @@ describe('HumentEngine', () => {
     it('200 终拒回执：diagnostics.failure 三字段进 result.value', async () => {
       const engine = engineWith(
         fakeResponse({
+          schema_version: 'hument-memory-nomination-response-v1',
           nomination_id: 'nom-rejected',
           job_state: 'provider_rejected',
           duplicate: false,
@@ -1003,6 +1328,7 @@ describe('HumentEngine', () => {
     it('200 回执的越界诊断值逐值丢弃（形态门 / 词表门；不截断）', async () => {
       const engine = engineWith(
         fakeResponse({
+          schema_version: 'hument-memory-nomination-response-v1',
           nomination_id: 'nom-bad-diag',
           duplicate: false,
           deferred: false,
@@ -1042,7 +1368,13 @@ describe('HumentEngine', () => {
     it('parseHumentErrorEnvelope：提取三标量；形状不符返回空对象（不抛）', () => {
       expect(
         parseHumentErrorEnvelope({
-          error: { code: 'overloaded', message: 'busy', request_id: 'req-1', retryable: true, details: {} },
+          error: {
+            code: 'overloaded',
+            message: 'busy',
+            request_id: 'req-1',
+            retryable: true,
+            details: {},
+          },
         }),
       ).toEqual({ engineCode: 'overloaded', retryable: true, requestId: 'req-1' });
 
@@ -1054,7 +1386,9 @@ describe('HumentEngine', () => {
         });
       }
       // 类型不符的字段一律丢弃（`retryable: 'false'` 不得被当成 true）
-      expect(parseHumentErrorEnvelope({ error: { code: 5, retryable: 'false', request_id: '' } })).toEqual({
+      expect(
+        parseHumentErrorEnvelope({ error: { code: 5, retryable: 'false', request_id: '' } }),
+      ).toEqual({
         engineCode: undefined,
         retryable: undefined,
         requestId: undefined,
@@ -1098,7 +1432,9 @@ describe('HumentEngine', () => {
         }).requestId,
       ).toBe(`${'a'.repeat(100)}${allowedPunctuation}`);
       for (const requestId of ['a'.repeat(129), 'has space', '含中文']) {
-        expect(parseHumentErrorEnvelope({ error: { request_id: requestId } }).requestId).toBeUndefined();
+        expect(
+          parseHumentErrorEnvelope({ error: { request_id: requestId } }).requestId,
+        ).toBeUndefined();
       }
     });
   });
@@ -1164,6 +1500,26 @@ describe('HumentEngine', () => {
       nodes: [],
       edges: [],
       redaction: 'memory-projection-safe-v1',
+    };
+
+    const GROUP_DIRECTORY_RESPONSE = {
+      schema_version: 'memory-view-memory-groups-v1',
+      authority: 'inspect_read',
+      target: GRAPH_RESPONSE.target,
+      group_page: { ...GRAPH_RESPONSE.node_page, total: 4, loaded: 1, next_cursor: 'next-directory' },
+      groups: [{ group_id: 'group-1', name: 'private name', visible_member_count: 90 }],
+    };
+
+    const GROUP_VIEW_RESPONSE = {
+      target: GRAPH_RESPONSE.target,
+      group_id: 'group-1',
+      name: 'private name',
+      summary: [{ body: 'private text' }],
+      support: [{ quote: 'private source' }],
+      relations: [{ relation_id: 'private relation' }],
+      visible_member_count: 50,
+      members: [{ memory_id: 'mem-1', current_head_memory_id: 'head-1', reason: 'private reason' }],
+      next_cursor: 'next-member',
     };
 
     const DETAIL_RESPONSE = {
@@ -1403,6 +1759,97 @@ describe('HumentEngine', () => {
       expect(result.value.target.scope).toBe('actor_private');
     });
 
+    it('graph 群归属只保留群 ID 和原始成员 ID', async () => {
+      const membership = {
+        group_id: 'group-1',
+        memory_id: 'mem-1',
+        current_head_memory_id: 'head-1',
+        basis_digest: 'private digest',
+      };
+      const engine = engineWith(fakeResponse({ ...GRAPH_RESPONSE, memberships: [membership] }));
+      await expect(engine.getGraphView(TARGET, {})).resolves.toEqual({
+        ok: true,
+        value: { ...GRAPH_RESPONSE, memberships: [{ group_id: 'group-1', memory_id: 'mem-1' }] },
+      });
+    });
+
+    it('拒绝另一个 actor 的图归属回执与畸形归属', async () => {
+      const wrongTarget = { ...GRAPH_RESPONSE.target, actor_id: 'other-actor' };
+      const payloads = [
+        { ...GRAPH_RESPONSE, target: wrongTarget, memberships: [] },
+        { ...GRAPH_RESPONSE, memberships: [{ group_id: 'group-1', memory_id: '' }] },
+      ];
+      for (const payload of payloads) {
+        const engine = engineWith(fakeResponse(payload));
+        await expect(engine.getGraphView(TARGET, {})).resolves.toMatchObject({
+          ok: false,
+          failure: { kind: 'invalid_response' },
+        });
+      }
+    });
+
+    it('群目录与详情使用同一 actor_private 读取凭据和独立游标，只交付待授权的 ID', async () => {
+      const directory = engineWith(fakeResponse(GROUP_DIRECTORY_RESPONSE));
+      await expect(directory.getGroupDirectory(TARGET, { group_limit: 0, cursor: 'first+page' }))
+        .resolves.toEqual({
+          ok: true,
+          value: { groups: [{ group_id: 'group-1' }], group_page: { next_cursor: 'next-directory' } },
+        });
+      const directoryUrl = new URL(expectReadOnlyShape(0, '/v1/memory-views/groups').url);
+      expect(Object.fromEntries(directoryUrl.searchParams)).toEqual({
+        workspace_id: 'ws-1', actor_id: 'actor-1', scope: 'actor_private',
+        group_limit: '0', cursor: 'first+page',
+      });
+
+      const detail = engineWith(fakeResponse(GROUP_VIEW_RESPONSE));
+      await expect(detail.getGroupView(TARGET, 'group-1', { member_limit: 32, member_cursor: 'm/1' }))
+        .resolves.toEqual({
+          ok: true,
+          value: {
+            group_id: 'group-1',
+            members: [{ memory_id: 'mem-1', current_head_memory_id: 'head-1' }],
+            next_cursor: 'next-member',
+          },
+        });
+      const detailUrl = new URL(expectReadOnlyShape(0, '/v1/memory-views/groups/group-1').url);
+      expect(Object.fromEntries(detailUrl.searchParams)).toEqual({
+        workspace_id: 'ws-1', actor_id: 'actor-1', scope: 'actor_private',
+        member_limit: '32', member_cursor: 'm/1',
+      });
+    });
+
+    it('群读面拒绝错误的 workspace/actor/scope 回执和错误的群 ID', async () => {
+      for (const target of [
+        { ...GRAPH_RESPONSE.target, workspace_id: 'other-workspace' },
+        { ...GRAPH_RESPONSE.target, actor_id: 'other-actor' },
+        { ...GRAPH_RESPONSE.target, scope: 'workspace_shared' },
+      ]) {
+        const directory = engineWith(fakeResponse({ ...GROUP_DIRECTORY_RESPONSE, target }));
+        await expect(directory.getGroupDirectory(TARGET, { group_limit: 32 })).resolves.toMatchObject({
+          ok: false,
+          failure: { kind: 'invalid_response' },
+        });
+        const detail = engineWith(fakeResponse({ ...GROUP_VIEW_RESPONSE, target }));
+        await expect(detail.getGroupView(TARGET, 'group-1', { member_limit: 32 })).resolves.toMatchObject({
+          ok: false,
+          failure: { kind: 'invalid_response' },
+        });
+      }
+      const detail = engineWith(fakeResponse({ ...GROUP_VIEW_RESPONSE, group_id: 'another-group' }));
+      await expect(detail.getGroupView(TARGET, 'group-1', { member_limit: 32 })).resolves.toMatchObject({
+        ok: false,
+        failure: { kind: 'invalid_response' },
+      });
+    });
+
+    it('群目录保留旧 Hub 的 HTTP 错误供服务层处理', async () => {
+      const engine = engineWith(fakeResponse({ error: { code: 'resource_not_found' } }, { status: 404 }));
+      await expect(engine.getGroupDirectory(TARGET, { group_limit: 32 })).resolves.toMatchObject({
+        ok: false,
+        failure: { kind: 'http', httpStatus: 404, engineCode: 'resource_not_found' },
+      });
+    });
+
     it('detail / history / representation：URL 与 query 各就各位', async () => {
       const engine = engineWith(fakeResponse(DETAIL_RESPONSE));
       await engine.getMemoryView(TARGET, 'mem-1', { relation_limit: 20, relation_cursor: 'c1' });
@@ -1422,7 +1869,10 @@ describe('HumentEngine', () => {
 
       const engine3 = engineWith(fakeResponse(REPRESENTATION_RESPONSE));
       await engine3.getMemoryViewRepresentation(TARGET, 'mem-1', 'repr-1');
-      const reprUrl = expectReadOnlyShape(0, '/v1/memory-views/memories/mem-1/representations/repr-1').url;
+      const reprUrl = expectReadOnlyShape(
+        0,
+        '/v1/memory-views/memories/mem-1/representations/repr-1',
+      ).url;
       // 本端点**只有** scope 三件套（合同入参就这三个）——多一个键就说明装配串了
       const reprQuery = new URLSearchParams(reprUrl.slice(reprUrl.indexOf('?') + 1));
       expect([...reprQuery.keys()].sort()).toEqual(['actor_id', 'scope', 'workspace_id']);
@@ -1476,9 +1926,7 @@ describe('HumentEngine', () => {
     });
 
     it('relations：空 advisories 是**合法 200**（不是合同破损）', async () => {
-      const engine = engineWith(
-        fakeResponse({ ...RELATIONS_RESPONSE, advisories: [] }),
-      );
+      const engine = engineWith(fakeResponse({ ...RELATIONS_RESPONSE, advisories: [] }));
       const result = await engine.getMemoryRelations(TARGET, 'mem-1');
       if (!result.ok) throw new Error('unreachable');
       expect(result.value.advisories).toEqual([]);
@@ -1516,7 +1964,14 @@ describe('HumentEngine', () => {
       // ① 翻页途中快照变化 ⇒ 409（引擎可达但拒了这次请求 ⇒ 服务层 502/14004 逐字透传）
       const stale = engineWith(
         fakeResponse(
-          { error: { code: 'snapshot_stale', message: 'snapshot moved', request_id: 'req-s', retryable: false } },
+          {
+            error: {
+              code: 'snapshot_stale',
+              message: 'snapshot moved',
+              request_id: 'req-s',
+              retryable: false,
+            },
+          },
           { status: 409 },
         ),
       );
@@ -1533,7 +1988,14 @@ describe('HumentEngine', () => {
       // ② 携 cursor 改任一过滤器/页大小 ⇒ 400（cursor 绑 query_digest）
       const invalid = engineWith(
         fakeResponse(
-          { error: { code: 'invalid_argument', message: 'cursor mismatch', request_id: 'req-i', retryable: false } },
+          {
+            error: {
+              code: 'invalid_argument',
+              message: 'cursor mismatch',
+              request_id: 'req-i',
+              retryable: false,
+            },
+          },
           { status: 400 },
         ),
       );
@@ -1876,7 +2338,9 @@ describe('HumentEngine', () => {
 
       const notFound = engineWith(
         fakeResponse(
-          { error: { code: 'resource_not_found', message: 'no such route', request_id: 'req-404' } },
+          {
+            error: { code: 'resource_not_found', message: 'no such route', request_id: 'req-404' },
+          },
           { status: 404 },
         ),
       );

@@ -4,10 +4,15 @@
  * =============================================================================
  * [设计文档]
  *   - 主文档: plan §5 W5 (search_docs 契约)
- *   - 补充: plan §4.5 (双路检索 + snippet), plan §1.1-13 (position 定位),
- *     plan §4-C3 (意图融合检索：boosts 可解释性透出)
+ *   - 补充: docs/api-definition.md §16.10（搜索信封 + hintFormat v1/v2）、
+ *     docs/integrations/platform-mcp.md §2.11（工具参数契约）、plan §4.5
+ *     (双路检索 + snippet), plan §1.1-13 (position 定位), plan §4-C3
+ *     (意图融合检索：boosts 可解释性透出)
  *
- * [踩坑索引] -
+ * [踩坑索引]
+ *   - HINTFORMAT-LOCAL-ONLY(hint 迁移): `hintFormat` 是 MCP 本地投影参数，**绝不能**塞进
+ *     REST params——旧服务端 whitelist 会 400。v2 只在同码已进 hints[] 时删 legacy；
+ *     zero_hit 可无损合成，weak/positional 缺结构化字段一律 fail-open。
  *
  * [铁律关联] #9(代理层透传) #11(注释强制)
  *
@@ -24,66 +29,73 @@
 import type { CustomTool, CustomToolContext, ToolCallResult } from '@agent-chamber/automcp';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
+import { resolveSpaceId } from './_resolve-space';
 import { projectDocHits } from './project';
 import {
+  DOC_SEARCH_HINT_FORMATS,
   DOC_SEARCH_POSITIONAL_ORDER_HINT,
   DOC_SEARCH_SORT_VALUES,
   DOC_SEARCH_WEAK_HIT_HINT,
   DOC_SEARCH_ZERO_HIT_HINT,
 } from '@agent-chamber/shared';
-import type { DocSearchHintCode } from '@agent-chamber/shared';
+import type { DocHint, DocSearchHintCode, DocSearchHintFormat } from '@agent-chamber/shared';
 
-// ---------------------------------------------------------------------------
-// 类型定义
-// ---------------------------------------------------------------------------
-
-interface DocSpaceListItem {
-  id: string;
-  name: string;
-  slug: string;
-  [key: string]: unknown;
+/** `search_docs` 本地 legacy hint 投影结果（缺省键 = 不输出该键） */
+interface HintEnvelopeProjection {
+  hint?: string;
+  hintCode?: DocSearchHintCode;
+  hints?: unknown[];
 }
 
-// ---------------------------------------------------------------------------
-// 工具函数（照抄 create-task.ts）
-// ---------------------------------------------------------------------------
+/**
+ * legacy hint 投影（v1.102.0-dev）——**只做本地投影，hintFormat 永不上送 REST**。
+ *
+ * 旧服务端不识别 `hintFormat`（whitelist 会 400），因此 MCP 必须在拿到上游信封后自行
+ * 决定是否省略 `hint` / `hintCode`：
+ * - `v1` / 缺省：原样透传（与历史响应逐字节一致）；
+ * - `v2`：仅当同码条目**已存在于上游 `hints[]`** 时省两键；
+ * - 同码缺席时，只有 `zero_hit` 能**无损重建**（`{code,status:'suggestion',message:hint,
+ *   data:{q}}`，q 为本次调用参数，与后端双写形状一致）——且合成后仍 ≤3 条才补；
+ *   `weak_hit`（缺 topScore/threshold）、`positional_order`（缺 mode）、缺 code/message
+ *   或合成会超 3 条时**一律 fail-open 保留 legacy**，不删、不截断、不编造 data。
+ *
+ * 不修改上游 `hints[]` 内容/顺序，也不改写 `hits`。
+ */
+function projectHintEnvelope(
+  body: { hint?: string; hintCode?: DocSearchHintCode; hints?: unknown[] },
+  q: string,
+  hintFormat: DocSearchHintFormat,
+): HintEnvelopeProjection {
+  const hints = Array.isArray(body.hints) && body.hints.length > 0 ? body.hints : undefined;
+  const hint = typeof body.hint === 'string' ? body.hint : undefined;
+  const hintCode = typeof body.hintCode === 'string' ? body.hintCode : undefined;
 
-function matchByLayers<T>(
-  needle: string,
-  candidates: T[],
-  keyFn: (c: T) => string,
-): { layer: number; matches: T[] } {
-  const lower = needle.toLowerCase();
+  if (hintFormat !== 'v2') return { hint, hintCode, hints };
+  if (hint === undefined || hintCode === undefined) return { hint, hintCode, hints };
 
-  const exact = candidates.filter((c) => keyFn(c).toLowerCase() === lower);
-  if (exact.length > 0) return { layer: 1, matches: exact };
+  const mirrored =
+    hints?.some(
+      (entry) =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        (entry as { code?: unknown }).code === hintCode,
+    ) === true;
+  if (mirrored) return { hints };
 
-  const prefix = candidates.filter((c) => keyFn(c).toLowerCase().startsWith(lower));
-  if (prefix.length > 0) return { layer: 2, matches: prefix };
-
-  const substring = candidates.filter((c) => keyFn(c).toLowerCase().includes(lower));
-  return { layer: 3, matches: substring };
-}
-
-function resolutionFailureBody(err: unknown): Record<string, unknown> {
-  if (!(err instanceof Error)) {
-    return { message: String(err) };
+  // 唯一可无损合成的旧三态：zero_hit 的 data 只有 q，且 q 就是本次调用参数。
+  // 空 message 视为「缺 message」（不可无损重建），走下方 fail-open。
+  if (hintCode === 'zero_hit' && hint.length > 0 && (hints?.length ?? 0) < 3) {
+    const synthesized: DocHint = {
+      code: 'zero_hit',
+      status: 'suggestion',
+      message: hint,
+      data: { q },
+    };
+    return { hints: [...(hints ?? []), synthesized] };
   }
-  const failure = err as Error & {
-    candidates?: unknown[];
-    options?: unknown[];
-    availableNames?: string[];
-    isAmbiguous?: boolean;
-    layer?: string;
-  };
-  return {
-    message: failure.message,
-    candidates: failure.candidates,
-    options: failure.options,
-    availableNames: failure.availableNames,
-    isAmbiguous: failure.isAmbiguous,
-    layer: failure.layer,
-  };
+
+  // fail-open：同码未镜像且无法无损合成 → 保留 legacy，绝不截断 hints 或伪造 data。
+  return { hint, hintCode, hints };
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +162,9 @@ export const searchDocsTool: CustomTool = {
       '(settings.hintToggles, default off). Branch on code, never parse message; check_skipped means ' +
       'the check did NOT run (never read it as healthy). The legacy hint/hintCode keys are kept for ' +
       'one migration cycle and carry the same trigger as the corresponding hints[] entry. ' +
+      'hintFormat="v2" (default "v1") is a LOCAL projection: it omits hint/hintCode only when the ' +
+      'same code is already in hints[] (zero_hit can be synthesized losslessly; other legacy ' +
+      'states fail open and keep both keys). It is never forwarded to the REST API. ' +
       'Ranking may be model-assisted by the operator ("rerank"): for agent searches with ' +
       'sort="relevance" the page can be reordered by the configured judgment provider, which ' +
       'sends the query text and a byte-bounded excerpt (≈240B) of up to 50 candidate rows ' +
@@ -211,12 +226,49 @@ export const searchDocsTool: CustomTool = {
           type: 'string',
           description: 'Optional: only docs created at/before this ISO 8601 time (inclusive)',
         },
+        hintFormat: {
+          type: 'string',
+          // 单源词表（shared DOC_SEARCH_HINT_FORMATS）。`enum` 只是广告面：automcp 运行时
+          // 不做参数校验，非法值由 handler 显式守卫为 400 validate_args（不得静默当 v1）。
+          enum: [...DOC_SEARCH_HINT_FORMATS],
+          description:
+            'Optional: legacy hint projection format (default "v1"). "v1" keeps the historical ' +
+            'dual-write (hint + hintCode + hints[]). "v2" omits hint/hintCode ONLY when the same ' +
+            'code is already present in hints[]; otherwise it fails open and keeps them. ' +
+            'Exception: against an older server with no same-code hints[], zero_hit can be ' +
+            'synthesized losslessly from hint + q (one suggestion entry, still ≤3); weak_hit / ' +
+            'positional_order cannot and fail open. This is a LOCAL projection only — hintFormat ' +
+            'is never forwarded to the REST API (old servers would reject it). hints[] ' +
+            'content/order/dedup/≤3 cap are unchanged.',
+        },
       },
       required: ['spaceName', 'q'],
     },
   },
 
   async handler(args: Record<string, unknown>, ctx: CustomToolContext): Promise<ToolCallResult> {
+    // `hintFormat` 显式守卫（先于任何 HTTP）：automcp 运行时不校验 inputSchema，`enum`
+    // 只是广告面——非法值必须返回与同包 validate_args 一致的结构化参数错误，不能静默当 v1。
+    const rawHintFormat = args.hintFormat;
+    if (rawHintFormat !== undefined && rawHintFormat !== 'v1' && rawHintFormat !== 'v2') {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              error: true,
+              status: 400,
+              failedStep: 'validate_args',
+              message:
+                "'hintFormat' must be 'v1' or 'v2' (omit for the default 'v1'); " +
+                `received ${JSON.stringify(rawHintFormat)}`,
+            }),
+          },
+        ],
+        isError: true,
+      };
+    }
+
     const spaceName = args.spaceName as string;
     const q = args.q as string;
     const docType = args.type as string | undefined;
@@ -228,66 +280,17 @@ export const searchDocsTool: CustomTool = {
     const sort = args.sort as string | undefined;
     const createdAfter = args.createdAfter as string | undefined;
     const createdBefore = args.createdBefore as string | undefined;
+    // legacy hint 投影格式（缺省 v1）。**只在本地投影**：绝不能进下方 params——
+    // 旧服务端 whitelist 不认该参数会直接 400。
+    const hintFormat = (rawHintFormat as DocSearchHintFormat | undefined) ?? 'v1';
     const client = new PlatformApiClient(ctx.baseUrl, ctx.auth);
 
     // 步骤 1：解析 spaceName
-    let spaces: DocSpaceListItem[];
-    try {
-      const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-        params: { pageSize: 100 }, // 后端上限 100；空间数超 100 时较老空间解析不到（已知取舍，空间量级远低于此）
-      });
-      spaces = resp.items ?? [];
-    } catch (err: unknown) {
-      return handlePlatformError(err, 'list_doc_spaces');
-    }
-
-    const { layer, matches } = matchByLayers(spaceName, spaces, (s) => s.name);
-
-    if (matches.length === 0) {
-      const names = spaces.map((s) => s.name);
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" did not match any DocSpace. ` +
-            `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-        ),
-        { isAmbiguous: false, availableNames: names },
-      );
-      const body = resolutionFailureBody(err);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    if (matches.length > 1) {
-      const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-      const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-            `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-        ),
-        { candidates, layer: layerLabel, isAmbiguous: true },
-      );
-      const body = resolutionFailureBody(err);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      };
-    }
+    const resolution = await resolveSpaceId(client, spaceName);
+    if (!resolution.ok) return resolution.result;
+    const { spaceId } = resolution;
 
     // 步骤 2：搜索
-    const spaceId = matches[0].id;
     const params: Record<string, unknown> = { q, limit };
     if (docType) params.type = docType;
     if (tag) params.tag = tag;
@@ -303,6 +306,8 @@ export const searchDocsTool: CustomTool = {
       // 分支，勿匹配文案；两个键同生命周期：无 hint 时 hintCode 也不出现）。
       // 2 期（v1.92.0-dev）新增 `hints[]` 统一信封（四态/≤3）——同样**原样透传**：
       // 旧两键保留一个迁移周期，消费方可先按 `hints[].code` 分支。
+      // v1.102.0-dev：`hintFormat=v2` 时由 `projectHintEnvelope` 在本地做 legacy 投影
+      // （hintFormat 绝不上送；同码已镜像才删，zero_hit 可无损合成，其余 fail-open）。
       const body = await client.request<{
         hits?: unknown[];
         hint?: string;
@@ -310,6 +315,8 @@ export const searchDocsTool: CustomTool = {
         hints?: unknown[];
       }>('GET', `/doc-spaces/${spaceId}/search`, { params });
       const projected = projectDocHits(body.hits ?? []);
+      // 旧两键与 hints[] 的取舍在本地完成（v2 只删已镜像的 legacy，无法无损转换时 fail-open）
+      const envelope = projectHintEnvelope(body, q, hintFormat);
 
       return {
         content: [
@@ -317,9 +324,9 @@ export const searchDocsTool: CustomTool = {
             type: 'text',
             text: JSON.stringify({
               hits: projected,
-              ...(typeof body.hint === 'string' ? { hint: body.hint } : {}),
-              ...(typeof body.hintCode === 'string' ? { hintCode: body.hintCode } : {}),
-              ...(Array.isArray(body.hints) && body.hints.length > 0 ? { hints: body.hints } : {}),
+              ...(envelope.hint !== undefined ? { hint: envelope.hint } : {}),
+              ...(envelope.hintCode !== undefined ? { hintCode: envelope.hintCode } : {}),
+              ...(envelope.hints && envelope.hints.length > 0 ? { hints: envelope.hints } : {}),
             }),
           },
         ],

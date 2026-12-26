@@ -10,11 +10,13 @@ import { JudgmentRunnerService } from '../judgment/judgment-runner.service';
 import { HintDedupService } from '../hints/hint-dedup.service';
 import * as zeroHitLog from '../../common/utils/search/zero-hit-log';
 import * as hintLog from '../hints/hint-log';
+import * as hintEmit from '../hints/hint-emit';
 import { DOC_SEARCH_WEAK_HIT_SCORE } from '../../common/utils/search/search-tuning';
 import {
   DOC_SEARCH_STRONG_HIT_SCORE,
   DOC_SEARCH_WEAK_HIT_HINT,
   DOC_SEARCH_ZERO_HIT_HINT,
+  type DocSearchHintFormat,
 } from '@agent-chamber/shared';
 
 // ─── Mock helpers ──────────────────────────────────────────────
@@ -132,9 +134,11 @@ describe('DocSearchService', () => {
 
     // ── Outer query builder (manager.createQueryBuilder() — 1st call) ──
     mockOuterQb = createMockQueryBuilder();
-    // Override `from` to invoke the subquery factory with our mockSubQb
+    // Override `from` to invoke the subquery factory with our mockSubQb.
+    // 降级路径的 ts_headline 也会复用本 QB 但传字符串表名（`from('doc_sections','s')`）——
+    // 仅函数形态才调用工厂，避免把表名字符串当工厂执行。
     (mockOuterQb.from as jest.Mock).mockImplementation((factoryFn: any, alias: string) => {
-      factoryFn(mockSubQb);
+      if (typeof factoryFn === 'function') factoryFn(mockSubQb);
       return mockOuterQb;
     });
 
@@ -1022,6 +1026,8 @@ describe('DocSearchService', () => {
       expect(miss.hints?.find((h) => h.code === 'query_looks_like_path')?.data).toEqual({
         path: 'docs/a.md',
         docId: 'doc-path',
+        suggestedTool: 'read_doc',
+        suggestedParams: { docId: 'doc-path' },
       });
 
       // top hit 就是该 doc → 不发（检索已排第一，提示无价值）
@@ -1122,6 +1128,150 @@ describe('DocSearchService', () => {
         spy.mockRestore();
         legacySpy.mockRestore();
       }
+    });
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // legacy hint 投影版本协商（hintFormat，v1.102.0-dev）
+  // ═══════════════════════════════════════════════════════════════════════
+
+  describe('legacy hint 投影（hintFormat）', () => {
+    type LegacyCode = 'zero_hit' | 'weak_hit' | 'positional_order';
+
+    /**
+     * 三态 fixture 单源（REST 表驱动复用；不 mock 私有方法）：
+     * - zero_hit：空结果集；
+     * - weak_hit：有结果但最高分低于活弱命中线（`DOC_SEARCH_WEAK_HIT_SCORE` 现构）；
+     * - positional_order：真实单 CJK 字查询（`compileQuery` 判 single-char）进入降级路径。
+     */
+    const LEGACY_CASES: Array<{ code: LegacyCode; q: string; arrange: () => void }> = [
+      {
+        code: 'zero_hit',
+        q: 'hintfmt-zero',
+        arrange: () => mockOuterQb.getRawMany.mockResolvedValue([]),
+      },
+      {
+        code: 'weak_hit',
+        q: 'hintfmt-weak',
+        arrange: () =>
+          mockOuterQb.getRawMany.mockResolvedValue([
+            makeRawRow({ score: DOC_SEARCH_WEAK_HIT_SCORE * 0.5 }),
+          ]),
+      },
+      {
+        code: 'positional_order',
+        q: '端',
+        arrange: () => mockOuterQb.getRawMany.mockResolvedValue([makeRawRow({ score: 0.1 })]),
+      },
+    ];
+
+    const search = (q: string, hintFormat?: DocSearchHintFormat) =>
+      hintFormat === undefined
+        ? service.search(['space-1'], { q })
+        : service.search(['space-1'], { q }, { hintFormat });
+
+    it.each(LEGACY_CASES)(
+      '$code：缺省与显式 v1 的完整响应完全一致（同 q / 同 fixture）',
+      async ({ code, q, arrange }) => {
+        arrange();
+        const defaultRes = await search(q);
+        const v1Res = await search(q, 'v1');
+
+        expect(defaultRes.hintCode).toBe(code);
+        expect(v1Res.hintCode).toBe(code);
+        expect(v1Res.hints?.some((h) => h.code === code)).toBe(true);
+        // 完整响应（值 / hints / 顺序）逐字节一致——不是只比 keys。
+        expect(JSON.stringify(v1Res)).toBe(JSON.stringify(defaultRes));
+      },
+    );
+
+    it.each(LEGACY_CASES)(
+      '$code：v2 同码已镜像 → 无 hint/hintCode，hits 与 hints[] 精确不变',
+      async ({ code, q, arrange }) => {
+        arrange();
+        const v1 = await search(q, 'v1');
+        const v2 = await search(q, 'v2');
+
+        expect(v1.hintCode).toBe(code);
+        expect(v1.hints?.some((h) => h.code === code)).toBe(true);
+        expect(v2).not.toHaveProperty('hint');
+        expect(v2).not.toHaveProperty('hintCode');
+        expect(JSON.stringify(v2.hits)).toBe(JSON.stringify(v1.hits));
+        expect(JSON.stringify(v2.hints)).toBe(JSON.stringify(v1.hints));
+      },
+    );
+
+    it.each(LEGACY_CASES)(
+      '$code：v2 同码未镜像 → fail-open 保留 legacy，hints[] 原样',
+      async ({ code, q, arrange }) => {
+        // 当前服务端旧三态恒能占住 ≤3 名额，正常路径无法制造「同码缺席」；这里用
+        // emitHints 的受控出口模拟「最终 hints[] 不含 legacy code」，钉住 fail-open 分支。
+        arrange();
+        const v1 = await search(q, 'v1');
+        const emitSpy = jest.spyOn(hintEmit, 'emitHints').mockReturnValue([
+          {
+            code: 'suggest_relaxing',
+            status: 'suggestion',
+            message: 'm',
+            data: { removableParams: ['type'] },
+          },
+        ]);
+        try {
+          const v2 = await search(q, 'v2');
+          // 同码缺席 → legacy 必须保留（否则消费方同时失去旧字段与可分支条目）
+          expect(v2.hintCode).toBe(code);
+          expect(v2.hint).toBe(v1.hint);
+          // hints[] 原样（不删、不截断、不补造）
+          expect(v2.hints?.map((h) => h.code)).toEqual(['suggest_relaxing']);
+        } finally {
+          emitSpy.mockRestore();
+        }
+      },
+    );
+
+    it('v2：无 hint（强命中）→ 不造任何 hint 键', async () => {
+      mockOuterQb.getRawMany.mockResolvedValue([
+        makeRawRow({ score: DOC_SEARCH_WEAK_HIT_SCORE * 1.5 }),
+      ]);
+
+      const res = await service.search(['space-1'], { q: 'v2-strong-hit' }, { hintFormat: 'v2' });
+
+      expect(Object.keys(res)).toEqual(['hits']);
+      expect(res).not.toHaveProperty('hint');
+      expect(res).not.toHaveProperty('hintCode');
+      expect(res).not.toHaveProperty('hints');
+    });
+
+    it('v2：读侧 hints 追加时 hints[] 保持原序，legacy 仍按同码判断删除', async () => {
+      // 读侧 suggest_relaxing 受 6h 去重窗口约束（resourceKey 与 q 无关）——本用例独立复位，
+      // 避免被同文件其他用例的 `{type:'memory'}` 触发压制。
+      hintDedup.reset();
+      const docQb = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue({ id: 'doc-v2-path', path: 'docs/v2-format.md' }),
+      };
+      (mockDocRepo.createQueryBuilder as jest.Mock).mockReturnValue(docQb);
+      mockOuterQb.getRawMany.mockResolvedValue([]);
+
+      const res = await service.search(
+        ['space-1'],
+        { q: 'docs/v2-format.md', type: 'memory' },
+        {
+          hintFormat: 'v2',
+          hintContext: { spaceId: 'space-1', settings: { hintToggles: { read: true } } },
+        },
+      );
+
+      // zero_hit 仍在最终 hints[]（排序：query_looks_like_path → suggest_relaxing → zero_hit）
+      expect(res.hints?.map((h) => h.code)).toEqual([
+        'query_looks_like_path',
+        'suggest_relaxing',
+        'zero_hit',
+      ]);
+      expect(res).not.toHaveProperty('hint');
+      expect(res).not.toHaveProperty('hintCode');
     });
   });
 

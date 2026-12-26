@@ -66,7 +66,7 @@
  *    ——证明判定用的是**锁定行**、且排在 token 比对之前。
  *
  * 环境约定（同 task-list-projection / soft-deleted-login 套件）：本地开发库
- * chamber-postgres（localhost:8744），PG 不可达整套降级跳过（`dbAvailable` 判定行打进
+ * chamber-postgres（localhost:8744），PG 不可达时整支套件在收集期报 skipped（`dbAvailable` 判定行打进
  * 日志，防"跳过也算绿"）；RUN 后缀隔离测试数据；afterAll 按 FK 依赖逆序硬删兜底清理。
  * ⚠️ 不导入 test-setup.ts（该文件 mock 掉 crypto/bcrypt），本套件用真实现。
  * ⚠️ 事件 / 活动日志 / 审计用 jest 替身（可断言"失败路径不留痕"）；其余协作方（权限
@@ -79,7 +79,6 @@ import { Task } from '../src/database/entities/task.entity';
 import { Board } from '../src/database/entities/board.entity';
 import { BoardList } from '../src/database/entities/board-list.entity';
 import { BoardMember } from '../src/database/entities/board-member.entity';
-import { Milestone } from '../src/database/entities/milestone.entity';
 import { Actor } from '../src/database/entities/actor.entity';
 import { Agent } from '../src/database/entities/agent.entity';
 import { User } from '../src/database/entities/user.entity';
@@ -91,15 +90,8 @@ import { TaskPolicy } from '../src/common/policies/task.policy';
 import { PermissionService } from '../src/common/services/permission.service';
 import { ResourceValidator } from '../src/common/resource-validator';
 import { ActorType, ErrorCode, TaskStatus, Visibility } from '@agent-chamber/shared';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次运行唯一后缀：隔离测试数据 */
 const runSuffix = (): string => `tlock-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -118,7 +110,7 @@ interface CapturedHttpError {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集成', () => {
+describeDb('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集成', () => {
   let ds: DataSource;
   let dbAvailable = false;
   let taskService: TaskService;
@@ -139,10 +131,8 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
   const ownerActor = { id: ownerActorId, type: ActorType.HUMAN, name: 'Lock Owner' };
   const outsiderActor = { id: outsiderActorId, type: ActorType.HUMAN, name: 'Lock Outsider' };
 
-  let boardId: string;
   let listId: string;
   /** 用例 ⑥ 用：他人私密 board + 其 list + 迁过去的任务 */
-  let foreignBoardId: string;
   let foreignListId: string;
 
   beforeAll(async () => {
@@ -156,16 +146,9 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[task-optimistic-lock e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
+    await ds.initialize();
     dbAvailable = true;
-    // 正向判定行：完工报告贴运行输出时用它证"真跑"而不是降级跳过整套（铁律 #23）
+    // 正向判定行：完工报告贴运行输出时用它证"真跑"而不是被整支跳过（铁律 #23）
     console.log(
       `[task-optimistic-lock e2e] dbAvailable=true (real PG ${DB_CONFIG.host}:${DB_CONFIG.port}/${DB_CONFIG.database})`,
     );
@@ -195,7 +178,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
       mockActivityRepo as never, // activityRepo（副作用面替身）
       ds.getRepository(BoardList),
       ds.getRepository(Board),
-      ds.getRepository(Milestone),
       ds.getRepository(entities.TaskDependency), // depRepo（findOne 的依赖投影走它）
       ds.getRepository(Agent),
       ds.getRepository(User),
@@ -223,7 +205,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
         settings: { visibility: Visibility.PRIVATE },
       }),
     );
-    boardId = board.id;
     created.boardIds.push(board.id);
 
     const list = await ds.getRepository(BoardList).save(
@@ -246,7 +227,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
         settings: { visibility: Visibility.PRIVATE },
       }),
     );
-    foreignBoardId = foreignBoard.id;
     created.boardIds.push(foreignBoard.id);
 
     const foreignList = await ds.getRepository(BoardList).save(
@@ -262,7 +242,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删：tasks（含 activity/dependency/comment 的 CASCADE）→ lists → boards
     for (const id of created.taskIds) {
       await ds.getRepository(Task).delete({ id });
@@ -318,7 +297,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
   // ───────────────────────── ① 正向锚点 ─────────────────────────
 
   it('① 详情取 token 原样回传 PATCH → 200 且内容已改（锁不放行"一切 409"）', async () => {
-    if (!dbAvailable) return;
     const taskId = await seedTask('lock-1-original');
     const token = await captureToken(taskId);
 
@@ -341,10 +319,42 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
     expect(mockAuditService.log).toHaveBeenCalledTimes(1);
   });
 
+  it('sets, retains and clears the nullable due date with a task version check', async () => {
+    const taskId = await seedTask('lock-due-date');
+    const dueDate = '2027-01-12T08:00:00.000Z';
+
+    await taskService.update(
+      taskId,
+      { dueDate, expectedUpdatedAt: await captureToken(taskId) },
+      ownerActorId,
+      ActorType.HUMAN,
+      ownerActor,
+    );
+    expect((await readRow(taskId)).dueDate?.toISOString()).toBe(dueDate);
+
+    await taskService.update(
+      taskId,
+      { title: 'date retained', expectedUpdatedAt: await captureToken(taskId) },
+      ownerActorId,
+      ActorType.HUMAN,
+      ownerActor,
+    );
+    expect((await readRow(taskId)).dueDate?.toISOString()).toBe(dueDate);
+
+    const detail = await taskService.update(
+      taskId,
+      { dueDate: null, expectedUpdatedAt: await captureToken(taskId) },
+      ownerActorId,
+      ActorType.HUMAN,
+      ownerActor,
+    );
+    expect(detail.dueDate).toBeNull();
+    expect((await readRow(taskId)).dueDate).toBeNull();
+  });
+
   // ───────────────────────── ② stale token 顺序重放 ─────────────────────────
 
   it('② 旧 token 顺序重放 → 409 RESOURCE_CONFLICT + data.currentUpdatedAt 立即可复用', async () => {
-    if (!dbAvailable) return;
     const taskId = await seedTask('lock-2-original');
     const staleToken = await captureToken(taskId);
     // 拉开与 token 时间戳的距离：下一次写的事务开始时刻若与 token 落在同一毫秒，
@@ -407,7 +417,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
   // ───────────────────────── ③ 并发双写 ─────────────────────────
 
   it('③ Promise.allSettled 并发双 PATCH（同 token）→ 恰好一个成功，最终内容 = 胜者那份', async () => {
-    if (!dbAvailable) return;
     const taskId = await seedTask('lock-3-original');
     const token = await captureToken(taskId);
     // 拉开与 token 时间戳的距离：让"胜者写入的新 updatedAt"必然 ≠ token
@@ -453,7 +462,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
   // ───────────────────────── ④ 无锁回归 ─────────────────────────
 
   it('④ 不带 token → 旧行为不变（无锁写照常成功，回归）', async () => {
-    if (!dbAvailable) return;
     // ⚠️ "不进事务 / 不拿行锁"那半句**不在本套件断言**：真 PG 侧无法观测"有没有拿行锁"。
     // 该断言由单测代偿（task.service.spec.ts「不传 token → 不进事务」查
     // `dataSource.transaction` 未被调用）。本套件只钉"无 token 的写仍然成功"。
@@ -473,7 +481,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
   // ───────────────────────── ⑤ reportResult 使旧 token 失效 ─────────────────────────
 
   it('⑤ reportResult 之后旧 token → 409（report 内部路径不传 token 但会推进 updated_at）', async () => {
-    if (!dbAvailable) return;
     const taskId = await seedTask('lock-5-original');
     const token = await captureToken(taskId);
     // 同前：report 内部那次写若与 token 落在同一毫秒，旧 token 不会失效（毫秒 ABA 窗口）
@@ -499,7 +506,6 @@ describe('PATCH /tasks/:id 可选乐观锁（LOCK-LOCKED-ROW）— 真实 PG 集
   // ───────────────────────── ⑥ 锁内重跑权限（TOCTOU） ─────────────────────────
 
   it('⑥ 无权限者带 token → 403 而非 409；并发 move 后判定仍基于锁定行', async () => {
-    if (!dbAvailable) return;
     // (a) 任务在**他人私密 board**：outsider 不是 creator、无 board_members 行
     const foreignTaskId = await seedTask('lock-6-foreign', foreignListId);
     const foreignToken = await captureToken(foreignTaskId);

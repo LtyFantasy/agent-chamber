@@ -1,7 +1,12 @@
 import { IsOptional, IsString, Min, Max, IsInt, IsIn, IsISO8601, MaxLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { DOC_SEARCH_SORT_VALUES, type DocSearchSort } from '@agent-chamber/shared';
+import {
+  DOC_SEARCH_HINT_FORMATS,
+  DOC_SEARCH_SORT_VALUES,
+  type DocSearchHintFormat,
+  type DocSearchSort,
+} from '@agent-chamber/shared';
 
 /**
  * 文档搜索查询 DTO
@@ -111,4 +116,24 @@ export class DocSearchDto {
     example: '2026-08-15T23:59:59.999Z',
   })
   createdBefore?: string;
+
+  /**
+   * legacy hint 投影格式（v1.102.0-dev，显式版本协商）。
+   *
+   * 缺省 = `v1`（历史行为逐字节保持）；`v2` 仅在 `hint` / `hintCode` 的同码条目已存在于
+   * `hints[]` 时省略这两个 legacy 键。非法值由 `@IsIn` 在 DTO 层直接 400（铁律 #21 层 1），
+   * 不落库、不改变任何检索/排序/hints 内核语义。
+   */
+  @IsOptional()
+  @IsIn([...DOC_SEARCH_HINT_FORMATS])
+  @ApiPropertyOptional({
+    description:
+      'Legacy hint projection format (default "v1"). "v2" omits the legacy hint/hintCode keys ' +
+      'only when the same code is already mirrored in hints[]; otherwise it fails open and keeps ' +
+      'them. hints[] content, ordering, dedup and the ≤3 cap are unchanged. Never affects ' +
+      'retrieval/ranking and is not stored.',
+    enum: DOC_SEARCH_HINT_FORMATS,
+    default: 'v1',
+  })
+  hintFormat?: DocSearchHintFormat;
 }

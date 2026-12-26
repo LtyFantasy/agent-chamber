@@ -21,62 +21,10 @@
  */
 
 import type { CustomTool, CustomToolContext, ToolCallResult } from '@agent-chamber/automcp';
-import { DOC_SOURCE_NATIVE } from '@agent-chamber/shared';
+import { DOC_SOURCE_NATIVE, DOC_WRITE_MODES } from '@agent-chamber/shared';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
-
-// ---------------------------------------------------------------------------
-// 类型定义
-// ---------------------------------------------------------------------------
-
-interface DocSpaceListItem {
-  id: string;
-  name: string;
-  slug: string;
-  [key: string]: unknown;
-}
-
-// ---------------------------------------------------------------------------
-// 工具函数（照抄 upsert-doc.ts）
-// ---------------------------------------------------------------------------
-
-function matchByLayers<T>(
-  needle: string,
-  candidates: T[],
-  keyFn: (c: T) => string,
-): { layer: number; matches: T[] } {
-  const lower = needle.toLowerCase();
-
-  const exact = candidates.filter((c) => keyFn(c).toLowerCase() === lower);
-  if (exact.length > 0) return { layer: 1, matches: exact };
-
-  const prefix = candidates.filter((c) => keyFn(c).toLowerCase().startsWith(lower));
-  if (prefix.length > 0) return { layer: 2, matches: prefix };
-
-  const substring = candidates.filter((c) => keyFn(c).toLowerCase().includes(lower));
-  return { layer: 3, matches: substring };
-}
-
-function resolutionFailureBody(err: unknown): Record<string, unknown> {
-  if (!(err instanceof Error)) {
-    return { message: String(err) };
-  }
-  const failure = err as Error & {
-    candidates?: unknown[];
-    options?: unknown[];
-    availableNames?: string[];
-    isAmbiguous?: boolean;
-    layer?: string;
-  };
-  return {
-    message: failure.message,
-    candidates: failure.candidates,
-    options: failure.options,
-    availableNames: failure.availableNames,
-    isAmbiguous: failure.isAmbiguous,
-    layer: failure.layer,
-  };
-}
+import { resolveSpaceId } from './_resolve-space';
 
 // ---------------------------------------------------------------------------
 // 工具定义
@@ -122,6 +70,17 @@ export const importDocsTool: CustomTool = {
               content: {
                 type: 'string',
                 description: 'Markdown content of the document',
+              },
+              writeMode: {
+                type: 'string',
+                enum: [...DOC_WRITE_MODES],
+                description:
+                  'Use create for a new path. For a body-only edit, use content with expectedContentHash and omit metadata. Omit writeMode for ordinary upsert.',
+              },
+              expectedContentHash: {
+                type: 'string',
+                description:
+                  'Version returned by the server. Required for content edits and incompatible with create.',
               },
               title: {
                 type: 'string',
@@ -215,69 +174,19 @@ export const importDocsTool: CustomTool = {
     }
 
     // 步骤 2：解析 spaceName
-    let spaces: DocSpaceListItem[];
-    try {
-      const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-        params: { pageSize: 100 },
-      });
-      spaces = resp.items ?? [];
-    } catch (err: unknown) {
-      return handlePlatformError(err, 'list_doc_spaces');
-    }
-
-    const { layer, matches } = matchByLayers(spaceName, spaces, (s) => s.name);
-
-    if (matches.length === 0) {
-      const names = spaces.map((s) => s.name);
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" did not match any DocSpace. ` +
-            `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-        ),
-        { isAmbiguous: false, availableNames: names },
-      );
-      const body = resolutionFailureBody(err);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    if (matches.length > 1) {
-      const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-      const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-            `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-        ),
-        { candidates, layer: layerLabel, isAmbiguous: true },
-      );
-      const body = resolutionFailureBody(err);
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ error: true, failedStep: 'resolve_space', ...body }),
-          },
-        ],
-        isError: true,
-      };
-    }
+    const resolution = await resolveSpaceId(client, spaceName);
+    if (!resolution.ok) return resolution.result;
+    const { spaceId } = resolution;
 
     // 步骤 3：调用批量端点（source 固定 native，不透传）
-    const spaceId = matches[0].id;
     const batchDocs = docs.map((doc) => {
       const item: Record<string, unknown> = {
         path: doc.path,
         content: doc.content,
         source: DOC_SOURCE_NATIVE,
       };
+      if (doc.writeMode !== undefined) item.writeMode = doc.writeMode;
+      if (doc.expectedContentHash !== undefined) item.expectedContentHash = doc.expectedContentHash;
       if (doc.title !== undefined) item.title = doc.title;
       if (doc.summary !== undefined) item.summary = doc.summary;
       if (doc.docType !== undefined) item.docType = doc.docType;

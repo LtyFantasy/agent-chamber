@@ -198,6 +198,17 @@ describe('AttachmentGcService', () => {
       storage.listObjects.mockImplementation(() => objectsFrom(items));
     }
 
+    it('protects both Remote variants in the same bucket, still removing stale failed writes', async () => {
+      const query = jest
+        .fn()
+        .mockResolvedValue([{ object_key: 'remote/live', thumb_key: 'remote/thumb' }]);
+      Object.assign(attachmentRepo, { query });
+      setObjects([obj('remote/live'), obj('remote/thumb'), obj('remote/old')]);
+      await service.sweepOrphanObjectsOlderThan(ATTACHMENT_ORPHAN_GRACE_MS);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(storage.removeObject.mock.calls).toEqual([['remote/old']]);
+    });
+
     /** 保护集行工厂（只关心 objectKey/thumbKey 两列；deletedAt 仅作语义标记） */
     function protectRow(objectKey: string, thumbKey: string | null = null): Attachment {
       return { objectKey, thumbKey } as Attachment;
@@ -504,7 +515,9 @@ describe('AttachmentGcService', () => {
     });
 
     it('TOCTOU 守卫（m2②）：行被并发软删（affected=0）→ 不累计 hardDeleted，恢复窗口保住', async () => {
-      qb.getMany.mockResolvedValueOnce([expiredRow('a1'), expiredRow('a2')]).mockResolvedValueOnce([]);
+      qb.getMany
+        .mockResolvedValueOnce([expiredRow('a1'), expiredRow('a2')])
+        .mockResolvedValueOnce([]);
       // a1 已被用户软删（delete 谓词不命中 → affected 0），a2 正常删
       attachmentRepo.delete
         .mockResolvedValueOnce({ affected: 0 })
@@ -542,9 +555,7 @@ describe('AttachmentGcService', () => {
 
       expect(res).toEqual({ scanned: 0, hardDeleted: 0, objectFailures: 0 });
       expect(logSpy).not.toHaveBeenCalled();
-      expect(debugSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain(
-        'nothing to purge',
-      );
+      expect(debugSpy.mock.calls.map((c) => String(c[0])).join('\n')).toContain('nothing to purge');
       logSpy.mockRestore();
       debugSpy.mockRestore();
     });

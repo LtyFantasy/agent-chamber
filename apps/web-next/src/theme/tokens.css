@@ -1,0 +1,549 @@
+/**
+ * =============================================================================
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * =============================================================================
+ * [功能概念] Animus 多主题唯一视觉 Token 来源。
+ * [代码职责] 声明五套主题的基础色板、语义角色、字体、字号阶梯与效果值。
+ * [权威文档] DocSpace Agent Chamber / docs/frontend/web-next-foundation.md — Animus Token 与公共 UI 合同。
+ * [关键不变量] 原始色值和字号只能在此声明；组件消费语义角色，主题分组使用 data-theme/data-theme-preview。
+ * [关键不变量] 预览只是四色微型色板；通用作用域只重绑 bg/paper/teal/teal-l，Animus 四色仅消费 immutable reference。
+ * [关键不变量] mute 是装饰弱层级（幽影编号、装饰标签）；承载功能说明的文字用 mute-strong。
+ * [关键不变量] teal 表面上的文字用 on-teal，不用 pure-white；默认 teal 主色保持 #1cc6bf 不动。
+ * [关键不变量] teal/teal-d/teal-l/on-teal 保留主操作 Token 名，非默认主题可映射到其他 hue。
+ * [关联代码] src/theme/tokens.ts — 名称合同；src/theme/resolve.ts — computed style 解析；scripts/style-guard.cjs — 绕过门禁；tests/contrast.test.ts — 功能文字对比度回归。
+ * [修改检查]
+ *   □ 已读权威文档，确认修改符合设计意图
+ *   □ 已核对关键不变量与关联代码的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
+ * =============================================================================
+ */
+@import 'tailwindcss';
+
+/*
+ * 原生控件跟随主题明暗。Hument 星图的样式表会在 :root 声明 color-scheme: dark，
+ * 这里用 html[data-mode]（更高优先级）保持站点主题对原生控件的权威，避免嵌入后全局控件变深色。
+ */
+html[data-mode='light'] {
+  color-scheme: light;
+}
+
+html[data-mode='dark'] {
+  color-scheme: dark;
+}
+
+@theme static {
+  /* Immutable Animus references isolate the four-color preview without duplicating its values. */
+  --color-reference-animus-canvas: #f2f4f5;
+  --color-reference-animus-paper: #fafbfb;
+  --color-reference-animus-teal: #1cc6bf;
+  --color-reference-animus-teal-light: #d6f4f2;
+
+  /* Animus base palette. Do not consume palette values directly in components. */
+  --color-palette-canvas: var(--color-reference-animus-canvas);
+  --color-palette-paper: var(--color-reference-animus-paper);
+  --color-palette-ink: #1c2329;
+  --color-palette-ink2: #46525b;
+  --color-palette-mute: #8a959d;
+  /* Functional helper text role; measured >=4.5:1 against bg and paper. Decorative layers keep mute. */
+  --color-palette-mute-strong: #666f78;
+  --color-palette-teal: var(--color-reference-animus-teal);
+  /* Deep teal carries functional text/links/focus; measured >=4.5:1 on bg, paper and teal tints. */
+  --color-palette-teal-deep: #0a7671;
+  --color-palette-teal-light: var(--color-reference-animus-teal-light);
+  --color-palette-on-teal: var(--color-palette-ink);
+  --color-palette-amber: #e3a23b;
+  --color-palette-rose: #e0584e;
+  --color-palette-violet: #7c7fe0;
+  --color-palette-pure-white: #ffffff;
+  --color-palette-pure-black: #000000;
+  --color-palette-idle: #9aa6ae;
+  --color-palette-offline: #c3cbd0;
+  --color-palette-code: #cfe9e7;
+  --color-palette-mesh-light: #e9eef0;
+  --color-palette-mesh-edge: #5f6c75;
+  --color-palette-mesh-point: #45525b;
+  --color-palette-mesh-shard: #7fdcd8;
+  --color-palette-mesh-shard-neutral: #bfc9ce;
+  --color-palette-mesh-line: #8c989f;
+  --color-palette-vignette: #e8edef;
+  --color-palette-inverse: #1c2329;
+  --color-palette-on-inverse: #fafbfb;
+  --color-palette-paper-raised: #ffffff;
+  --color-palette-background-glow: #ffffff;
+
+  /* 记忆星图（Hument 观测台）深空表面：随主题微调基底，强调色仍复用 teal/violet/amber。 */
+  --color-observatory-void: #041216;
+  --color-observatory-deep: #061a20;
+  --color-observatory-panel: #082028;
+  --color-observatory-ink: #d9f2f2;
+  --color-observatory-dim: #7fa9ae;
+  --color-observatory-dust: #a9dcd8;
+
+  /* Semantic paint roles, including the reference's translucent surfaces. */
+  --color-bg: var(--color-palette-canvas);
+  --color-paper: var(--color-palette-paper);
+  --color-ink: var(--color-palette-ink);
+  --color-ink2: var(--color-palette-ink2);
+  --color-mute: var(--color-palette-mute);
+  --color-mute-strong: var(--color-palette-mute-strong);
+  --color-teal: var(--color-palette-teal);
+  --color-teal-d: var(--color-palette-teal-deep);
+  --color-teal-l: var(--color-palette-teal-light);
+  /* Text painted on the teal main-action surface; ink keeps 7.47:1 instead of white's 2.13:1. */
+  --color-on-teal: var(--color-palette-on-teal);
+  --color-inverse: var(--color-palette-inverse);
+  --color-on-inverse: var(--color-palette-on-inverse);
+  --color-paper-raised: var(--color-palette-paper-raised);
+  --color-background-glow: var(--color-palette-background-glow);
+  --color-amber: var(--color-palette-amber);
+  --color-rose: var(--color-palette-rose);
+  --color-violet: var(--color-palette-violet);
+  --color-pure-white: var(--color-palette-pure-white);
+  --color-pure-black: var(--color-palette-pure-black);
+  --color-idle: var(--color-palette-idle);
+  --color-offline: var(--color-palette-offline);
+  --color-code-text: var(--color-palette-code);
+  --color-mesh-light: var(--color-palette-mesh-light);
+  --color-mesh-edge: var(--color-palette-mesh-edge);
+  --color-mesh-point: var(--color-palette-mesh-point);
+  --color-mesh-shard: var(--color-palette-mesh-shard);
+  --color-mesh-shard-neutral: var(--color-palette-mesh-shard-neutral);
+  --color-mesh-line: var(--color-palette-mesh-line);
+  --color-vignette: var(--color-palette-vignette);
+  --color-line: rgba(28, 40, 50, 0.13);
+  --color-line2: rgba(28, 40, 50, 0.24);
+  --color-glass: rgba(255, 255, 255, 0.58);
+  --color-input: rgba(255, 255, 255, 0.6);
+  --color-strong: rgba(255, 255, 255, 0.9);
+  --color-bracket: rgba(28, 40, 50, 0.45);
+  --color-bracket-strong: rgba(28, 40, 50, 0.5);
+  --color-grid: rgba(28, 40, 50, 0.045);
+  --color-dots: rgba(28, 40, 50, 0.16);
+  --color-hatch: rgba(28, 40, 50, 0.08);
+  --color-scrollbar: rgba(28, 40, 50, 0.18);
+  --color-lift-shadow: rgba(14, 90, 95, 0.35);
+  --color-teal-wash: rgba(28, 198, 191, 0.1);
+  --color-teal-shimmer: rgba(28, 198, 191, 0.18);
+  --color-teal-scan: rgba(28, 198, 191, 0.35);
+  --color-teal-border: rgba(28, 198, 191, 0.5);
+  --color-track: rgba(28, 40, 50, 0.08);
+  --color-track-strong: rgba(28, 40, 50, 0.14);
+  --color-guide: rgba(28, 40, 50, 0.2);
+  --color-header-line: rgba(28, 40, 50, 0.3);
+
+  /* Topic message hues and the darker text used on their tinted surfaces. */
+  --color-message-neutral: #65717a;
+  --color-message-update: #158a84;
+  --color-message-update-text: #185c58;
+  --color-message-proposal: #398262;
+  --color-message-proposal-text: #275b47;
+  --color-message-vote: #a76c1b;
+  --color-message-vote-text: #71490e;
+  --color-message-task: #686bb8;
+  --color-message-task-text: #494b82;
+  --color-message-artifact: #8461a0;
+  --color-message-artifact-text: #5c3e76;
+  --color-message-warning: #b8545a;
+  --color-message-warning-text: #853b43;
+
+  /* Font families and weights. */
+  --font-display: 'Jost', 'Noto Sans SC', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Noto Sans SC', monospace;
+  --font-sans: 'Jost', 'Noto Sans SC', system-ui, sans-serif;
+  --font-weight-light: 300;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  /* Semantic type roles. */
+  --text-display: 52px;
+  --text-display--line-height: 1;
+  --text-heading: 34px;
+  --text-heading--line-height: 1.25;
+  --text-title: 20px;
+  --text-title--line-height: 1.4;
+  --text-subtitle: 18px;
+  --text-subtitle--line-height: 1.5;
+  --text-body: 14px;
+  --text-body--line-height: 1.9;
+  --text-body-small: 13px;
+  --text-body-small--line-height: 1.65;
+  --text-code: 12px;
+  --text-code--line-height: 1.7;
+  --text-label: 11px;
+  --text-label--line-height: 1.4;
+  --text-caption: 10px;
+  --text-caption--line-height: 1.4;
+
+  /* Named Animus size ladder; half steps remain named, never arbitrary utilities. */
+  --text-step-8-5: 8.5px;
+  --text-step-9: 9px;
+  --text-step-9-5: 9.5px;
+  --text-step-10: 10px;
+  --text-step-10-5: 10.5px;
+  --text-step-11: 11px;
+  --text-step-11-5: 11.5px;
+  --text-step-12: 12px;
+  --text-step-12-5: 12.5px;
+  --text-step-13: 13px;
+  --text-step-13-5: 13.5px;
+  --text-step-14: 14px;
+  --text-step-15: 15px;
+  --text-step-18: 18px;
+  --text-step-20: 20px;
+  --text-step-34: 34px;
+  --text-step-52: 52px;
+
+  /* Tracking roles and effect defaults. */
+  --tracking-label: 0.28em;
+  --tracking-sequence: 0.36em;
+  --tracking-brand: 0.42em;
+  --tracking-nav: 0.26em;
+  --tracking-button: 0.3em;
+  --tracking-code: 0.15em;
+  --tracking-tag: 0.12em;
+  --ease-animus: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-scan: cubic-bezier(0.5, 0, 0.3, 1);
+  --shadow-lift: 0 14px 30px -18px var(--color-lift-shadow);
+  --blur-panel: 6px;
+  /* Login floats over a detailed spatial field and needs stronger background separation. */
+  --blur-login: 24px;
+  --duration-instant: 120ms;
+  --duration-fast: 300ms;
+  --duration-normal: 600ms;
+  --duration-enter: 700ms;
+  --duration-draw: 1800ms;
+  --duration-shimmer: 2400ms;
+  --duration-orbit: 24s;
+  --duration-orbit-slow: 40s;
+  /* Login timeline values are consumed by the same monotonic controller and CSS warning frame. */
+  --duration-login-intro: 1500ms;
+  --duration-login-error: 280ms;
+  --duration-login-success: 1200ms;
+  --duration-login-boot: 1000ms;
+  --duration-login-exit: 300ms;
+  --duration-login-reduced: 500ms;
+  --login-shake-distance: 3px;
+
+  /* Shared Shell geometry. */
+  --spacing-sidebar: 230px;
+  --spacing-header: 68px;
+  --spacing-panel-max: 1500px;
+}
+
+/* Complete theme palettes also drive isolated switcher previews; no TypeScript color mirrors. */
+[data-theme='obsidian'],
+[data-theme-preview='obsidian'] {
+  --color-palette-canvas: #11171b;
+  --color-palette-paper: #182126;
+  --color-palette-ink: #e6edef;
+  --color-palette-ink2: #b3c0c7;
+  --color-palette-mute: #60717b;
+  --color-palette-mute-strong: #9aaab3;
+  --color-palette-teal: #39d2c9;
+  --color-palette-teal-deep: #62dcd5;
+  --color-palette-teal-light: #193c3e;
+  --color-palette-amber: #e3ae61;
+  --color-palette-rose: #ef8078;
+  --color-palette-violet: #b5a0ef;
+  --color-palette-pure-white: #ffffff;
+  --color-palette-pure-black: #000000;
+  --color-palette-idle: #82949e;
+  --color-palette-offline: #4b5b64;
+  --color-palette-code: #182126;
+  --color-palette-mesh-light: #26353d;
+  --color-palette-mesh-edge: #91a4ad;
+  --color-palette-mesh-point: #b3c0c7;
+  --color-palette-mesh-shard: #39d2c9;
+  --color-palette-mesh-shard-neutral: #60717b;
+  --color-palette-mesh-line: #748a94;
+  --color-palette-vignette: #11171b;
+  --color-palette-inverse: #e6edef;
+  --color-palette-on-inverse: #182126;
+  --color-palette-paper-raised: #202c33;
+  --color-palette-background-glow: #182126;
+
+  /* 黑曜星图：近黑基底、冷青尘埃。 */
+  --color-observatory-void: #03070a;
+  --color-observatory-deep: #060c10;
+  --color-observatory-panel: #0a1216;
+  --color-observatory-ink: #e6f6f7;
+  --color-observatory-dim: #7f93a0;
+  --color-observatory-dust: #9fc4c8;
+  --color-palette-on-teal: #102022;
+  --color-line: rgba(179, 192, 199, 0.16);
+  --color-line2: rgba(179, 192, 199, 0.3);
+  --color-glass: rgba(24, 33, 38, 0.72);
+  --color-input: rgba(255, 255, 255, 0.06);
+  --color-strong: rgba(32, 44, 51, 0.94);
+  --color-bracket: rgba(179, 192, 199, 0.48);
+  --color-bracket-strong: rgba(98, 220, 213, 0.55);
+  --color-grid: rgba(179, 192, 199, 0.06);
+  --color-dots: rgba(179, 192, 199, 0.18);
+  --color-hatch: rgba(179, 192, 199, 0.09);
+  --color-scrollbar: rgba(179, 192, 199, 0.24);
+  --color-lift-shadow: rgba(0, 0, 0, 0.48);
+  --color-teal-wash: rgba(57, 210, 201, 0.1);
+  --color-teal-shimmer: rgba(57, 210, 201, 0.2);
+  --color-teal-scan: rgba(57, 210, 201, 0.35);
+  --color-teal-border: rgba(57, 210, 201, 0.55);
+  --color-track: rgba(179, 192, 199, 0.1);
+  --color-track-strong: rgba(179, 192, 199, 0.17);
+  --color-guide: rgba(179, 192, 199, 0.24);
+  --color-header-line: rgba(179, 192, 199, 0.34);
+  --color-message-neutral: #82949e;
+  --color-message-update: #39d2c9;
+  --color-message-update-text: #a9f4ee;
+  --color-message-proposal: #6ac89a;
+  --color-message-proposal-text: #ace5c5;
+  --color-message-vote: #d6a151;
+  --color-message-vote-text: #f0cd95;
+  --color-message-task: #9297e6;
+  --color-message-task-text: #c5c8fa;
+  --color-message-artifact: #b08aca;
+  --color-message-artifact-text: #ddc1ec;
+  --color-message-warning: #df747c;
+  --color-message-warning-text: #ffb6ba;
+}
+
+[data-theme='paper'],
+[data-theme-preview='paper'] {
+  --color-palette-canvas: #f3f0e8;
+  --color-palette-paper: #fcfbf6;
+  --color-palette-ink: #292923;
+  --color-palette-ink2: #56574f;
+  --color-palette-mute: #999487;
+  --color-palette-mute-strong: #6d6c60;
+  --color-palette-teal: #d99a3d;
+  --color-palette-teal-deep: #835714;
+  --color-palette-teal-light: #f3e3bd;
+  --color-palette-amber: #b77a20;
+  --color-palette-rose: #b94e45;
+  --color-palette-violet: #7253a2;
+  --color-palette-pure-white: #ffffff;
+  --color-palette-pure-black: #000000;
+  --color-palette-idle: #999487;
+  --color-palette-offline: #d1cbbd;
+  --color-palette-code: #f3e3bd;
+  --color-palette-mesh-light: #eee8d9;
+  --color-palette-mesh-edge: #807865;
+  --color-palette-mesh-point: #665f50;
+  --color-palette-mesh-shard: #e5b86d;
+  --color-palette-mesh-shard-neutral: #c9c0ae;
+  --color-palette-mesh-line: #a89e89;
+  --color-palette-vignette: #ece7dc;
+  --color-palette-inverse: #292923;
+  --color-palette-on-inverse: #fcfbf6;
+  --color-palette-paper-raised: #fffefa;
+  --color-palette-background-glow: #fffdf7;
+
+  /* 宣纸星图：暖褐深空、麦色尘埃，像古星图拓本。 */
+  --color-observatory-void: #120e07;
+  --color-observatory-deep: #1a140b;
+  --color-observatory-panel: #221a10;
+  --color-observatory-ink: #f6ecd8;
+  --color-observatory-dim: #b3a488;
+  --color-observatory-dust: #d8c9a6;
+  --color-palette-on-teal: #2b2113;
+  --color-line: rgba(70, 61, 43, 0.14);
+  --color-line2: rgba(70, 61, 43, 0.26);
+  --color-glass: rgba(252, 251, 246, 0.66);
+  --color-input: rgba(255, 255, 255, 0.6);
+  --color-strong: rgba(255, 254, 250, 0.92);
+  --color-bracket: rgba(70, 61, 43, 0.44);
+  --color-bracket-strong: rgba(131, 87, 20, 0.52);
+  --color-grid: rgba(70, 61, 43, 0.05);
+  --color-dots: rgba(70, 61, 43, 0.16);
+  --color-hatch: rgba(70, 61, 43, 0.08);
+  --color-scrollbar: rgba(70, 61, 43, 0.2);
+  --color-lift-shadow: rgba(112, 73, 22, 0.3);
+  --color-teal-wash: rgba(217, 154, 61, 0.11);
+  --color-teal-shimmer: rgba(217, 154, 61, 0.18);
+  --color-teal-scan: rgba(217, 154, 61, 0.3);
+  --color-teal-border: rgba(217, 154, 61, 0.5);
+  --color-track: rgba(70, 61, 43, 0.08);
+  --color-track-strong: rgba(70, 61, 43, 0.14);
+  --color-guide: rgba(70, 61, 43, 0.2);
+  --color-header-line: rgba(70, 61, 43, 0.3);
+  --color-message-neutral: #6d6c60;
+  --color-message-update: #b77a20;
+  --color-message-update-text: #835714;
+  --color-message-proposal: #55845b;
+  --color-message-proposal-text: #365d3b;
+  --color-message-vote: #a76c1b;
+  --color-message-vote-text: #71490e;
+  --color-message-task: #7772ae;
+  --color-message-task-text: #514c82;
+  --color-message-artifact: #8461a0;
+  --color-message-artifact-text: #5c3e76;
+  --color-message-warning: #b8545a;
+  --color-message-warning-text: #853b43;
+}
+
+[data-theme='abyss'],
+[data-theme-preview='abyss'] {
+  --color-palette-canvas: #101823;
+  --color-palette-paper: #182333;
+  --color-palette-ink: #e6edf6;
+  --color-palette-ink2: #adbad0;
+  --color-palette-mute: #5c6e86;
+  --color-palette-mute-strong: #9aaac3;
+  --color-palette-teal: #79a8ff;
+  --color-palette-teal-deep: #9dbfff;
+  --color-palette-teal-light: #1c3352;
+  --color-palette-amber: #ddb16d;
+  --color-palette-rose: #ee8996;
+  --color-palette-violet: #b8a6ef;
+  --color-palette-pure-white: #ffffff;
+  --color-palette-pure-black: #000000;
+  --color-palette-idle: #7f91aa;
+  --color-palette-offline: #43536a;
+  --color-palette-code: #182333;
+  --color-palette-mesh-light: #24364d;
+  --color-palette-mesh-edge: #8da4c2;
+  --color-palette-mesh-point: #adbad0;
+  --color-palette-mesh-shard: #79a8ff;
+  --color-palette-mesh-shard-neutral: #5c6e86;
+  --color-palette-mesh-line: #6c83a2;
+  --color-palette-vignette: #101823;
+  --color-palette-inverse: #e6edf6;
+  --color-palette-on-inverse: #182333;
+  --color-palette-paper-raised: #202d40;
+  --color-palette-background-glow: #182333;
+
+  /* 深潜星图：墨蓝深渊、冰蓝尘埃。 */
+  --color-observatory-void: #050b16;
+  --color-observatory-deep: #081122;
+  --color-observatory-panel: #0b1730;
+  --color-observatory-ink: #e2ecfa;
+  --color-observatory-dim: #7f93b3;
+  --color-observatory-dust: #a6c0e6;
+  --color-palette-on-teal: #101824;
+  --color-line: rgba(173, 186, 208, 0.16);
+  --color-line2: rgba(173, 186, 208, 0.3);
+  --color-glass: rgba(24, 35, 51, 0.72);
+  --color-input: rgba(255, 255, 255, 0.06);
+  --color-strong: rgba(32, 45, 64, 0.94);
+  --color-bracket: rgba(173, 186, 208, 0.48);
+  --color-bracket-strong: rgba(157, 191, 255, 0.55);
+  --color-grid: rgba(173, 186, 208, 0.06);
+  --color-dots: rgba(173, 186, 208, 0.18);
+  --color-hatch: rgba(173, 186, 208, 0.09);
+  --color-scrollbar: rgba(173, 186, 208, 0.24);
+  --color-lift-shadow: rgba(0, 0, 0, 0.48);
+  --color-teal-wash: rgba(121, 168, 255, 0.1);
+  --color-teal-shimmer: rgba(121, 168, 255, 0.2);
+  --color-teal-scan: rgba(121, 168, 255, 0.35);
+  --color-teal-border: rgba(121, 168, 255, 0.55);
+  --color-track: rgba(173, 186, 208, 0.1);
+  --color-track-strong: rgba(173, 186, 208, 0.17);
+  --color-guide: rgba(173, 186, 208, 0.24);
+  --color-header-line: rgba(173, 186, 208, 0.34);
+  --color-message-neutral: #8294ad;
+  --color-message-update: #79a8ff;
+  --color-message-update-text: #b6d0ff;
+  --color-message-proposal: #70c69b;
+  --color-message-proposal-text: #b1e4c8;
+  --color-message-vote: #d8a85f;
+  --color-message-vote-text: #f0d09e;
+  --color-message-task: #a3a8ef;
+  --color-message-task-text: #ced0fa;
+  --color-message-artifact: #b69ad4;
+  --color-message-artifact-text: #dec9ef;
+  --color-message-warning: #e88590;
+  --color-message-warning-text: #ffbcc4;
+}
+
+[data-theme='iris'],
+[data-theme-preview='iris'] {
+  --color-palette-canvas: #f3f1f6;
+  --color-palette-paper: #fbfafc;
+  --color-palette-ink: #25222c;
+  --color-palette-ink2: #524d5e;
+  --color-palette-mute: #96909e;
+  --color-palette-mute-strong: #6b6475;
+  --color-palette-teal: #a17bd4;
+  --color-palette-teal-deep: #654593;
+  --color-palette-teal-light: #e9dff4;
+  --color-palette-amber: #aa792e;
+  --color-palette-rose: #b85168;
+  --color-palette-violet: #7b5ab0;
+  --color-palette-pure-white: #ffffff;
+  --color-palette-pure-black: #000000;
+  --color-palette-idle: #96909e;
+  --color-palette-offline: #cec8d5;
+  --color-palette-code: #e9dff4;
+  --color-palette-mesh-light: #e8e3ed;
+  --color-palette-mesh-edge: #80758c;
+  --color-palette-mesh-point: #665c72;
+  --color-palette-mesh-shard: #bda0df;
+  --color-palette-mesh-shard-neutral: #c6bfce;
+  --color-palette-mesh-line: #a197ac;
+  --color-palette-vignette: #ece8f0;
+  --color-palette-inverse: #25222c;
+  --color-palette-on-inverse: #fbfafc;
+  --color-palette-paper-raised: #ffffff;
+  --color-palette-background-glow: #fdfcff;
+
+  /* 紫晶星图：堇紫深空、淡紫尘埃。 */
+  --color-observatory-void: #0b0813;
+  --color-observatory-deep: #120d1d;
+  --color-observatory-panel: #181027;
+  --color-observatory-ink: #ece6f8;
+  --color-observatory-dim: #9a90ad;
+  --color-observatory-dust: #c3b5db;
+  --color-palette-on-teal: #241c2e;
+  --color-line: rgba(61, 48, 76, 0.13);
+  --color-line2: rgba(61, 48, 76, 0.25);
+  --color-glass: rgba(251, 250, 252, 0.66);
+  --color-input: rgba(255, 255, 255, 0.6);
+  --color-strong: rgba(255, 255, 255, 0.92);
+  --color-bracket: rgba(61, 48, 76, 0.44);
+  --color-bracket-strong: rgba(101, 69, 147, 0.52);
+  --color-grid: rgba(61, 48, 76, 0.045);
+  --color-dots: rgba(61, 48, 76, 0.16);
+  --color-hatch: rgba(61, 48, 76, 0.08);
+  --color-scrollbar: rgba(61, 48, 76, 0.19);
+  --color-lift-shadow: rgba(79, 54, 111, 0.3);
+  --color-teal-wash: rgba(161, 123, 212, 0.1);
+  --color-teal-shimmer: rgba(161, 123, 212, 0.18);
+  --color-teal-scan: rgba(161, 123, 212, 0.32);
+  --color-teal-border: rgba(161, 123, 212, 0.5);
+  --color-track: rgba(61, 48, 76, 0.08);
+  --color-track-strong: rgba(61, 48, 76, 0.14);
+  --color-guide: rgba(61, 48, 76, 0.2);
+  --color-header-line: rgba(61, 48, 76, 0.3);
+  --color-message-neutral: #6b6475;
+  --color-message-update: #8460ad;
+  --color-message-update-text: #654593;
+  --color-message-proposal: #5a806a;
+  --color-message-proposal-text: #3d5e4a;
+  --color-message-vote: #a36e28;
+  --color-message-vote-text: #71490e;
+  --color-message-task: #7471b2;
+  --color-message-task-text: #504d84;
+  --color-message-artifact: #8b65a6;
+  --color-message-artifact-text: #63447b;
+  --color-message-warning: #b85468;
+  --color-message-warning-text: #853b4c;
+}
+
+/* The default miniature preview points only at immutable references, never a copied palette. */
+[data-theme-preview='animus'] {
+  --color-palette-canvas: var(--color-reference-animus-canvas);
+  --color-palette-paper: var(--color-reference-animus-paper);
+  --color-palette-teal: var(--color-reference-animus-teal);
+  --color-palette-teal-light: var(--color-reference-animus-teal-light);
+}
+
+/*
+ * ThemeSwitcher previews are four-color miniature swatches, not isolated documents. Rebind only
+ * their consumed aliases because inherited custom properties are computed against the root palette.
+ */
+[data-theme-preview] {
+  --color-bg: var(--color-palette-canvas);
+  --color-paper: var(--color-palette-paper);
+  --color-teal: var(--color-palette-teal);
+  --color-teal-l: var(--color-palette-teal-light);
+}

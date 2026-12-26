@@ -70,6 +70,11 @@ describe('BoardController (e2e)', () => {
     mockRepos.BoardList.createQueryBuilder = jest.fn((...args: any[]) => {
       const qb = baseBoardListQb(...args);
       qb.getOne.mockImplementation(async () => {
+        if (qb.setLock.mock.calls.length) {
+          return mockRepos.BoardList.findOne({
+            where: { id: qb.where.mock.calls.at(-1)?.[1]?.id },
+          });
+        }
         const row = (await mockRepos.BoardList.findOne({ where: { id: listId } })) as any;
         // 重载必须带 board 关系（TaskPolicy 靠它判权限）：本套件夹具的 makeList 没有
         // board 字段，这里补一块**该 actor 自己创建**的板。此前这两个写端点能过，靠的是
@@ -228,12 +233,12 @@ describe('BoardController (e2e)', () => {
       status: TaskStatus.BACKLOG,
       list: hydratedList,
     });
-    const doneTask = makeTask({ id: 'task-done', status: TaskStatus.DONE });
 
     mockRepos.Board.findOne.mockResolvedValue(makeBoard([makeList()]));
     mockRepos.BoardList.findOne.mockResolvedValue(makeList());
     mockAccessQueryBuilder();
     mockRepos.Task.createQueryBuilder.mockReturnValue({
+      select: jest.fn().mockReturnThis(),
       leftJoin: jest.fn().mockReturnThis(),
       leftJoinAndSelect: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
@@ -255,6 +260,7 @@ describe('BoardController (e2e)', () => {
         expect(res.body.data.items).toHaveLength(1);
         expect(res.body.data.items[0]).toHaveProperty('id', 'task-active');
         expect(res.body.data.items[0]).toHaveProperty('status', TaskStatus.BACKLOG);
+        expect(res.body.data.items[0]).toHaveProperty('hasBlockers', false);
         // WS-A 扁平化：item 无嵌套实体键，含扁平 listId/boardName/listName
         expect(res.body.data.items[0]).not.toHaveProperty('list');
         expect(res.body.data.items[0]).not.toHaveProperty('board');
@@ -272,6 +278,7 @@ describe('BoardController (e2e)', () => {
     mockRepos.BoardList.findOne.mockResolvedValue(makeList());
     mockAccessQueryBuilder();
     mockRepos.Task.createQueryBuilder.mockReturnValue({
+      select: jest.fn().mockReturnThis(),
       leftJoin: jest.fn().mockReturnThis(),
       leftJoinAndSelect: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
@@ -293,6 +300,22 @@ describe('BoardController (e2e)', () => {
         expect(res.body.data.items).toHaveLength(2);
         expect(res.body.data.total).toBe(2);
       });
+  });
+
+  it('rejects malformed filters and conflicting milestone modes through the actual API DTO', async () => {
+    await request(app.getHttpServer())
+      .get(`/boards/${boardId}/lists/${listId}/tasks`)
+      .query({ withoutMilestone: 'yes', milestoneId: 'none' })
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(400);
+    mockRepos.Board.findOne.mockResolvedValue(makeBoard([makeList()]));
+    mockRepos.BoardList.findOne.mockResolvedValue(makeList());
+    await request(app.getHttpServer())
+      .get(`/boards/${boardId}/lists/${listId}/tasks`)
+      .query({ withoutMilestone: 'true', milestoneId: '00000000-0000-4000-8000-000000000111' })
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(400)
+      .expect((res: any) => expect(res.body.code).toBe(ErrorCode.VALIDATION_ERROR));
   });
 
   it('GET /boards/:id/lists/:listId/tasks returns 404 when list belongs to another board', async () => {
@@ -530,6 +553,17 @@ describe('BoardController (e2e)', () => {
 
   const makeDigestMocks = (opts: {
     openTasks?: any[];
+    /** 分布原生行（GROUP BY priority）；缺省由 openTasks 推导，与真实 DB 口径等价 */
+    openDist?: { priority: string; count: string }[];
+    /**
+     * B1101：stale 查询的原生行（priority / count / oldest）。
+     *
+     * ⚠️ 本套件是 **mock-repo e2e**（`createTestingApp` + `mockRepos`），没有真实 PG，
+     * 因此无法用 `UPDATE tasks SET created_at = now() - interval` 造历史数据——这里喂的是
+     * 「DB 已按 cutoff 筛好的行」。时间阈值本身（= 1/3/14 天）由 board.service.spec.ts
+     * 直接断言 cutoff 参数锁住；本文件只锁「stale 行 → HTTP 响应挂 board_task_stale」。
+     */
+    staleRows?: { priority: string; count: string; oldest: Date | string | null }[];
     doneRows?: any[];
     milestoneTasks?: any[];
     riskRows?: any[];
@@ -538,28 +572,50 @@ describe('BoardController (e2e)', () => {
     space?: any;
     docs?: any[];
   }) => {
-    mockRepos.Board.findOne.mockResolvedValue(
-      makeBoard([makeList()]), // findById 返回含 lists；digest 用 listRepo 重查列
-    );
+    mockRepos.Board.findOne.mockResolvedValue(makeBoard([makeList()]));
     mockRepos.BoardList.find.mockResolvedValue([makeList()]);
-    // taskRepo.createQueryBuilder 被 3 次复用：列计数(getRawMany) / countTasksByBoard(getRawOne) / risks(getMany)
-    mockRepos.Task.createQueryBuilder.mockReturnValue({
-      select: jest.fn().mockReturnThis(),
-      addSelect: jest.fn().mockReturnThis(),
-      innerJoin: jest.fn().mockReturnThis(),
-      where: jest.fn().mockReturnThis(),
-      andWhere: jest.fn().mockReturnThis(),
-      setParameter: jest.fn().mockReturnThis(),
-      groupBy: jest.fn().mockReturnThis(),
-      orderBy: jest.fn().mockReturnThis(),
-      addOrderBy: jest.fn().mockReturnThis(),
-      take: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue([{ listId, count: '3' }]),
-      getRawOne: jest
-        .fn()
-        .mockResolvedValue({ total: opts.total ?? '0', completed: opts.completed ?? '0' }),
-      getMany: jest.fn().mockResolvedValue(opts.riskRows ?? []),
-    });
+    // 分布行缺省推导：与"全量 find + 内存聚合"的旧口径逐行等价
+    const deriveDist = (rows: any[] = []): { priority: string; count: string }[] => {
+      const counts = new Map<string, number>();
+      for (const row of rows) counts.set(row.priority, (counts.get(row.priority) ?? 0) + 1);
+      return [...counts.entries()].map(([priority, n]) => ({ priority, count: String(n) }));
+    };
+    const openDist = opts.openDist ?? deriveDist(opts.openTasks);
+    // taskRepo.createQueryBuilder 被 4 次复用：列计数 / countTasksByBoard / 分布(GROUP BY
+    // priority) / risks。**每次调用返回独立 QB**并按 select 形状分发 getRawMany——
+    // 共用一个对象会让分布查询读到列计数的行（P0-3 起有两个 getRawMany 调用方）。
+    mockRepos.Task.createQueryBuilder.mockImplementation((() => {
+      const qb: any = {
+        selected: [] as string[],
+        select: jest.fn((sel: string) => {
+          qb.selected.push(sel);
+          return qb;
+        }),
+        // 记录 addSelect：stale 查询与分布查询都 select 'task.priority'，
+        // 只能靠 `MIN(task.created_at)` 区分（B1101）
+        addSelect: jest.fn((sel: string) => {
+          qb.selected.push(sel);
+          return qb;
+        }),
+        innerJoin: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        setParameter: jest.fn().mockReturnThis(),
+        groupBy: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        addOrderBy: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getRawMany: jest.fn(async () => {
+          if (qb.selected.includes('MIN(task.created_at)')) return opts.staleRows ?? [];
+          return qb.selected.includes('task.priority') ? openDist : [{ listId, count: '3' }];
+        }),
+        getRawOne: jest
+          .fn()
+          .mockResolvedValue({ total: opts.total ?? '0', completed: opts.completed ?? '0' }),
+        getMany: jest.fn().mockResolvedValue(opts.riskRows ?? []),
+      };
+      return qb;
+    }) as any);
     // taskRepo.find 按查询形状分发：milestone stats / done / open
     mockRepos.Task.find.mockImplementation((query: any) => {
       if (query?.where?.milestoneId !== undefined) {
@@ -568,7 +624,10 @@ describe('BoardController (e2e)', () => {
       if (query?.where?.status === TaskStatus.DONE) {
         return Promise.resolve(opts.doneRows ?? []);
       }
-      return Promise.resolve(opts.openTasks ?? []);
+      // open 查询：真实 DB 会应用 LIMIT（P0-3 起 service 传 take=openLimit）——
+      // mock 必须同款截断，否则"只取 10 行"在 e2e 层会被放水成假绿
+      const rows = (opts.openTasks ?? []) as any[];
+      return Promise.resolve(typeof query?.take === 'number' ? rows.slice(0, query.take) : rows);
     });
     mockRepos.Milestone.find.mockResolvedValue([]);
     mockRepos.DocSpace.findOne.mockResolvedValue(opts.space ?? null);
@@ -638,9 +697,15 @@ describe('BoardController (e2e)', () => {
         expect(data.lists).toEqual([
           { id: listId, name: 'To Do', mappedStatus: 'todo', taskCount: 3 },
         ]);
-        // priorityDistribution：open 任务内存聚合
+        // priorityDistribution：GROUP BY priority 精确分布（P0-3 起不再全量加载）
         expect(data.priorityDistribution.open).toEqual({ p0: 1, p1: 0, p2: 1, p3: 0 });
+        expect(data.nextUpTotal).toBe(2);
         expect(data.nextUp).toHaveLength(2);
+        // P0-3 结构事实：open 前缀查询带 LIMIT 下推（缺省 openLimit=10），不是全量后 slice
+        const openFindCall = (mockRepos.Task.find as jest.Mock).mock.calls.find(
+          (c: any[]) => c[0]?.where?.status?._type === 'in',
+        );
+        expect(openFindCall[0].take).toBe(10);
         // risks：labels bug 命中，剔除 done/archived
         expect(data.risks).toHaveLength(1);
         expect(data.risks[0]).toHaveProperty('labels', ['bug']);
@@ -665,6 +730,55 @@ describe('BoardController (e2e)', () => {
       .expect((res: any) => {
         expect(res.body.data.description).toBeNull();
         expect(res.body.data.docs).toBeNull(); // 无绑定空间
+      });
+  });
+
+  // ── B1101：超期未处理提示（stale）──────────────────────────────────────
+  // 本套件 mock 仓储：喂的是「DB 已按 cutoff 筛好的行」，时间阈值本身由 board.service.spec
+  // 断言 cutoff 参数（24h/72h/336h）锁住。这里锁的是「stale 行 → HTTP 响应真的挂上了提示」。
+  it('GET /boards/:id/digest - 有超期未处理任务 → 附挂 board_task_stale（三档形状齐全）', async () => {
+    const now = Date.now();
+    makeDigestMocks({
+      openTasks: [],
+      staleRows: [
+        // p0 一张 25h（跨过 1 天阈值）
+        { priority: 'p0', count: '2', oldest: new Date(now - 25 * 60 * 60 * 1000) },
+        // p2 一张 20 天（跨过 14 天阈值）
+        { priority: 'p2', count: '1', oldest: new Date(now - 20 * 24 * 60 * 60 * 1000) },
+      ],
+      total: '3',
+      completed: '0',
+    });
+
+    return request(app.getHttpServer())
+      .get(`/boards/${boardId}/digest`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200)
+      .expect((res: any) => {
+        const data = res.body.data;
+        // stale 不是「被 limit 截断」：不参与 truncated 布尔
+        expect(data.truncated).toBe(false);
+        expect(data.hints).toHaveLength(1);
+        expect(data.hints[0]).toMatchObject({ code: 'board_task_stale', status: 'suggestion' });
+        // 固定三档形状（p1 无命中也在，count=0）
+        expect(data.hints[0].data).toEqual({
+          boardId,
+          p0: { count: 2, oldestDays: 1 },
+          p1: { count: 0, oldestDays: 0 },
+          p2: { count: 1, oldestDays: 20 },
+        });
+      });
+  });
+
+  it('GET /boards/:id/digest - 无超期任务 → 不挂 hints 键（信封不变量：禁空数组）', async () => {
+    makeDigestMocks({ openTasks: [], total: '0', completed: '0' });
+
+    return request(app.getHttpServer())
+      .get(`/boards/${boardId}/digest`)
+      .set('Authorization', `Bearer ${authToken}`)
+      .expect(200)
+      .expect((res: any) => {
+        expect(res.body.data).not.toHaveProperty('hints');
       });
   });
 
@@ -728,25 +842,34 @@ describe('BoardController (e2e)', () => {
       });
   });
 
-  it('PATCH /boards/:id - editor 纯内容字段（name/description）→ 200 回读生效', async () => {
-    mockRepos.Board.findOne.mockResolvedValue(otherCreatorBoard());
-    mockRepos.BoardMember.findOne.mockResolvedValue({ boardId, actorId, role: 'editor' });
-    mockRepos.Board.save.mockResolvedValue({
+  it('PATCH /boards/:id - editor 纯内容字段（name/description + hash）→ 200 回读生效', async () => {
+    const updated = {
       ...otherCreatorBoard(),
       name: 'Renamed By Editor',
       description: 'Edited legend',
-    });
+    };
+    mockRepos.Board.findOne.mockResolvedValue(updated);
+    mockRepos.BoardMember.findOne.mockResolvedValue({ boardId, actorId, role: 'editor' });
+    mockRepos.Board.save.mockResolvedValue(updated);
 
-    return request(app.getHttpServer())
-      .patch(`/boards/${boardId}`)
-      .set('Authorization', `Bearer ${authToken}`)
-      .send({ name: 'Renamed By Editor', description: 'Edited legend' })
-      .expect(200)
-      .expect((res: any) => {
-        expect(res.body.code).toBe(200);
-        expect(res.body.data).toHaveProperty('name', 'Renamed By Editor');
-        expect(res.body.data).toHaveProperty('description', 'Edited legend');
-      });
+    return (
+      request(app.getHttpServer())
+        .patch(`/boards/${boardId}`)
+        .set('Authorization', `Bearer ${authToken}`)
+        // test-setup 的 crypto mock：descriptionHash 恒为 'mocked-hash'
+        .send({
+          name: 'Renamed By Editor',
+          description: 'Edited legend',
+          expectedDescriptionHash: 'mocked-hash',
+        })
+        .expect(200)
+        .expect((res: any) => {
+          expect(res.body.code).toBe(200);
+          expect(res.body.data).toHaveProperty('name', 'Renamed By Editor');
+          expect(res.body.data).toHaveProperty('description', 'Edited legend');
+          expect(res.body.data).toHaveProperty('descriptionHash', 'mocked-hash');
+        })
+    );
   });
 
   it('PATCH /boards/:id - creator PATCH topicId → 200 回读生效（creator 全字段）', async () => {
@@ -784,6 +907,9 @@ describe('BoardController (e2e)', () => {
     // （4000-8000 形状）非 board creator（0000 形状），用 board_members editor 行放行
     mockRepos.BoardMember.findOne.mockResolvedValue({ boardId, actorId, role: 'editor' });
     mockRepos.Agent.exists = jest.fn().mockResolvedValue(false);
+    mockRepos.BoardList.findOne.mockResolvedValue(
+      makeList({ boardId: boardIdV4, board: { ...makeBoard(), id: boardIdV4 } }),
+    );
     const task = makeTask({ title: 'From statusName' });
     mockRepos.Task.create.mockReturnValue(task);
     mockRepos.Task.save.mockImplementation(async (t: any) => ({ ...t, id: task.id }));
@@ -884,9 +1010,28 @@ describe('BoardController (e2e)', () => {
     mockRepos.TaskDocLink.create.mockReturnValue(link);
     mockRepos.TaskDocLink.save.mockResolvedValue(link);
 
-    // ── 幂等链路：入口无记录；checkpoint save 回填实体 ──
-    mockRepos.IdempotencyRecord.findOne.mockResolvedValue(null);
-    mockRepos.IdempotencyRecord.save.mockImplementation(async (e: any) => e);
+    // 模拟 PG 首次占键与后续锁内重读。重放必须读取首轮真正写出的快照。
+    const records = mockRepos.IdempotencyRecord;
+    let checkpoint: Record<string, unknown> | null = null;
+    records.manager.query.mockImplementation(async (sql: string, params: string[]) => {
+      if (sql.includes('INSERT INTO idempotency_records')) {
+        const [actorId, clientRequestId, entityType, entityId, requestHash] = params;
+        checkpoint ??= {
+          id: 'idem-rec-1',
+          actorId,
+          clientRequestId,
+          entityType,
+          entityId,
+          requestHash,
+        };
+      }
+      return [];
+    });
+    records.findOne.mockImplementation(async () => checkpoint);
+    records.save.mockImplementation(async (value: Record<string, unknown>) => {
+      checkpoint = value;
+      return value;
+    });
 
     const first = await request(app.getHttpServer())
       .post(`/tasks/${taskIdV4}/report`)
@@ -902,21 +1047,22 @@ describe('BoardController (e2e)', () => {
     // 幂等记录已落库（checkpoint 链：comment → {comment,task} → 全量）
     expect(mockRepos.IdempotencyRecord.save).toHaveBeenCalledTimes(3);
 
-    // ── 同 key 重放：入口命中完整快照 → 直接回放，零副作用 ──
-    mockRepos.IdempotencyRecord.findOne.mockResolvedValue({
-      id: 'idem-rec-1',
+    expect(checkpoint).toMatchObject({
       actorId: requestActorId,
       clientRequestId: reportKey,
       entityType: 'task_report',
       entityId: taskIdV4,
-      requestHash: 'mocked-hash', // 与 test-setup 的 crypto mock 产出一致
       responseSnapshot: {
         task: { id: taskIdV4, status: TaskStatus.DONE },
-        comment: { id: 'comment-1', content: 'e2e 完成\n\nCommit: abc1234' },
+        comment: { id: 'comment-1', content: comment.content },
         docLinks: { succeeded: [docIdV4], failed: [] },
       },
-      createdAt: new Date('2024-01-01'),
     });
+    expect(records.findOne).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        lock: { mode: 'pessimistic_write' },
+      }),
+    );
 
     const replay = await request(app.getHttpServer())
       .post(`/tasks/${taskIdV4}/report`)
@@ -931,6 +1077,19 @@ describe('BoardController (e2e)', () => {
     expect(mockRepos.TaskComment.save).toHaveBeenCalledTimes(1);
     expect(mockRepos.Task.save).toHaveBeenCalledTimes(1);
     expect(mockRepos.TaskDocLink.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('PATCH /tasks/:id rejects null for required columns before any write', async () => {
+    for (const payload of [{ title: null }, { priority: null }, { status: null, title: 'other' }]) {
+      await request(app.getHttpServer())
+        .patch('/tasks/550e8400-e29b-41d4-a716-446655440050')
+        .set('Authorization', `Bearer ${authToken}`)
+        .send(payload)
+        .expect(400);
+    }
+    expect(mockRepos.Task.save).not.toHaveBeenCalled();
+    expect(mockRepos.TaskActivity.save).not.toHaveBeenCalled();
+    expect(mockRepos.Event.save).not.toHaveBeenCalled();
   });
 
   it('PATCH /tasks/:id/description — match 替换 + 乐观锁 + 同 key 重放零副作用', async () => {

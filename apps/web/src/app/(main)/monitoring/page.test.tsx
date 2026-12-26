@@ -1,8 +1,7 @@
 /**
  * monitoring/page.test.tsx — 系统监控页渲染测试
  *
- * 覆盖：关注带（全零 → All systems normal；有异常 → 计数项出现）、圆桌健康
- * （runner 在线比 / 座位 backlogEstimate，null → Unknown 不显示 0）、webhook
+ * 覆盖：关注带、历史圆桌数据隐藏、webhook
  * 空态（无投递 → No deliveries yet 而非 0%）、事件总线区块渲染。
  * 文案断言用 en.json 快照。
  */
@@ -101,46 +100,6 @@ const mockApi = Api.monitoring as jest.Mocked<typeof Api.monitoring>;
 function makeOverview(overrides: Partial<SystemOverview> = {}): SystemOverview {
   return {
     generatedAt: '2026-08-15T09:00:00.000Z',
-    runners: {
-      total: 1,
-      online: 1,
-      offline: 0,
-      items: [
-        {
-          id: 'r1',
-          name: 'prod-kimi',
-          status: 'online',
-          version: '0.4.0',
-          lastSeenAt: '2026-08-15T08:59:00.000Z',
-          seatCount: 2,
-        },
-      ],
-    },
-    seats: {
-      total: 2,
-      unbound: 0,
-      byStatus: { active: 2 },
-      items: [
-        {
-          id: 's1',
-          label: 'kimi-1',
-          vendor: 'kimi',
-          status: 'active',
-          topicId: 't1',
-          runnerId: 'r1',
-          backlogEstimate: 0,
-        },
-        {
-          id: 's2',
-          label: 'codex-1',
-          vendor: 'codex',
-          status: 'active',
-          topicId: 't1',
-          runnerId: 'r1',
-          backlogEstimate: null,
-        },
-      ],
-    },
     events: {
       total: 100,
       last24h: 12,
@@ -155,14 +114,6 @@ function makeOverview(overrides: Partial<SystemOverview> = {}): SystemOverview {
       retrying: 0,
       successRate: null,
       avgResponseTimeMs: null,
-    },
-    // 1.54.0 埋点批：默认空态（samples=0）+ sse gauge 0；用例按需 override
-    injection: {
-      latencySamples: 0,
-      latencyAvgMs: null,
-      latencyMaxMs: null,
-      retryCount: 0,
-      failCount: 0,
     },
     sse: { activeConnections: 0 },
     ...overrides,
@@ -203,23 +154,16 @@ beforeEach(() => {
 });
 
 describe('MonitoringPage', () => {
-  it('shows all-clear strip and roundtable/pipeline sections when healthy', async () => {
+  it('shows healthy status with no runner, seat or injection data', async () => {
     mockApi.getOverview.mockResolvedValue(makeOverview());
 
     renderPage();
 
     await waitFor(() => expect(screen.getByText('All systems normal')).toBeInTheDocument());
-    expect(screen.getByText('Runners')).toBeInTheDocument();
-    expect(screen.getByText('Seats')).toBeInTheDocument();
+    expect(screen.queryByText('Runners')).not.toBeInTheDocument();
+    expect(screen.queryByText('Seats')).not.toBeInTheDocument();
     expect(screen.getByText('Event Bus')).toBeInTheDocument();
     expect(screen.getByText('Webhook Deliveries')).toBeInTheDocument();
-    // runner 在线比与座位行
-    expect(screen.getByText('prod-kimi')).toBeInTheDocument();
-    expect(screen.getByText('kimi-1')).toBeInTheDocument();
-    // backlogEstimate null → Unknown（不得显示为 0 unconsumed）：
-    // 「0 unconsumed」全页只出现一次（s1 的真实 0 估计），s2 显示 Unknown
-    expect(screen.getByText('Unknown')).toBeInTheDocument();
-    expect(screen.getAllByText('0 unconsumed')).toHaveLength(1);
     // 无 webhook 投递 → 空态文案而非 0%
     expect(screen.getByText('No deliveries yet')).toBeInTheDocument();
     // 系统信息（version/commit 来自 /health）
@@ -240,7 +184,7 @@ describe('MonitoringPage', () => {
     expect(screen.getByText('Unique Actors')).toBeInTheDocument();
   });
 
-  it('shows attention items when runners offline, seats backlogged, webhooks failing', async () => {
+  it('reports webhook issues and ignores legacy offline runners and backlogged seats', async () => {
     const overview = makeOverview({
       runners: {
         total: 2,
@@ -296,12 +240,10 @@ describe('MonitoringPage', () => {
     renderPage();
 
     await waitFor(() => expect(screen.getByText('Needs attention')).toBeInTheDocument());
-    expect(screen.getByText('1 runner(s) offline')).toBeInTheDocument();
-    expect(screen.getByText('1 seat(s) with unconsumed messages')).toBeInTheDocument();
+    expect(screen.queryByText('1 runner(s) offline')).not.toBeInTheDocument();
+    expect(screen.queryByText('1 seat(s) with unconsumed messages')).not.toBeInTheDocument();
     // failed 1 + retrying 1 = 2
     expect(screen.getByText('2 deliveries failed/retrying')).toBeInTheDocument();
-    // 座位积压中性呈现
-    expect(screen.getByText('3 unconsumed')).toBeInTheDocument();
     // webhook 成功率与耗时
     expect(screen.getByText('87.5%')).toBeInTheDocument();
     expect(screen.getByText('123ms')).toBeInTheDocument();
@@ -318,28 +260,21 @@ describe('MonitoringPage', () => {
     expect(screen.queryByText('All systems normal')).not.toBeInTheDocument();
   });
 
-  it('renders injection pipeline empty state and SSE connection count (1.54.0)', async () => {
-    // 默认 makeOverview：samples=0（空态）+ sse.activeConnections=0
+  it('renders SSE without an injection panel', async () => {
     mockApi.getOverview.mockResolvedValue(makeOverview());
 
     renderPage();
 
-    // 注入管线卡片：samples=0 → 空态文案（不得显示 0ms）
-    await waitFor(() =>
-      expect(screen.getByText('Samples collected since this version')).toBeInTheDocument(),
-    );
-    expect(screen.getByText('Injection Pipeline')).toBeInTheDocument();
-    expect(screen.getByText('Send retries (total)')).toBeInTheDocument();
-    expect(screen.getByText('Injection failures (total)')).toBeInTheDocument();
     // SSE 推送卡片：连接数渲染（组合文案 = 标签 + 进程内 gauge 说明；
     // 裸数字 0 与 statCards 的 0 撞车，故用组合文本断言）
-    expect(screen.getByText('SSE Push')).toBeInTheDocument();
+    expect(await screen.findByText('SSE Push')).toBeInTheDocument();
+    expect(screen.queryByText('Injection Pipeline')).not.toBeInTheDocument();
     expect(
       screen.getByText('Active connections · In-process gauge of /events/stream'),
     ).toBeInTheDocument();
   });
 
-  it('renders injection latency avg/max/samples and retry/fail counts when samples > 0', async () => {
+  it('ignores legacy injection data and keeps SSE counts visible', async () => {
     mockApi.getOverview.mockResolvedValue(
       makeOverview({
         injection: {
@@ -356,18 +291,9 @@ describe('MonitoringPage', () => {
 
     renderPage();
 
-    // samples>0 → 均值大字 + avg/max/samples 明细行（samples=0 的空态不得同时出现）
-    await waitFor(() => expect(screen.getByText('1234ms')).toBeInTheDocument());
-    expect(screen.getByText('Avg injection latency')).toBeInTheDocument();
-    expect(screen.getByText('Max injection latency')).toBeInTheDocument();
-    expect(screen.getByText('1500ms')).toBeInTheDocument();
-    expect(screen.getByText('3 sample(s)')).toBeInTheDocument();
-    expect(screen.queryByText('Samples collected since this version')).not.toBeInTheDocument();
-    // 计数渲染（含非零告警色 class 语义：retry amber / fail destructive）
-    expect(screen.getByText('Send retries (total)')).toBeInTheDocument();
-    expect(screen.getByText('7')).toBeInTheDocument();
-    expect(screen.getByText('Injection failures (total)')).toBeInTheDocument();
-    expect(screen.getByText('3')).toBeInTheDocument();
+    expect(await screen.findByText('SSE Push')).toBeInTheDocument();
+    expect(screen.queryByText('1234ms')).not.toBeInTheDocument();
+    expect(screen.queryByText('Injection Pipeline')).not.toBeInTheDocument();
     // SSE 连接数渲染
     expect(screen.getByText('5')).toBeInTheDocument();
   });

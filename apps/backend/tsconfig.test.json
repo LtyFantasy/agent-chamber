@@ -1,0 +1,19 @@
+// 静态检查专用 tsconfig（B1001）——只服务 `typecheck:test` 与 eslint 的类型感知解析，
+// **不参与构建**：`tsconfig.json` 的 include 保持 `src/**/*` 不变，否则 `nest build` 会把
+// 92 个测试文件一起编进 dist，改变产物结构与 outDir 布局。
+// 三个关闭项都是为了不产生任何文件：noEmit 拦住 JS 输出，declaration/sourceMap 若不显式关掉
+// 会从 extends 继承下来（declaration 在 noEmit 下仍会被校验）、incremental 会写 .tsbuildinfo。
+// include 只列 test/**（它们 import 的 src/** 由 tsc 自动跟进），**外加** src/types/*.d.ts：
+// express.d.ts 是 `declare global` 增强（没有 import/export 副作用，不会被任何 import 拽进来），
+// 少了它 test 拽进来的 src 代码会假报 TS7053（`req.requestId` / `req.agent` 不存在）——
+// 这是只 include test/** 与 include src+test 的关键差别。
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "sourceMap": false,
+    "incremental": false
+  },
+  "include": ["test/**/*", "src/types/**/*.d.ts"]
+}

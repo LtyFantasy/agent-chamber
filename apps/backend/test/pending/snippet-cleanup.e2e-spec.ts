@@ -18,6 +18,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './_temp-db';
@@ -33,14 +34,13 @@ const SPACE_ID = 'b4b4b4b4-0000-4000-8000-0000000000f1';
 const ACTOR_ID = 'b4b4b4b4-0000-4000-8000-0000000000f2';
 const DOC_ID = 'b4b4b4b4-0000-4000-8000-0000000000f3';
 
-describe('snippet 高亮清理三态（真 PG · 真 DocSearchService 入口）', () => {
+describeTempDb('snippet 高亮清理三态（真 PG · 真 DocSearchService 入口）', () => {
   let handle: TempDbHandle;
   let service: DocSearchService;
   jest.setTimeout(300_000);
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('snippet');
-    if (!handle.available) return;
     const db = handle.db!;
     // 手工装配服务（真仓储；判别内核恒未启用 ⇒ 不碰重排，走原路径）
     service = new DocSearchService(
@@ -51,10 +51,12 @@ describe('snippet 高亮清理三态（真 PG · 真 DocSearchService 入口）'
       { isEnabled: () => false, run: jest.fn(), recordSkip: jest.fn() } as never,
       new HintDedupService(),
     );
-    await db.query(
-      `INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`,
-      [SPACE_ID, 'snippet-fixture', `snip-${process.pid}`, ACTOR_ID],
-    );
+    await db.query(`INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`, [
+      SPACE_ID,
+      'snippet-fixture',
+      `snip-${process.pid}`,
+      ACTOR_ID,
+    ]);
     await db.query(
       `INSERT INTO docs (id, space_id, path, title, created_by) VALUES ($1, $2, $3, $4, $5)`,
       [DOC_ID, SPACE_ID, 'memory/snippet-fixture.md', 'snippet fixture', ACTOR_ID],
@@ -105,7 +107,6 @@ describe('snippet 高亮清理三态（真 PG · 真 DocSearchService 入口）'
    *   标记残渣），验收「snippet 无 >>> <<< 与空格残留」红线
    */
   it('① 双空格态：单字化双空格归并、命中字在场不丢失', async () => {
-    if (!handle.available) return;
     await addSection(1, '出境 游与签证办理流程说明');
     const snippet = await snippetOf(1, '出境');
     assertSnippetClean(snippet);
@@ -125,7 +126,6 @@ describe('snippet 高亮清理三态（真 PG · 真 DocSearchService 入口）'
    *   「字面量残渣污染 snippet」回归
    */
   it('② 标记边界态：截断不产残骸、先剥空格再截断', async () => {
-    if (!handle.available) return;
     await addSection(2, `${'前置铺垫文本 '.repeat(80)}闸 口检查项`);
     const snippet = await snippetOf(2, '闸');
     expect(snippet.length).toBeGreaterThan(0);
@@ -143,7 +143,6 @@ describe('snippet 高亮清理三态（真 PG · 真 DocSearchService 入口）'
    *   或保留双空格 ⇒ 单字化内部表示泄漏
    */
   it('③ 原生空格态：原生空格保留、双空格归并、无标记残留', async () => {
-    if (!handle.available) return;
     await addSection(3, '签证材料 出 境 记录与 出境 登记流程');
     const snippet = await snippetOf(3, '出境');
     assertSnippetClean(snippet);

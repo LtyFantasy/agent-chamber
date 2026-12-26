@@ -1,0 +1,32 @@
+/*
+ * 目录卡片交互：沿用 Docs/Boards 的细边框与微抬，悬停和键盘聚焦共用同一种反馈。
+ * 只消费语义 Token；transform 仅在允许动效时启用，reduced-motion 下完全静止。
+ */
+.card {
+  transition:
+    transform var(--duration-fast) var(--ease-animus),
+    border-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+.link:is(:hover, :focus-visible) .card {
+  border-color: var(--color-teal-border);
+  box-shadow: var(--shadow-lift);
+}
+
+/* 消息数字按等宽数字排布，位数变化时右对齐的柱位保持稳定。 */
+.metric {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .link:is(:hover, :focus-visible) .card {
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    transition: none;
+  }
+}

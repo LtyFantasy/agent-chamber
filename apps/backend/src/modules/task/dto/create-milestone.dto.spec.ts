@@ -5,6 +5,24 @@ import { ValidationPipe } from '@nestjs/common';
 import { CreateMilestoneDto } from './create-milestone.dto';
 import { MarkMilestoneDeployedDto } from './mark-milestone-deployed.dto';
 
+import { UpdateMilestoneDto } from './update-milestone.dto';
+
+describe('UpdateMilestoneDto', () => {
+  const pipe = new ValidationPipe({ transform: true, whitelist: true });
+  const patch = (body: object) => pipe.transform(body, { type: 'body', metatype: UpdateMilestoneDto });
+
+  it.each([{ version: null }, { version: '' }, { version: ' ' }, { status: null }])(
+    'rejects a cleared lifecycle field %j',
+    async (body) => {
+      await expect(patch(body)).rejects.toMatchObject({ status: 400 });
+    },
+  );
+
+  it('allows omitted lifecycle fields', async () => {
+    await expect(patch({ name: 'notes' })).resolves.toMatchObject({ name: 'notes' });
+  });
+});
+
 describe('CreateMilestoneDto', () => {
   const base = { name: 'v1.42.0', boardId: '550e8400-e29b-41d4-a716-446655440004' };
 

@@ -26,7 +26,7 @@
  *   - **自引用过滤只在消费面**：backlinks 剔除 sourceDocId === docId；move-impact 保留
  *   - **软删源不入列**：来源文档软删后，其 sections 仍在库中，但候选集 `deleted_at IS NULL`
  *     把它排除——若退化成"先查 sections 再过滤"，本断言会漏
- *   - **read 拒绝 = 404 DOC_SPACE_NOT_FOUND**（不是 403）；文档不存在 = 404 DOC_NOT_FOUND
+ *   - **Doc-ID read 拒绝与文档不存在同形 = 404 DOC_NOT_FOUND**；空间级合同独立
  *
  * [关联代码]
  *   - src/modules/docspace/doc-links.service.ts — 入链内核 + 分组组装（被本套件直接打）
@@ -58,7 +58,7 @@
  * 软删文档排除、按 sourceDocId 分组是否与实际 section 定位一致、read 拒绝是否真以
  * 404 透出——mock 仓储对这些一律测不出（铁律 #23）。
  *
- * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整套降级跳过；全部测试数据带
+ * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整支套件在收集期报 skipped；全部测试数据带
  * RUN 后缀隔离，afterAll 按 id 硬删兜底清理。
  */
 import { Global, INestApplication, Module, ValidationPipe } from '@nestjs/common';
@@ -69,6 +69,9 @@ import { PassportModule } from '@nestjs/passport';
 import { Test } from '@nestjs/testing';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource, In } from 'typeorm';
+import { randomUUID } from 'crypto';
+import { DiagramController } from '../src/modules/docspace/diagram.controller';
+import { DiagramService } from '../src/modules/docspace/diagram.service';
 import request = require('supertest');
 import { API_PREFIX, ActorType, AgentStatus, ErrorCode, UserRole } from '@agent-chamber/shared';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
@@ -121,15 +124,8 @@ import { DocSpaceService } from '../src/modules/docspace/docspace.service';
 import { RouteHealthService } from '../src/modules/docspace/route-health.service';
 import { DiagramRendererService } from '../src/modules/docspace/diagram-renderer.service';
 import type { UnifiedActor } from '../src/common/types/actor.types';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其他套件） */
 const JWT_SECRET = 'docspace-backlinks-e2e-secret';
@@ -246,10 +242,11 @@ class BacklinksE2eAuthModule {}
     ]),
     BacklinksE2eAuthModule,
   ],
-  controllers: [DocController, DocCategoryController],
+  controllers: [DocController, DocCategoryController, DiagramController],
   providers: [
     // 生产依赖链（真实现）
     DocService,
+    DiagramService,
     DocLinksService,
     DocMoveService,
     // 存量治理写服务（3 期，v1.92.0-dev）：DocController 构造器新增依赖——
@@ -275,7 +272,7 @@ class BacklinksE2eAuthModule {}
     },
     {
       provide: EventService,
-      useValue: { create: () => Promise.resolve({}) },
+      useValue: { create: async () => ({}), persist: async () => ({}), publish: jest.fn() },
     },
     {
       provide: RouteHealthService,
@@ -294,7 +291,7 @@ class BacklinksE2eAuthModule {}
 })
 class DocSpaceBacklinksE2eModule {}
 
-describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）', () => {
+describeDb('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwtService: JwtService;
@@ -414,14 +411,7 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[docspace-backlinks e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
+    await ds.initialize();
     dbAvailable = true;
 
     const moduleRef = await Test.createTestingModule({
@@ -444,7 +434,7 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
     const stranger = await createHuman(UserRole.EDITOR, 2);
     strangerToken = stranger.token;
 
-    // ── 空间：**私有**（非成员 read 拒绝 → 404 DOC_SPACE_NOT_FOUND 的前提）+ owner 成员行 ──
+    // ── 空间：**私有**（非成员 Doc-ID read 拒绝 → canonical Doc404 的前提）+ owner 成员行 ──
     const space = await ds.getRepository(DocSpace).save(
       ds.getRepository(DocSpace).create({
         name: `Backlinks E2E ${RUN}`,
@@ -508,7 +498,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   }, 60000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 硬删兜底清理（顺序按 FK 依赖：sections → docs → space → actors）
     if (createdDocIds.length > 0) {
       await ds.getRepository(DocSection).delete({ docId: In(createdDocIds) });
@@ -522,14 +511,13 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
       await ds.getRepository(User).delete({ id: In(createdActorIds) });
       await ds.getRepository(Actor).delete({ id: In(createdActorIds) });
     }
+    if (app) await app.close();
     await ds.destroy();
   });
 
   // ─── ① happy path ───────────────────────────────────────────────────
 
   it('happy path：按来源分组（docCount=2、linkCount=3，同源多 href）', async () => {
-    if (!dbAvailable) return;
-
     const res = await getBacklinks(targetDoc.id).expect(200);
     const body = (res.body as Envelope<BacklinksBody>).data;
 
@@ -560,8 +548,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   });
 
   it('自引用不入列：目标文档自身的链接被消费面过滤（move-impact 保留——见护栏用例）', async () => {
-    if (!dbAvailable) return;
-
     const res = await getBacklinks(targetDoc.id).expect(200);
     const body = (res.body as Envelope<BacklinksBody>).data;
 
@@ -574,8 +560,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   });
 
   it('软删来源不入列（候选集 deleted_at IS NULL，sections 仍在库）', async () => {
-    if (!dbAvailable) return;
-
     // 前置事实：来源 D 的 sections 真的还在（否则本用例退化为"没数据"）
     const dSections = await ds.getRepository(DocSection).count({ where: { docId: sourceD.id } });
     expect(dSections).toBeGreaterThan(0);
@@ -586,8 +570,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   });
 
   it('顺序确定性：两次请求 sources/links 数组全等（含组内 position 升序）', async () => {
-    if (!dbAvailable) return;
-
     const first = (await getBacklinks(targetDoc.id).expect(200)).body as Envelope<BacklinksBody>;
     const second = (await getBacklinks(targetDoc.id).expect(200)).body as Envelope<BacklinksBody>;
 
@@ -605,8 +587,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   // ─── ② 等价性护栏（HTTP 级，本内核的首个 HTTP 覆盖）────────────────────
 
   it('等价性护栏：flatten(backlinks 补回组级三键) ≡ moveImpact.inboundLinks（双方剔自引用 + 排序）', async () => {
-    if (!dbAvailable) return;
-
     const backlinks = (
       (await getBacklinks(targetDoc.id).expect(200)).body as Envelope<BacklinksBody>
     ).data;
@@ -640,32 +620,29 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   // ─── ③ 错误语义 ─────────────────────────────────────────────────────
 
   it('文档不存在 → 404 DOC_NOT_FOUND', async () => {
-    if (!dbAvailable) return;
-
     const ghostId = '00000000-0000-4000-8000-00000000dead';
     const res = await getBacklinks(ghostId).expect(404);
     expect((res.body as Envelope<unknown> & { code: string }).code).toBe(ErrorCode.DOC_NOT_FOUND);
   });
 
-  it('read 权限拒绝 → 404 DOC_SPACE_NOT_FOUND（不是 403，不泄露存在性）', async () => {
-    if (!dbAvailable) return;
-
+  it('Doc-ID read 拒绝与不存在同为404 DOC_NOT_FOUND', async () => {
     const res = await getBacklinks(targetDoc.id, strangerToken).expect(404);
-    expect((res.body as Envelope<unknown> & { code: string }).code).toBe(
-      ErrorCode.DOC_SPACE_NOT_FOUND,
-    );
+    const missing = await getBacklinks(randomUUID(), strangerToken).expect(404);
+    for (const key of ['code', 'message', 'data']) expect(res.body[key]).toEqual(missing.body[key]);
+    expect(res.body).toMatchObject({
+      code: ErrorCode.DOC_NOT_FOUND,
+      message: 'Document not found',
+      data: null,
+    });
   });
 
   it('未认证 → 401（守卫在场）', async () => {
-    if (!dbAvailable) return;
     await request(app.getHttpServer())
       .get(`${API_PREFIX}/docs/${targetDoc.id}/backlinks`)
       .expect(401);
   });
 
   it('空间隔离：无关文档不入列（来源集合恰为 B/C，防"全空间命中"假绿）', async () => {
-    if (!dbAvailable) return;
-
     const res = await getBacklinks(targetDoc.id).expect(200);
     const body = (res.body as Envelope<BacklinksBody>).data;
     expect(body.sources.map((s) => s.sourceDocId).sort()).toEqual([sourceB.id, sourceC.id].sort());
@@ -684,8 +661,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   // 语义（私有空间非成员 → 404 不泄露存在性）、**404 分码**（空间/分类不存在）。
 
   it('POST /doc-spaces/:id/tags/rename：dryRun 走信封 + 非成员 404 + 空间不存在 404', async () => {
-    if (!dbAvailable) return;
-
     const res = await authed(
       request(app.getHttpServer()).post(`${API_PREFIX}/doc-spaces/${spaceId}/tags/rename`),
       ownerToken,
@@ -739,8 +714,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   });
 
   it('GET /doc-spaces/:id/docs/orphans：信封含 stats/appliedFilters + 非成员 404', async () => {
-    if (!dbAvailable) return;
-
     const res = await authed(
       request(app.getHttpServer()).get(`${API_PREFIX}/doc-spaces/${spaceId}/docs/orphans`),
       ownerToken,
@@ -764,8 +737,6 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
   });
 
   it('POST /doc-categories/:id/merge：dryRun 信封 + 分类不存在 404 + 非成员 404', async () => {
-    if (!dbAvailable) return;
-
     const source = await ds.getRepository(DocCategory).save(
       ds.getRepository(DocCategory).create({
         spaceId,
@@ -811,5 +782,122 @@ describe('DocSpace backlinks — 真实 PG + 真实 HTTP 集成（v1.90.0-dev）
       .send({ targetId: target.id, dryRun: true })
       .expect(403);
     expect((denied.body as { code: string }).code).toBe(ErrorCode.PERMISSION_DENIED);
+  });
+  /** The matrix locks all doc-ID channels, including derived reads and write authorization. */
+  describe('Doc-ID privacy / real PG HTTP matrix', () => {
+    let deletedSpaceDoc: Doc;
+    let deletedSpaceId: string;
+    let readerToken: string;
+    const routes: Array<{
+      method: 'get' | 'patch' | 'post' | 'delete';
+      suffix: string;
+      body?: object;
+    }> = [
+      { method: 'get', suffix: '' },
+      { method: 'get', suffix: '/content?full=true' },
+      { method: 'get', suffix: '/versions' },
+      { method: 'get', suffix: '/versions/1' },
+      { method: 'get', suffix: '/sections/0' },
+      { method: 'get', suffix: '/sections?positions=0,1' },
+      { method: 'get', suffix: '/move-impact?proposedPath=privacy-moved.md' },
+      { method: 'get', suffix: '/backlinks' },
+      { method: 'get', suffix: '/diagram' },
+      { method: 'get', suffix: '/diagram.html' },
+      { method: 'patch', suffix: '/sections/0', body: { content: '# edited' } },
+      { method: 'patch', suffix: '/content', body: { oldString: '目标', newString: 'edited' } },
+      { method: 'post', suffix: '/append', body: { content: 'append' } },
+      {
+        method: 'patch',
+        suffix: '/metadata',
+        body: { expectedContentHash: 'a'.repeat(64), title: 'edited' },
+      },
+      { method: 'delete', suffix: '' },
+      { method: 'post', suffix: '/move', body: { toPath: 'privacy-moved.md' } },
+      { method: 'post', suffix: '/link-health/recheck' },
+      {
+        method: 'patch',
+        suffix: '/diagram',
+        body: {
+          patches: [{ op: 'replace', path: '/meta/title', value: 'edited' }],
+          expectedContentHash: 'a'.repeat(64),
+        },
+      },
+    ];
+    beforeAll(async () => {
+      expect(dbAvailable).toBe(true);
+      const reader = await createHuman(UserRole.EDITOR, 3);
+      readerToken = reader.token;
+      await ds
+        .getRepository(DocSpaceMember)
+        .save({ spaceId, actorId: reader.userId, role: 'member' });
+      const parent = await ds.getRepository(DocSpace).save({
+        name: `Privacy parent ${RUN}`,
+        slug: `privacy-${RUN}`,
+        creatorId: ownerUserId,
+        settings: { visibility: 'private' },
+      });
+      deletedSpaceId = parent.id;
+      const created = await docService.upsert(
+        parent.id,
+        { path: 'private.md', content: '# Private parent' },
+        { id: ownerUserId, type: ActorType.HUMAN },
+      );
+      deletedSpaceDoc = await docService.findById(created.id);
+      createdDocIds.push(created.id);
+      await ds.getRepository(DocSpace).softDelete(parent.id);
+    });
+    afterAll(async () => {
+      if (deletedSpaceId) await ds.getRepository(DocSpace).delete(deletedSpaceId);
+    });
+    it.each(routes)(
+      '$method $suffix: hidden/deleted document/deleted parent/missing have identical errors',
+      async ({ method, suffix, body }) => {
+        const ids = [targetDoc.id, sourceD.id, deletedSpaceDoc.id, randomUUID()];
+        for (const id of ids) {
+          let req = authed(
+            request(app.getHttpServer())[method](`${API_PREFIX}/docs/${id}${suffix}`),
+            strangerToken,
+          );
+          if (body) req = req.send(body);
+          const res = await req.expect(404);
+          expect(res.body).toMatchObject({
+            code: ErrorCode.DOC_NOT_FOUND,
+            message: 'Document not found',
+            data: null,
+          });
+        }
+      },
+    );
+    it.each(routes.filter((r) => r.method !== 'get'))(
+      '$method $suffix: readable member retains 403 and no mutation',
+      async ({ method, suffix, body }) => {
+        const before = await ds.getRepository(Doc).findOneByOrFail({ id: targetDoc.id });
+        let req = authed(
+          request(app.getHttpServer())[method](`${API_PREFIX}/docs/${targetDoc.id}${suffix}`),
+          readerToken,
+        );
+        if (body) req = req.send(body);
+        const res = await req.expect(403);
+        expect(res.body.code).toBe(ErrorCode.PERMISSION_DENIED);
+        const after = await ds.getRepository(Doc).findOneByOrFail({ id: targetDoc.id });
+        expect(after).toEqual(before);
+      },
+    );
+    it('readable member can still consume content, versions, sections and derived reads', async () => {
+      for (const { method, suffix } of routes.filter(
+        (r) => r.method === 'get' && !r.suffix.startsWith('/diagram'),
+      )) {
+        await authed(
+          request(app.getHttpServer())[method](`${API_PREFIX}/docs/${targetDoc.id}${suffix}`),
+          readerToken,
+        ).expect(200);
+      }
+    });
+    it('malformed doc ID remains400 rather than canonical privacy404', async () => {
+      await authed(
+        request(app.getHttpServer()).get(`${API_PREFIX}/docs/not-a-uuid`),
+        strangerToken,
+      ).expect(400);
+    });
   });
 });

@@ -1,7 +1,12 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
+ * [功能概念] DocSpace资源业务与持久传输内部写面。
+ * [代码职责] 保留普通API，transfer内部入口使用同一fenced manager。
+ * [权威文档] 线上 docs/api-definition.md §16.4、§16.8（DocSpace 图例窄写与概览 hash）。
+ * [传输文档]
+ *   - 线上 Agent Chamber docs/modules/docspace-transfer.md；plans/docspace-unified-zip.md v1.1。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2 (DocSpace 模块)
  *   - 补充: plan §4.1-§4.3 (W2 空间/分类/成员 API)
@@ -49,6 +54,9 @@
  *   □ 如需修复 bug，先执行完整的根因分析流程（影响面评估 → 测试覆盖 → 验证）
  * =============================================================================
  */
+import { assertTransferAccess } from './transfer/transfer-persistence.service';
+import { parseStringList, parseCanonicalTags, parsePathTypes } from './doc-vocabulary.helper';
+
 import {
   Injectable,
   Logger,
@@ -58,8 +66,9 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, IsNull } from 'typeorm';
+import { EntityManager, Repository, IsNull } from 'typeorm';
 import { DocSpace } from '../../database/entities/doc-space.entity';
+import { computeDescriptionHash } from '../../common/utils/description-hash';
 import { DocSpaceMember } from '../../database/entities/doc-space-member.entity';
 import { DocCategory } from '../../database/entities/doc-category.entity';
 import { Doc } from '../../database/entities/doc.entity';
@@ -110,7 +119,7 @@ import type {
   RepoManifest,
   PaginatedResponse,
 } from '@agent-chamber/shared';
-import { DOC_HINT_FAMILIES } from '@agent-chamber/shared';
+import { DOC_HINT_FAMILIES, TopicKind } from '@agent-chamber/shared';
 import { parseHintToggles } from './doc-vocabulary.helper';
 import {
   buildCategoryNearDupHint,
@@ -124,8 +133,10 @@ import { loadCategoryPool } from './doc-hint-pools';
 import { HintDedupService } from '../hints/hint-dedup.service';
 import { emitHints } from '../hints/hint-emit';
 import { DocOverviewQueryDto } from './dto';
+import { excludesRoundtable } from '../../common/services/access-query-topic';
 import { AccessQueryService } from '../../common/services/access-query.service';
 import { ResourceValidator } from '../../common/resource-validator';
+import { buildPaginatedResponse, emptyPaginatedResponse } from '../../common/utils/pagination';
 import { UnifiedActor } from '../../common/types/actor.types';
 import { estimateTokens } from './markdown-chunker';
 // review-0831 任务 bbd175dc 子项 1：slugify 唯一实现（doc.service.ts 复制品已删，
@@ -470,12 +481,13 @@ export class DocSpaceService {
     spaceId: string,
     baseSlug: string,
     excludeId?: string,
+    manager?: EntityManager,
   ): Promise<string> {
     let slug = baseSlug;
     let suffix = 2;
 
     while (true) {
-      const qb = this.categoryRepo
+      const qb = (manager ? manager.getRepository(DocCategory) : this.categoryRepo)
         .createQueryBuilder('dc')
         .where('dc.space_id = :spaceId', { spaceId })
         .andWhere('dc.slug = :slug', { slug })
@@ -518,7 +530,7 @@ export class DocSpaceService {
   /** Look up topic by id, throw if not found. */
   private async ensureTopicExists(topicId: string): Promise<void> {
     const topic = await this.topicRepo.findOne({ where: { id: topicId } });
-    if (!topic) {
+    if (!topic || topic.kind === TopicKind.ROUNDTABLE) {
       throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
     }
   }
@@ -650,15 +662,7 @@ export class DocSpaceService {
     const accessibleIds = await this.accessQuery.getAccessibleDocSpaceIds(actor);
     // Non-admin with empty whitelist → return empty page
     if (accessibleIds !== null && accessibleIds.length === 0) {
-      return {
-        items: [],
-        total: 0,
-        page: +page,
-        pageSize: +pageSize,
-        totalPages: 0,
-        hasNext: false,
-        hasPrev: false,
-      };
+      return emptyPaginatedResponse(+page, +pageSize);
     }
 
     const qb = this.spaceRepo.createQueryBuilder('ds').where('ds.deleted_at IS NULL');
@@ -671,12 +675,15 @@ export class DocSpaceService {
     }
     if (topicId) {
       qb.andWhere('ds.topic_id = :topicId', { topicId });
+      qb.andWhere(excludesRoundtable('ds.topic_id'));
     }
 
     const [items, total] = await qb
       .skip((page - 1) * pageSize)
       .take(pageSize)
       .orderBy('ds.createdAt', 'DESC')
+      // 批量导入可能产生同一创建时刻。稳定次序避免按名称跨页查找时重漏。
+      .addOrderBy('ds.id', 'DESC')
       .getManyAndCount();
 
     const enrichedItems: DocSpaceSummary[] = items.map((s) => ({
@@ -693,16 +700,7 @@ export class DocSpaceService {
       updatedAt: s.updatedAt,
     }));
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items: enrichedItems,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
-    };
+    return buildPaginatedResponse(enrichedItems, total, +page, +pageSize);
   }
 
   /** Create a new DocSpace. */
@@ -779,6 +777,102 @@ export class DocSpaceService {
     return saved;
   }
 
+  /** Legacy implicit categories resolve by name or derived slug without overwriting existing curation. */
+  async resolveTransferCategory(
+    manager: EntityManager,
+    spaceId: string,
+    actorId: string,
+    name: string,
+  ): Promise<{ id: string }> {
+    if (!manager.queryRunner?.isTransactionActive)
+      throw new Error('Transfer category requires a fenced transaction');
+    await assertTransferAccess(manager, spaceId, actorId, 'write');
+    const repo = manager.getRepository(DocCategory);
+    const existing = await repo.findOne({
+      // Match the ordinary DocService resolver: legacy category input can be a display name or slug.
+      where: [
+        { spaceId, name },
+        { spaceId, slug: slugify(name) },
+      ],
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+    if (existing) return { id: existing.id };
+    const slug = await this.generateUniqueCategorySlug(spaceId, slugify(name), undefined, manager);
+    const saved = await repo.save(
+      repo.create({ spaceId, name, slug, description: null, sortOrder: 0 }),
+    );
+    return { id: saved.id };
+  }
+
+  /** Restore complete category curation on the caller's fenced manager; legacy empty slugs are valid stored data. */
+  async restoreTransferCategory(
+    manager: EntityManager,
+    spaceId: string,
+    actorId: string,
+    input: { name: string; slug: string; description: string | null; sortOrder: number },
+  ): Promise<{ id: string }> {
+    if (!manager.queryRunner?.isTransactionActive)
+      throw new Error('Transfer category requires a fenced transaction');
+    await assertTransferAccess(manager, spaceId, actorId, 'write');
+    const repo = manager.getRepository(DocCategory);
+    const existing = await repo
+      .createQueryBuilder('c')
+      .setLock('pessimistic_write')
+      .where('c.space_id=:spaceId AND c.name=:name', { spaceId, name: input.name })
+      .getOne();
+    const category = existing ?? repo.create({ spaceId });
+    Object.assign(category, input);
+    const saved = await repo.save(category);
+    return { id: saved.id };
+  }
+
+  /** Privileged complete space curation restore, retaining identity/bindings and existing import normalization. */
+  async restoreTransferMeta(
+    manager: EntityManager,
+    spaceId: string,
+    actorId: string,
+    meta: {
+      name: string;
+      description: string | null;
+      visibility: Visibility;
+      settings: Record<string, unknown>;
+    },
+  ): Promise<{ id: string }> {
+    if (!manager.queryRunner?.isTransactionActive)
+      throw new Error('Transfer space metadata requires a fenced transaction');
+    await assertTransferAccess(manager, spaceId, actorId, 'overwrite');
+    const repo = manager.getRepository(DocSpace);
+    const space = await repo
+      .createQueryBuilder('s')
+      .setLock('pessimistic_write')
+      .where('s.id=:spaceId', { spaceId })
+      .getOne();
+    if (!space)
+      throw new NotFoundException({
+        code: ErrorCode.DOC_SPACE_NOT_FOUND,
+        message: 'Doc space not found',
+      });
+    const settings: Record<string, unknown> = { ...meta.settings, visibility: meta.visibility };
+    for (const [key, parse] of [
+      ['docTypes', parseStringList],
+      ['canonicalTags', parseCanonicalTags],
+      ['pathTypes', parsePathTypes],
+      ['hintToggles', parseHintToggles],
+    ] as const) {
+      if (!(key in settings)) continue;
+      const parsed = parse(settings[key]);
+      if (parsed === null) {
+        delete settings[key];
+        this.logger.warn(`Transfer space settings.${key} had invalid shape and was dropped`);
+      } else settings[key] = parsed;
+    }
+    space.name = meta.name;
+    space.description = meta.description;
+    space.settings = settings;
+    await repo.save(space);
+    return { id: space.id };
+  }
+
   /** Update a DocSpace. */
   async update(
     id: string,
@@ -796,6 +890,7 @@ export class DocSpaceService {
     },
   ): Promise<DocSpace> {
     const space = await this.findById(id);
+    const originalSettings = space.settings;
 
     if (dto.topicId !== undefined || dto.boardId !== undefined) {
       this.validateBinding({
@@ -874,7 +969,17 @@ export class DocSpaceService {
       space.settings = settings;
     }
 
-    return this.spaceRepo.save(space);
+    // 仅保存本次涉及的列。整实体 save 会把读取后并发提交的图例当成待回滚的差异。
+    const saved = await this.spaceRepo.save({
+      id,
+      ...(dto.name !== undefined && { name: space.name }),
+      ...(dto.description !== undefined && { description: space.description }),
+      ...(dto.topicId !== undefined || dto.boardId !== undefined
+        ? { topicId: space.topicId, boardId: space.boardId }
+        : {}),
+      ...(space.settings !== originalSettings && { settings: space.settings }),
+    });
+    return Object.assign(space, saved);
   }
 
   /**
@@ -1432,8 +1537,9 @@ export class DocSpaceService {
     // delete 幂等：无 member 行时 affected=0，非错误。
     await this.memberRepo.delete({ spaceId, actorId: newCreatorId });
 
-    space.creatorId = newCreatorId;
-    return this.spaceRepo.save(space);
+    // 不把转让前读取的旧图例等无关字段写回。
+    const saved = await this.spaceRepo.save({ id: spaceId, creatorId: newCreatorId });
+    return Object.assign(space, saved);
   }
 
   // ─── Categories ─────────────────────────────────────────────
@@ -1865,6 +1971,7 @@ export class DocSpaceService {
     //    时该标记为 undefined ⇒ 不触发）。
     const candidates: HintCandidate[] = [];
     if (truncated && query?.maxTokens === undefined) {
+      // 动作定位用确定 spaceId（spaceName 可能重名，不能保证参数可直接调用）
       candidates.push(buildDocsOverviewTruncatedHint(space.id, docsReturned, docsTotal));
     }
     if (routesTruncated === true && routes && routesTotal !== undefined) {
@@ -1892,6 +1999,7 @@ export class DocSpaceService {
     return {
       spaceId: space.id,
       spaceName: space.name,
+      descriptionHash: computeDescriptionHash(space.description),
       ...(legendTokenEstimate !== undefined
         ? { spaceDescription: space.description, legendTokenEstimate }
         : {}),

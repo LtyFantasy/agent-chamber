@@ -11,7 +11,7 @@ import { Board } from '../../database/entities/board.entity';
 import { DocSpace } from '../../database/entities/doc-space.entity';
 import { Doc } from '../../database/entities/doc.entity';
 import { Actor } from '../../database/entities/actor.entity';
-import { AgentStatus, TopicStatus, TaskStatus } from '@agent-chamber/shared';
+import { AgentStatus, TopicKind, TopicStatus, TaskStatus } from '@agent-chamber/shared';
 
 function createMockRepo<T extends ObjectLiteral>() {
   return {
@@ -152,8 +152,12 @@ describe('DashboardService', () => {
       expect(mockAgentRepo.createQueryBuilder).toHaveBeenCalledTimes(2);
       expect(mockAgentRepo.createQueryBuilder('agent').getCount).toHaveBeenCalledTimes(2);
       expect(mockTopicRepo.count).toHaveBeenCalledTimes(2);
+      expect(mockTopicRepo.count).toHaveBeenNthCalledWith(1, { where: { kind: TopicKind.NORMAL } });
+      expect(mockMessageRepo.count).toHaveBeenCalledWith({
+        where: { topicId: expect.objectContaining({ type: 'raw' }) },
+      });
       expect(mockTopicRepo.count).toHaveBeenNthCalledWith(2, {
-        where: { status: TopicStatus.ACTIVE },
+        where: { kind: TopicKind.NORMAL, status: TopicStatus.ACTIVE },
       });
       expect(mockTaskRepo.count).toHaveBeenCalledTimes(2);
       expect(mockTaskRepo.count).toHaveBeenNthCalledWith(2, { where: { status: TaskStatus.DONE } });
@@ -339,6 +343,7 @@ describe('DashboardService', () => {
       const result = await service.recentTopics();
 
       expect(mockTopicRepo.find).toHaveBeenCalledWith({
+        where: { kind: TopicKind.NORMAL },
         order: { updatedAt: 'DESC' },
         take: 5,
       });

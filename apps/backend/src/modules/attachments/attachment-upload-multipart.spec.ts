@@ -2,8 +2,9 @@
  * multipart 解析实测（全仓首个 FileInterceptor 的落地 proof）
  *
  * 要证明的事（plan 批次 1 验收钉死）：在 main.ts 现有 bodyParser 配置
- * （NestFactory.create(AppModule, { bodyParser: false }) + 手动 json/urlencoded
- * 各 10mb——main.ts:15-17）下，FileInterceptor('file') 的 multipart 解析正常工作。
+ * （NestFactory.create(AppModule, { bodyParser: false }) + 手动严格 UTF-8 JSON parser
+ * 与 urlencoded 各 10mb——现由 common/bootstrap/json-body.ts 单源提供）下，
+ * FileInterceptor('file') 的 multipart 解析正常工作。
  * body-parser 从不处理 multipart（multer 独立于它挂在路由层），本套件用
  * supertest + 测试 Nest app 复刻该配置实证，而非靠推理。
  *
@@ -13,9 +14,14 @@
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { json, urlencoded } from 'express';
+import { urlencoded } from 'express';
 import request = require('supertest');
 import { ActorType, ErrorCode, UserRole } from '@agent-chamber/shared';
+import {
+  createJsonBodyParser,
+  jsonBodyEncodingErrorHandler,
+  REQUEST_BODY_LIMIT,
+} from '../../common/bootstrap/json-body';
 import { AttachmentController } from './attachment.controller';
 import { AttachmentService } from './attachment.service';
 import { AttachmentSignedUrlService } from './attachment-signed-url.service';
@@ -76,11 +82,12 @@ describe('AttachmentController multipart 解析实测（复刻 main.ts bodyParse
       })
       .compile();
 
-    // 复刻 main.ts:15-17（bodyParser:false + 手动 json/urlencoded 10mb）——
-    // 这是"现有 bodyParser 配置下 multipart 正常"命题的对照环境，不是随手搭的默认 app
+    // 与 main.ts 完全一致的解析管线（parser → 归一中间件 → urlencoded）——
+    // 这是"生产解析配置下 multipart 正常"命题的对照环境，不是随手搭的默认 app
     app = module.createNestApplication({ bodyParser: false });
-    app.use(json({ limit: '10mb' }));
-    app.use(urlencoded({ extended: true, limit: '10mb' }));
+    app.use(createJsonBodyParser());
+    app.use(jsonBodyEncodingErrorHandler());
+    app.use(urlencoded({ extended: true, limit: REQUEST_BODY_LIMIT }));
     await app.init();
   });
 
@@ -123,8 +130,16 @@ describe('AttachmentController multipart 解析实测（复刻 main.ts bodyParse
     );
   });
 
-  it('超 ATTACHMENT_MAX_BYTES → 413 且 code=12001（MulterLimitErrorInterceptor 映射生效）', async () => {
-    const big = Buffer.alloc(ATTACHMENT_MAX_BYTES + 1024, 0x61);
+  it.each([ATTACHMENT_MAX_BYTES - 1, ATTACHMENT_MAX_BYTES])('完整接收 %i 字节', async (size) => {
+    await request(app.getHttpServer())
+      .post('/attachments?topicId=11111111-2222-3333-4444-555555555555')
+      .attach('file', Buffer.alloc(size, 0x61), 'payload.bin')
+      .expect(201);
+    expect(service.upload.mock.calls[0][2].buffer.length).toBe(size);
+  });
+
+  it('超 ATTACHMENT_MAX_BYTES 一字节 → 413 且 code=12001', async () => {
+    const big = Buffer.alloc(ATTACHMENT_MAX_BYTES + 1, 0x61);
     const res = await request(app.getHttpServer())
       .post('/attachments?topicId=11111111-2222-3333-4444-555555555555')
       .attach('file', big, { filename: 'big.png', contentType: 'image/png' })

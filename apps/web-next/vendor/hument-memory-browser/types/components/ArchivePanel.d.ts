@@ -1,0 +1,31 @@
+import type { BodyHit } from "@/hument/use-workbench-search";
+import { type GraphData, type InfoNode } from "@/data/graph";
+import { type Theme } from "@/lib/themes";
+import type { BrowserMemoryDetail, MemorySceneReaders } from "@/memory-browser-data";
+import { type DetailState } from "@/hument/use-browser";
+export type SortKey = "degree" | "updated" | "kind" | "code";
+export declare const kindNames: Record<string, string>;
+interface Props {
+    hit?: BodyHit | undefined;
+    theme: Theme;
+    data: GraphData;
+    selected: InfoNode | null;
+    selectedID: string | null;
+    detail: DetailState<BrowserMemoryDetail>;
+    readRepresentation: MemorySceneReaders["readRepresentation"] | undefined;
+    readHistory: MemorySceneReaders["readHistory"];
+    readSources: MemorySceneReaders["readSources"];
+    readRelations: MemorySceneReaders["readRelations"];
+    readNavigation: MemorySceneReaders["readNavigation"];
+    list: InfoNode[];
+    query: string;
+    sort: SortKey;
+    setSort: (sort: SortKey) => void;
+    onBack: (() => void) | undefined;
+    onSelect: (id: string | null) => void;
+    onHover: (id: string | null) => void;
+    onFocus: (id: string) => void;
+    onSelectGroup: (id: string) => void;
+}
+export declare function ArchivePanel({ hit, theme, data, selected, selectedID, detail, readRepresentation, readHistory, readSources, readRelations, readNavigation, list, query, sort, setSort, onBack, onSelect, onHover, onFocus, onSelectGroup, }: Props): import("react/jsx-runtime").JSX.Element;
+export {};

@@ -2,6 +2,13 @@ import { IsOptional, IsUUID, IsInt, Min, Max, IsBoolean } from 'class-validator'
 import { Type, Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
+/** Preserve unrecognized query values so IsBoolean can reject them. */
+function strictBooleanQuery({ value }: { value: unknown }) {
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value;
+}
+
 /**
  * Board 列表查询 DTO
  * 支持分页和按话题 ID 过滤
@@ -42,12 +49,7 @@ export class QueryBoardDto {
    * 缺省 false = 现有可见性口径不变（现有消费方零影响）。
    */
   @IsOptional()
-  @Transform(({ value }: { value: unknown }) => {
-    if (value === undefined) return undefined;
-    if (value === 'true') return true;
-    if (value === 'false') return false;
-    return value;
-  })
+  @Transform(strictBooleanQuery)
   @IsBoolean()
   @ApiPropertyOptional({
     description:
@@ -55,4 +57,14 @@ export class QueryBoardDto {
     example: 'true',
   })
   mine?: boolean;
+
+  /** Add task totals across the matching boards, regardless of page. */
+  @IsOptional()
+  @Transform(strictBooleanQuery)
+  @IsBoolean()
+  @ApiPropertyOptional({
+    description: 'Include task counts across all matching boards. Default false.',
+    example: 'true',
+  })
+  includeSummary?: boolean;
 }

@@ -34,7 +34,7 @@
  * ⑥ doc-links 增删 → audit 行（addDocLink service 层 / removeDocLink controller 层）
  *
  * 与 audit-instrumentation.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres
- * （localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按
+ * （localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按
  * FK 依赖逆序硬删兜底清理。
  */
 import { Test, TestingModule } from '@nestjs/testing';
@@ -89,22 +89,14 @@ import { TopicParticipant } from '../src/database/entities/topic-participant.ent
 import { RoundtableSeat } from '../src/database/entities/roundtable-seat.entity';
 import { Message } from '../src/database/entities/message.entity';
 import * as bcrypt from 'bcrypt';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `ai2b-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-describe('活动日志插桩（Phase 2 后半）— task/board/milestone/docspace 真实 PG 集成', () => {
+describeDb('活动日志插桩（Phase 2 后半）— task/board/milestone/docspace 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let moduleRef: TestingModule;
   let taskService: TaskService;
   let milestoneService: MilestoneService;
@@ -148,15 +140,7 @@ describe('活动日志插桩（Phase 2 后半）— task/board/milestone/docspac
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[audit-instrumentation-2b e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     const s = runSuffix();
 
@@ -233,7 +217,14 @@ describe('活动日志插桩（Phase 2 后半）— task/board/milestone/docspac
         { provide: getRepositoryToken(User), useValue: ds.getRepository(User) },
         { provide: getRepositoryToken(Agent), useValue: ds.getRepository(Agent) },
         { provide: getRepositoryToken(Actor), useValue: ds.getRepository(Actor) },
-        { provide: EventService, useValue: { create: jest.fn().mockResolvedValue({}) } },
+        {
+          provide: EventService,
+          useValue: {
+            create: jest.fn().mockResolvedValue({}),
+            persist: jest.fn().mockResolvedValue({}),
+            publish: jest.fn(),
+          },
+        },
         { provide: AccessQueryService, useValue: {} },
         { provide: OwnerProxyService, useValue: ownerProxy },
         { provide: ResourceValidator, useValue: new ResourceValidator() },
@@ -254,7 +245,6 @@ describe('活动日志插桩（Phase 2 后半）— task/board/milestone/docspac
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）
     if (created.auditIds.length > 0) {
       await ds.getRepository(AuditLog).delete({ id: In(created.auditIds) });
@@ -479,7 +469,7 @@ describe('活动日志插桩（Phase 2 后半）— task/board/milestone/docspac
 
     // addDocLink（service 层插桩）
     const actor = { id: created.userId!, type: ActorType.HUMAN };
-    const link = await taskService.addDocLink(task.id, doc.id, actor);
+    await taskService.addDocLink(task.id, doc.id, actor);
     created.docLinkIds.push({ taskId: task.id, docId: doc.id });
     const linkRows = await findAuditRows('doc_link', doc.id);
     expect(linkRows).toHaveLength(1);

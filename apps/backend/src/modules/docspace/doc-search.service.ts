@@ -15,6 +15,9 @@
  *     打分 + 外层地板/排序/分页）、snippet 生成（ts_headline 作用于**单字化文本**优先、
  *     trgm 窗口兜底）、路由 / 任务链接两路 boost 融合、零命中日志 + hint 信封组装；
  *     时间序分支与相关度分支共享同一内层子查询
+ *   - legacy hint 投影版本协商（v1.102.0-dev）：`options.hintFormat === 'v2'` 且
+ *     `hintCode` 同码已存在于最终 `hints[]` 时，`finalizeResponse` 省略 `hint`/`hintCode`；
+ *     同码未镜像时 fail-open 保留。hints 构造/排序/去重/≤3 截尾完全不动
  *   - tag 过滤的**空间词表 alias 集合展开**（3 期，v1.92.0-dev；plan D3/A1）：`tag` 经
  *     `expandTagQueryValues` 展开为 `[canonical, ...aliases]` 后按 `d.tags && …` 重叠匹配
  *     ——使 rename 前写入的存量旧值在 canonical 查询下仍被召回；展开源 = `hintContext.settings`
@@ -22,7 +25,8 @@
  *
  * [权威文档]
  *   - 主文档: docs/architecture.md §3.2 (DocSpace 模块)
- *   - 补充: 检索中文根治计划终稿 v1.5 §2.2（四消费方）/§2.3（flag 0 + K-gate）/
+ *   - 补充: docs/api-definition.md §16.10（搜索端点含 hintFormat 契约）/ §2.7（hints 信封）；
+ *     检索中文根治计划终稿 v1.5 §2.2（四消费方）/§2.3（flag 0 + K-gate）/
  *     §2.5（单字与高频降级）/§2.6（hint + 零命中日志）；批次 1-b 侦察报告
  *     `.kimi/b1b-recon-handoff.md` §6（主脑裁决 9 条）
  *
@@ -63,6 +67,9 @@
  *     COALESCE 会破坏 GIN 索引匹配）。
  *   - 地板过滤、排序、boost 融合语义**不因预过滤改变**：预过滤只缩小候选集，不改分数、
  *     不引入新结果；boost 永不进 SQL 打分式。
+ *   - **legacy hint 投影只减键、不改 hints[]**：v2 的同码判断必须针对**最终** `hints[]`
+ *     （排序/去重/≤3 截尾之后）；同码缺席时保留 `hint`/`hintCode`，禁止截断 hints 或编造
+ *     条目来"凑齐"删除条件。缺省 / v1 的响应逐字节不变。
  *
  * [关联代码]
  *   - src/common/utils/search/tsquery-compiler.ts — 查询编译器（CompiledQuery 唯一来源）
@@ -121,6 +128,8 @@ import type {
   DocSearchSort,
   DocSearchResponse,
   DocSearchHintCode,
+  DocSearchHintFormat,
+  HintActionData,
 } from '@agent-chamber/shared';
 import {
   Visibility,
@@ -449,6 +458,12 @@ export class DocSearchService {
        * `settings` 是 `space.settings` 原文，本 service 内过 parseHintToggles。
        */
       hintContext?: { spaceId: string; settings: unknown };
+      /**
+       * legacy hint 投影格式（v1.102.0-dev）：缺省 = `v1`（历史双写照旧）；`v2` 仅在
+       * `hint`/`hintCode` 的同码条目已存在于最终 `hints[]` 时省略两个 legacy 键，
+       * 否则 fail-open 保留。**只作用于 per-space 端点与 MCP 本地投影**；全局检索不传。
+       */
+      hintFormat?: DocSearchHintFormat;
     } = {},
   ): Promise<DocSearchResponse> {
     const {
@@ -538,6 +553,7 @@ export class DocSearchService {
       return this.finalizeResponse(hits, q, compiled, mode, sortByTime, {
         filters,
         hintContext: options.hintContext,
+        hintFormat: options.hintFormat,
         actorId: options.actor?.id ?? 'system',
       });
     }
@@ -548,6 +564,7 @@ export class DocSearchService {
       return this.finalizeResponse([], q, compiled, mode, sortByTime, {
         filters,
         hintContext: options.hintContext,
+        hintFormat: options.hintFormat,
         actorId: options.actor?.id ?? 'system',
       });
     }
@@ -574,6 +591,7 @@ export class DocSearchService {
       return this.finalizeResponse(hits, q, compiled, mode, sortByTime, {
         filters,
         hintContext: options.hintContext,
+        hintFormat: options.hintFormat,
         actorId: options.actor?.id ?? 'system',
       });
     }
@@ -592,6 +610,7 @@ export class DocSearchService {
     return this.finalizeResponse(hits, q, compiled, mode, sortByTime, {
       filters,
       hintContext: options.hintContext,
+      hintFormat: options.hintFormat,
       actorId: options.actor?.id ?? 'system',
     });
   }
@@ -668,8 +687,14 @@ export class DocSearchService {
    * 两条早退（空 q / 空白名单）在 `search()` 内直接返回 `{hits: []}`，**不发任何 hint**
    * （空 q 不是检索未命中；空白名单下 suggest_relaxing 是误导）。
    *
+   * **v1.102.0-dev（legacy 投影版本协商）**：`context.hintFormat === 'v2'` 时，仅当
+   * `hintCode` 的同码条目**确实存在于最终 `hints[]`** 才省略 `hint` / `hintCode`；同码未
+   * 镜像（优先级截尾 / 去重窗口 / 上游缺码）时 **fail-open 保留 legacy**。`hints[]` 的
+   * 构造、排序、去重与 ≤3 截尾完全不动；缺省 / `v1` 逐字节保持历史响应。
+   *
    * @param context.filters 本次生效的查询参数（suggest_relaxing 只回显 caller 真实用过的）
    * @param context.hintContext caller 显式传入的读侧 hint 上下文（缺省 = 跳过读侧）
+   * @param context.hintFormat legacy hint 投影格式（缺省 v1；仅影响 legacy 两键是否省略）
    * @param context.actorId 去重窗口的 actor 维度（未认证归 'system'）
    */
   private async finalizeResponse(
@@ -681,6 +706,7 @@ export class DocSearchService {
     context: {
       filters: DocSearchFilters;
       hintContext?: { spaceId: string; settings: unknown };
+      hintFormat?: DocSearchHintFormat;
       actorId: string;
     },
   ): Promise<DocSearchResponse> {
@@ -710,12 +736,14 @@ export class DocSearchService {
       // 已知缺席场景：拥挤（形似路径 + 筛选 + 零命中）时 ≤3 截尾会吃掉本码（rank 13 排在
       // zero_hit 之后），处置 = 承认缺席 + 靠 slot_truncated 埋点使其可见（§4.3 盲区标注）。
       if (context.hintContext) {
+        // tool-only：搜什么词（症状 token）必须由 Agent 从自己的问题提炼，平台不伪造 q
+        const action: HintActionData = { suggestedTool: 'search_experiences' };
         candidates.push(
           makeHintCandidate(
             'search_experiences_suggested',
             'suggestion',
             context.hintContext.spaceId,
-            { suggestedTool: 'search_experiences' },
+            { ...action },
           ),
         );
       }
@@ -766,9 +794,18 @@ export class DocSearchService {
       { profile: DOC_HINT_PROFILE },
     );
 
+    // legacy 投影（v1.102.0-dev）：v2 只在**同码已镜像进最终 hints[]** 时省两键。
+    // 逐响应判断而非静态判断——优先级截尾 / 去重窗口都可能让同码缺席，此时保留 legacy
+    // 是唯一的 fail-open 选择（否则消费方会同时失去旧字段与可分支的 hints[] 条目）。
+    // 缺省 / v1 恒保留，逐字节与历史响应一致。
+    const legacyMirrored =
+      hintCode !== undefined && hints?.some((entry) => entry.code === hintCode) === true;
+    const includeLegacy =
+      hintCode !== undefined && (context.hintFormat !== 'v2' || !legacyMirrored);
+
     return {
       hits,
-      ...(hint === undefined ? {} : { hint, hintCode }),
+      ...(includeLegacy ? { hint, hintCode } : {}),
       ...(hints ? { hints } : {}),
     };
   }

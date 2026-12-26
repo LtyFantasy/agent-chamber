@@ -1,6 +1,16 @@
+/**
+ * 保留策略单测：cron 元数据（UTC！）+ 分批 catch-up + 维护 lane 的归属与事务边界。
+ *
+ * 为什么单独钉"全部经维护 lane"：`VACUUM` 不能在事务块内执行，且 3.4GB 表的 VACUUM 在
+ * 运行时档 15s 下会被 57014 掐断——一旦本服务绕过 lane 直接拿运行时 DataSource，
+ * 月度清理会在生产第一次删除时才失败（月频 cron 的典型坑）。本文件用假 lane 断言
+ * "删除批次与 VACUUM 都发生在同一个维护回调内"，真实 GUC/连接归零证据在
+ * test/usage-stats-retention-maintenance.e2e-spec.ts。
+ */
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import type { DataSource } from 'typeorm';
+import { MaintenanceDataSourceLane } from '../../database/maintenance-data-source';
 import {
   USAGE_STATS_RETENTION_BATCH_SIZE,
   USAGE_STATS_RETENTION_CRON,
@@ -10,17 +20,12 @@ import {
   UsageStatsRetentionService,
 } from './usage-stats-retention.service';
 
-/**
- * 保留策略单测：cron 元数据（UTC！）+ 分批 catch-up + VACUUM 的事务边界。
- *
- * 为什么单独钉 VACUUM：`VACUUM` 不能在事务块内执行，一旦与删除循环共用同一个
- * queryRunner/事务，PG 直接报错、月度清理整体失败——而失败只在一年后的生产
- * 第一次删除时才暴露（月频 cron 的典型坑）。
- */
 describe('UsageStatsRetentionService', () => {
   let events: string[];
   let queryRunner: { query: jest.Mock; release: jest.Mock };
-  let dataSource: { createQueryRunner: jest.Mock; query: jest.Mock };
+  let maintenanceDataSource: { createQueryRunner: jest.Mock; query: jest.Mock };
+  let laneRun: jest.Mock;
+  let lane: MaintenanceDataSourceLane;
   let service: UsageStatsRetentionService;
 
   beforeEach(() => {
@@ -34,14 +39,20 @@ describe('UsageStatsRetentionService', () => {
         events.push('release');
       }),
     };
-    dataSource = {
+    maintenanceDataSource = {
       createQueryRunner: jest.fn(() => queryRunner),
       query: jest.fn(async () => {
         events.push('vacuum');
         return [[], 0];
       }),
     };
-    service = new UsageStatsRetentionService(dataSource as unknown as DataSource);
+    // 假 lane：把维护 DataSource 直接交给 work，并记录调用次数（真实串行/关池在
+    // maintenance-data-source.spec.ts 覆盖）
+    laneRun = jest.fn(async (work: (dataSource: DataSource) => Promise<unknown>) =>
+      work(maintenanceDataSource as unknown as DataSource),
+    );
+    lane = { run: laneRun } as unknown as MaintenanceDataSourceLane;
+    service = new UsageStatsRetentionService(lane);
   });
 
   afterEach(() => jest.clearAllMocks());
@@ -114,7 +125,19 @@ describe('UsageStatsRetentionService', () => {
     expect(result).toEqual({ deletedRows: 0, batches: 1 });
   });
 
-  it('VACUUM 在 queryRunner 释放之后、经 dataSource 独立执行（不在同一事务里）', async () => {
+  it('整个清理（DELETE + VACUUM）在同一个维护 lane 回调内完成', async () => {
+    queryRunner.query.mockResolvedValue({ affected: 5 });
+
+    await service.purgeExpiredBuckets();
+
+    // 结构性证据：服务只经 lane 拿连接（构造器不再注入运行时 DataSource），
+    // 且一次 purge = 一次 lane.run（lane 保证回调结束时销毁维护池）
+    expect(laneRun).toHaveBeenCalledTimes(1);
+    expect(maintenanceDataSource.createQueryRunner).toHaveBeenCalledTimes(1);
+    expect(maintenanceDataSource.query).toHaveBeenCalledTimes(1);
+  });
+
+  it('VACUUM 在 queryRunner 释放之后、经维护 DataSource 独立执行（不在同一事务里）', async () => {
     // 用 mockImplementation（而非 mockResolvedValue）保留事件记录
     queryRunner.query.mockImplementation(async () => {
       events.push('delete');
@@ -124,9 +147,9 @@ describe('UsageStatsRetentionService', () => {
     await service.purgeExpiredBuckets();
 
     expect(events).toEqual(['delete', 'release', 'vacuum']);
-    expect(dataSource.query).toHaveBeenCalledWith(USAGE_STATS_RETENTION_VACUUM_SQL);
+    expect(maintenanceDataSource.query).toHaveBeenCalledWith(USAGE_STATS_RETENTION_VACUUM_SQL);
     // 不带参数 → node-postgres 走简单查询协议（参数化会被包进隐式事务/扩展协议）
-    expect(dataSource.query.mock.calls[0]).toHaveLength(1);
+    expect(maintenanceDataSource.query.mock.calls[0]).toHaveLength(1);
     expect(queryRunner.query.mock.calls.every(([sql]) => sql !== USAGE_STATS_RETENTION_VACUUM_SQL)).toBe(
       true,
     );
@@ -137,6 +160,8 @@ describe('UsageStatsRetentionService', () => {
 
     await expect(service.purgeExpiredBuckets()).rejects.toThrow('deadlock');
     expect(queryRunner.release).toHaveBeenCalledTimes(1);
+    // 删除失败 ⇒ 不执行 VACUUM（异常直接冒泡出 lane，由 cron 入口兜住）
+    expect(maintenanceDataSource.query).not.toHaveBeenCalled();
   });
 
   it('cron 入口永不抛出：删除失败只记 error 日志，且不执行 VACUUM', async () => {
@@ -149,7 +174,21 @@ describe('UsageStatsRetentionService', () => {
       expect.stringContaining('retention sweep failed'),
       expect.anything(),
     );
-    expect(dataSource.query).not.toHaveBeenCalled();
+    expect(maintenanceDataSource.query).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('cron 入口永不抛出：维护池建不起来（lane 拒绝）同样只记日志', async () => {
+    // 新增失败面：维护 DataSource 初始化失败（维护档连不上 / 池参数错误）
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    laneRun.mockRejectedValue(new Error('timeout exceeded when trying to connect'));
+
+    await expect(service.sweepExpiredBuckets()).resolves.toBeUndefined();
+
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('retention sweep failed'),
+      expect.anything(),
+    );
     error.mockRestore();
   });
 
@@ -166,7 +205,7 @@ describe('UsageStatsRetentionService', () => {
   it('cron 入口永不抛出：VACUUM 失败同样只记日志', async () => {
     const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     queryRunner.query.mockResolvedValue({ affected: 1 });
-    dataSource.query.mockRejectedValue(new Error('cannot vacuum in transaction'));
+    maintenanceDataSource.query.mockRejectedValue(new Error('cannot vacuum in transaction'));
 
     await expect(service.sweepExpiredBuckets()).resolves.toBeUndefined();
     expect(error).toHaveBeenCalled();

@@ -1,11 +1,17 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
+ * [功能概念] 任务页查询、筛选与卡片事实
+ * [代码职责] 装配完整筛选、稳定分页和页级阻塞布尔投影；位置写入口先锁列再锁任务。
+ * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.3b、§7.10、§7.11、§7.29、§8.1a；docs/spec.md Task。
+ * [关键不变量] 两条读取面返回明确 hasBlockers；状态缺省、权限与数据库数据保持既有合同。
+ *   描述替换、活动、幂等快照及事件同事务提交，重放不再广播。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2.3 (Board / Task)
  *   - 补充: docs/api-definition.md §7. Tasks（PATCH /tasks/:id 的 `expectedUpdatedAt` 与
  *     409 契约、§18.7「可选的锁 = 没有锁」的一般结论——本端点是有意例外）、
+ *     docs/api-definition.md §7.11c 汇报分步事务、重放和文档关联
  *     docs/spec.md §3.2 TaskStatus 与任务并发语义
  *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（service 层插桩点 =
  *     create/update/patchDescription/addComment/addDocLink——create 有内部调用方
@@ -14,11 +20,14 @@
  *     步骤自然不双记）；patchDescription 幂等 replay 不记。move/remove/assign/
  *     dependency/doc-link 删除在 controller 层）
  *
+ * [关键不变量] addDocLink 的不可读Doc-ID统一404；report保部分成功，removeDocLink无新增read门。
+ * [权威文档] Agent Chamber / docs/api-definition.md §16.19c；plans/security-batches-20261110.md §3。
+ *
  * [踩坑索引] B-50(列表权限过滤) B-50-EVT(任务事件boardId) B-42(单对象返回null) B-49(softDelete500) B-3(completedAt缺失) B-4(move到不存在的list) D5(权限迁移) P1-1(findOne载荷瘦身) Batch1-P2(milestone绑定校验) Batch3(topicId下线) R1(公共解析收口) A2.5(assignee须usable) WS-A(orderBy表达式坑) LOCK-LOCKED-ROW(任务乐观锁必须锁内判定) LOCK-TOCTOU-PERM(锁内重跑权限) LOCK-TOKEN-LEAK(锁token非实体字段) F4-2(跨板写族四门+assignee∧boardRead) P-N3(resolveTaskBoard 须与单条 GET 同口径含软删板)
  *
  * [铁律关联] #17(测试契约) #18(不变量检查) #7(测试绑定) #9(代理层透传) #23(ORM/锁语义须真PG覆盖)
  *
- * [凭证扫描挂点]（v1.94.0-dev，卡 349d337e）四个调用点：create 的**两条返回路径**
+ * [凭证扫描挂点]（v1.94.0-dev，卡 349d337e）四个调用点：create 的提交后路径
  *   （无幂等键 / 有幂等键齐步；replay 分支禁扫）/ update（仅 `dto.description` 存在时）/
  *   patchDescription（只扫 `newString`；入口 replay 与并发 23505 都提前返回 ⇒ 天然不扫）/
  *   addComment（save 成功后）。命中只落告警行 + 领域事实（`hints/credential-scan.ts`），
@@ -26,15 +35,15 @@
  *
  * [hint 事实挂点]（值导入 `hints/hint-facts` 的 `emitFact`；载荷只放 ID / 状态标量 /
  *   任务**标题**，**禁正文**）：
- *   - `task.created`（v1.95.0-dev 撞重提示）：create 的**两条真实写入路径**齐步
+ *   - `task.created`（v1.95.0-dev 撞重提示）：create 的统一提交后路径
  *     （与凭证扫描同一位置）；**幂等 replay 分支不 emit**（2 期固化契约）。载荷
  *     `{taskId, boardId?, title}`——拿不到 boardId 就省键（provider fail-closed 跳过）。
  *     `batchCreate` 循环调 create ⇒ 天然覆盖（一次批建 = N 条事实）。
  *   - `task.status_changed`：update 的两条路径 + move 的自动改状态（详见各自调用点注释）。
- *   - `task.comment_added`：addComment（`via` 只在 reportResult 内部路径带）。
+ *   - `task.comment_added`：afterComment（`via` 只在 reportResult 内部路径带）。
  *
- * [事件挂点]（`eventService.create`；notifications 一期 S1 起补 TASK_ASSIGNED）：
- *   - `TASK_UPDATE`：create 的两条真实写入路径（action='created'）/ update（action='updated'，
+ * [事件挂点]（独立写用 `eventService.create`，原子写用 persist/publish；notifications 一期 S1 起补 TASK_ASSIGNED）：
+ *   - `TASK_UPDATE`：create 的事务尾部 persist（action='created'），提交后 publish/ update（action='updated'，
  *     载荷含 **fromStatus/toStatus** 跃迁前后值——下游据此判完工，见 plan
  *     nightcrawler-black-hawk-devil-dinosaur §5）/ move（action='moved'，autoStatus 分支带跃迁）
  *     / patchDescription（action='updated' + fieldName='description'，**无 status**——描述局部写
@@ -114,21 +123,21 @@
  *   □ 修复 Bug 见 change-checklists.md §8
  * =============================================================================
  */
+import { requireReadableDocSpace } from '../../common/utils/doc-access.util';
 import {
   Injectable,
   Logger,
   NotFoundException,
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   HttpException,
   InternalServerErrorException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, DataSource, EntityManager } from 'typeorm';
-import { createHash } from 'crypto';
 import { Task } from '../../database/entities/task.entity';
 import { TaskComment } from '../../database/entities/task-comment.entity';
+import { Event as PersistedEvent } from '../../database/entities/event.entity';
 import { TaskActivity } from '../../database/entities/task-activity.entity';
 import { BoardList } from '../../database/entities/board-list.entity';
 import { Board } from '../../database/entities/board.entity';
@@ -140,7 +149,15 @@ import { Agent } from '../../database/entities/agent.entity';
 import { User } from '../../database/entities/user.entity';
 import { Actor } from '../../database/entities/actor.entity';
 import { Milestone } from '../../database/entities/milestone.entity';
+import {
+  assertIdempotencyRecordMatch,
+  buildIdempotencyContext,
+  insertIdempotencyInTx,
+  tryIdempotentReplay,
+  type WriteIdempotencyContext,
+} from '../../common/services/idempotency.helper';
 import { IdempotencyRecord } from '../../database/entities/idempotency-record.entity';
+import { computeDescriptionHash } from '../../common/utils/description-hash';
 import {
   ActorType,
   ErrorCode,
@@ -161,6 +178,7 @@ import {
   PatchTaskDescriptionDto,
 } from './dto';
 import { EventService } from '../event/event.service';
+import { excludesRoundtable } from '../../common/services/access-query-topic';
 import { AccessQueryService } from '../../common/services/access-query.service';
 import { ResourceValidator } from '../../common/resource-validator';
 import { UnifiedActor } from '../../common/types/actor.types';
@@ -183,6 +201,11 @@ import { AuditAction } from '@agent-chamber/shared';
 import type { PaginatedResponse, TaskSummary } from '@agent-chamber/shared';
 import { TASK_SEARCH_WEAK_HIT_SCORE, TASK_SEARCH_ZERO_HIT_HINT } from '@agent-chamber/shared';
 import type { TaskDocLinkItem } from '@agent-chamber/shared';
+import {
+  buildPaginatedResponse,
+  emptyPaginatedResponse,
+  normalizePagination,
+} from '../../common/utils/pagination';
 import { compileQuery, type CompiledQuery } from '../../common/utils/search/tsquery-compiler';
 import {
   buildSearchSql,
@@ -190,6 +213,15 @@ import {
   type SearchSqlGroup,
 } from '../../common/utils/search/search-sql';
 import { logSearchZeroHit } from '../../common/utils/search/zero-hit-log';
+import { findTaskIdsWithBlockers } from './task-blocker-query';
+import {
+  lockTaskLists,
+  assertTaskSource,
+  taskPlacement,
+  placeTask,
+  prepareTaskCreation,
+  assertMilestonePlacement,
+} from './task-position';
 
 export interface TaskWithBlockers extends Task {
   blockers?: TaskDependency[];
@@ -275,8 +307,6 @@ export class TaskService {
     private boardListRepo: Repository<BoardList>,
     @InjectRepository(Board)
     private boardRepo: Repository<Board>,
-    @InjectRepository(Milestone)
-    private milestoneRepo: Repository<Milestone>,
     @InjectRepository(TaskDependency)
     private depRepo: Repository<TaskDependency>,
     @InjectRepository(Agent)
@@ -325,25 +355,43 @@ export class TaskService {
     query: QueryTaskDto,
     actor?: UnifiedActor,
   ): Promise<PaginatedResponse<TaskSummary> & { hint?: string }> {
-    const page = Math.max(1, +(query.page ?? 1));
-    const pageSize = Math.min(100, Math.max(1, +(query.pageSize ?? query.limit ?? 20)));
+    if (query.milestoneId && query.withoutMilestone !== undefined) {
+      throw new BadRequestException({
+        message: 'milestoneId and withoutMilestone cannot be combined',
+        code: ErrorCode.VALIDATION_ERROR,
+      });
+    }
+    // 站点边界：page 无上界（DTO `@Min(1)` 已拦）、pageSize 封顶 100（本面历史硬上限）。
+    // 数值转换 `+(...)` 与 `limit` 别名回退留在入参表达式里，搬家不改语义。
+    const { page, pageSize } = normalizePagination(
+      +(query.page ?? 1),
+      +(query.pageSize ?? query.limit ?? 20),
+      { maxPageSize: 100 },
+    );
 
     const accessibleBoardIds = await this.accessQuery.getAccessibleBoardIds(actor);
     // 非 Admin 且白名单为空时直接返回空分页，避免生成空 IN () 导致 SQL 错误
     if (accessibleBoardIds && accessibleBoardIds.length === 0) {
-      return {
-        items: [],
-        total: 0,
-        page: +page,
-        pageSize: +pageSize,
-        totalPages: 0,
-        hasNext: false,
-        hasPrev: false,
-      };
+      return emptyPaginatedResponse<TaskSummary>(page, pageSize);
     }
 
     const qb = this.taskRepo
       .createQueryBuilder('task')
+      // Card projection only: description remains searchable without being hydrated.
+      .select([
+        'task.id',
+        'task.listId',
+        'task.title',
+        'task.status',
+        'task.priority',
+        'task.assigneeId',
+        'task.dueDate',
+        'task.labels',
+        'task.position',
+        'task.milestoneId',
+        'task.createdAt',
+        'task.updatedAt',
+      ])
       // 部分水合 join（WS-A 扁平化）：只 select 需要的列，避免整行 list/board 实体
       // 泄漏进响应。join 本身必须保留——accessibleBoardIds/boardId/topicId 的 WHERE
       // 过滤只依赖 join 不依赖 select（plan 调查结论 1 已核实）。
@@ -368,11 +416,13 @@ export class TaskService {
 
     if (query.topicId) {
       qb.andWhere('board.topic_id = :topicId', { topicId: query.topicId });
+      qb.andWhere(excludesRoundtable('board.topic_id'));
     }
 
     if (query.milestoneId) {
       qb.andWhere('task.milestone_id = :milestoneId', { milestoneId: query.milestoneId });
     }
+    if (query.withoutMilestone) qb.andWhere('task.milestone_id IS NULL');
 
     if (query.status && query.status !== 'all') {
       const rawStatuses = Array.isArray(query.status) ? query.status : [query.status];
@@ -396,9 +446,17 @@ export class TaskService {
 
     // ── q= 全文检索（v1.86 中文根治接线：compiled + rank 通道 + hint 信封加性键）────
     const trimmedQ = query.q?.trim() ?? '';
+    /** A complete UUID stays inside all visibility and filter predicates. */
+    const exactTaskId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      trimmedQ,
+    )
+      ? trimmedQ
+      : undefined;
     let compiled: CompiledQuery | null = null;
     let searchGroup: SearchSqlGroup | null = null;
-    if (trimmedQ) {
+    if (exactTaskId) {
+      qb.andWhere('task.id = :exactTaskId', { exactTaskId });
+    } else if (trimmedQ) {
       compiled = compileQuery(trimmedQ);
       if (compiled.isEmpty) {
         // 空查询短路返回空（契约③按面枚举：search.service/task q= → 短路——纯标点/
@@ -410,13 +468,7 @@ export class TaskService {
           armTruncatedCount: compiled.armTruncatedCount,
         });
         return {
-          items: [],
-          total: 0,
-          page: +page,
-          pageSize: +pageSize,
-          totalPages: 0,
-          hasNext: false,
-          hasPrev: false,
+          ...emptyPaginatedResponse<TaskSummary>(page, pageSize),
           hint: TASK_SEARCH_ZERO_HIT_HINT,
         };
       }
@@ -452,16 +504,19 @@ export class TaskService {
       );
     }
 
-    if (searchGroup !== null) {
+    if (searchGroup !== null) qb.addSelect(searchGroup.scoreExpr, 'rank');
+    if (query.sort === 'position') {
+      // Board reads and position writes share one complete-column order, including legacy ties.
+      qb.orderBy('task.position', 'ASC')
+        .addOrderBy('task.createdAt', 'DESC')
+        .addOrderBy('task.id', 'ASC');
+    } else if (searchGroup !== null) {
       // rank 通道（有 q 时接管排序——搜索请求的相关度是表达意图；先例 search.service.ts
       // searchTasks，B-55 纪律：skip/take + innerJoin + orderBy('rank') 必须显式
       // addSelect rank 否则 TypeORM 0.3.30 distinctAlias 类错误）。cd flag 0 直接作 rank；
       // 次键 createdAt DESC + id ASC 兜底全序（PG 不保证无主序时跨页稳定）。
       // 注：q 与 sort=statusPriority 同现时 rank 通道优先（q 的相关度语义是搜索意图本体）。
-      qb.addSelect(searchGroup.scoreExpr, 'rank')
-        .orderBy('rank', 'DESC')
-        .addOrderBy('task.createdAt', 'DESC')
-        .addOrderBy('task.id', 'ASC');
+      qb.orderBy('rank', 'DESC').addOrderBy('task.createdAt', 'DESC').addOrderBy('task.id', 'ASC');
     } else if (query.sort === 'statusPriority') {
       // 状态优先级排序（opt-in）：in_progress > todo > blocked > backlog > 其余
       // （review/done/archived 恒末位）。CASE 权重越小越靠前；updatedAt DESC 次键 +
@@ -485,8 +540,8 @@ export class TaskService {
         .addOrderBy('task.updatedAt', 'DESC')
         .addOrderBy('task.id', 'ASC');
     } else {
-      // 默认排序：创建时间倒序（web 看板分页依赖，前端不重排，一字不动）
-      qb.orderBy('task.createdAt', 'DESC');
+      // Preserve the general task-list default, with a unique key for ties.
+      qb.orderBy('task.createdAt', 'DESC').addOrderBy('task.id', 'ASC');
     }
     qb.skip((page - 1) * pageSize).take(pageSize);
 
@@ -515,12 +570,17 @@ export class TaskService {
     const profileMap =
       uniqueIds.length > 0 ? await this.actorProfileService.resolveProfiles(uniqueIds) : new Map();
 
+    const blockedTaskIds = await findTaskIdsWithBlockers(
+      this.depRepo,
+      items.map((task) => task.id),
+    );
     const enrichedItems = items.map((task) => {
       const profile = task.assigneeId ? profileMap.get(task.assigneeId) : undefined;
       return {
         // 显式白名单组装（WS-A 扁平化，不再 spread 实体）：只暴露 TaskSummary 契约
         // 字段，杜绝 list/board/dependencies/dependents 等嵌套实体泄漏进响应。
-        // hasBlockers/commentCount/activityCount 在 findAll 路径从不产出，不在白名单。
+        // Both Board and search pages receive the same explicit blocker boolean.
+        hasBlockers: blockedTaskIds.has(task.id),
         id: task.id,
         title: task.title,
         status: task.status,
@@ -547,7 +607,6 @@ export class TaskService {
       };
     });
 
-    const totalPages = Math.ceil(total / pageSize);
     // hint 信封加性键（主脑裁决 #1，零破坏）：仅 q= 检索时可能触发——零命中（落零命中
     // 日志）或本页最高 rank < TASK_SEARCH_WEAK_HIT_SCORE（0.3）。
     // ⚠️ 本面 rank 通道是**裸** ts_rank_cd（未乘 SEARCH_TS_W1）⇒ 尺度与"cd 单点 0.1 ×
@@ -555,40 +614,39 @@ export class TaskService {
     // DOC_SEARCH_WEAK_HIT_SCORE（那是基准 × W1 的现构，本面会整体失效——两侧分家见
     // 主脑裁决 R4，批次 1-d2）
     let hint: string | undefined;
-    if (compiled !== null) {
+    if (compiled !== null || exactTaskId) {
       if (total === 0) {
         logSearchZeroHit(this.logger, {
           surface: 'task',
           query: trimmedQ,
-          queryTruncated: compiled.queryTruncated,
-          armTruncatedCount: compiled.armTruncatedCount,
+          queryTruncated: compiled?.queryTruncated ?? false,
+          armTruncatedCount: compiled?.armTruncatedCount ?? 0,
         });
         hint = TASK_SEARCH_ZERO_HIT_HINT;
       } else if (pageTopRank !== undefined && pageTopRank < TASK_SEARCH_WEAK_HIT_SCORE) {
         hint = TASK_SEARCH_ZERO_HIT_HINT;
       }
     }
+    // extras 用 spread 追加：builder 只产标准 7 键，`hint` 是检索面的加性键
+    // （缺省时**不出现**该键——`hint !== undefined` 守卫保留，空值不得落成 null）。
     return {
-      items: enrichedItems,
-      total,
-      page,
-      pageSize,
-      totalPages,
-      hasNext: page < totalPages,
-      hasPrev: page > 1,
+      ...buildPaginatedResponse(enrichedItems, total, page, pageSize),
       ...(hint !== undefined ? { hint } : {}),
     };
   }
 
   /** 将 TypeORM 实体转换为 plain object，避免序列化时动态赋值属性被覆盖（B-42~44） */
-  private toPlain(task: Task): TaskWithBlockers {
-    return {
+  private toPlain(task: Task, boardId?: string | null): TaskWithBlockers {
+    // 旧数据可能跨板错挂。保留关联 ID 供显式修复，只在同板时嵌入完整发布正文。
+    const plain = {
       ...task,
       dependencies: task.dependencies,
       dependents: task.dependents,
       // blockers 是运行时动态附加的派生属性，未在 Task 实体中定义
       blockers: (task as TaskWithBlockers).blockers,
     };
+    if (plain.milestone?.boardId && plain.milestone.boardId !== boardId) plain.milestone = null;
+    return plain;
   }
 
   /**
@@ -597,9 +655,7 @@ export class TaskService {
    * 供调用方在局部 patch 前捕获前提（expectedDescriptionHash）。
    */
   private descriptionHash(description: string | null | undefined): string {
-    return createHash('sha256')
-      .update(description ?? '')
-      .digest('hex');
+    return computeDescriptionHash(description);
   }
 
   /** 原始查询：按 ID 查找 Task（含 relations），不做权限检查 */
@@ -619,13 +675,10 @@ export class TaskService {
    * - 不再内嵌 comments/activities，按需通过 GET /tasks/:id/comments、/activities 独立获取。
    * - dependencies/dependents 内嵌的完整 Task 实体映射为摘要 {id, title, status}。
    */
-  async findOne(id: string) {
-    const task = await this.taskRepo.findOne({
-      where: { id },
-      relations: ['milestone'],
-    });
-    if (!task)
-      throw new NotFoundException({ message: 'Task not found', code: ErrorCode.TASK_NOT_FOUND });
+  async findOne(id: string, actor?: UnifiedActor) {
+    const task = await this.findById(id);
+    // 通过幂等记录进入时没有详情路由的读取检查，必须校验即将返回的这行。
+    if (actor) await this.permService.ensureCan(task, actor, 'read');
 
     // 加载依赖关系并直接附加到 task 对象上
     task.dependencies = await this.depRepo.find({
@@ -661,7 +714,11 @@ export class TaskService {
     );
 
     // 显式展开为 plain object，规避 TypeORM 实体序列化异常（B-41/B-42 教训）
-    const plain = this.toPlain(task);
+    const taskList = await this.boardListRepo.findOne({
+      where: { id: task.listId },
+      relations: ['board'],
+    });
+    const plain = this.toPlain(task, taskList?.boardId);
     // 剥离 comments / activities（不再通过 findOne 内嵌返回，按需走独立接口）
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const plainRecord = plain as any;
@@ -677,10 +734,6 @@ export class TaskService {
       plain.assigneeDeletedAt = profile?.deletedAt ? profile.deletedAt.toISOString() : null;
     }
     // Task 不存储 boardId/topicId，从 list→board 派生填充（Batch 3：topic_id 列已物理删除）
-    const taskList = await this.boardListRepo.findOne({
-      where: { id: plain.listId },
-      relations: ['board'],
-    });
     plain.topicId = taskList?.board?.topicId ?? null;
 
     // Load doc links
@@ -807,8 +860,14 @@ export class TaskService {
    * 只选 `board_id` 一列——跨板判定不需要 board 实体，避免把整行板数据拉进来。
    * 注意 `findOne` 仍过滤软删列：软删列 → null → 调用方按「跨板」处理（fail-closed）。
    */
-  private async resolveListBoardId(listId: string): Promise<string | null> {
-    const list = await this.boardListRepo.findOne({ where: { id: listId }, select: ['boardId'] });
+  private async resolveListBoardId(
+    listId: string,
+    manager?: EntityManager,
+  ): Promise<string | null> {
+    const list = await (manager?.getRepository(BoardList) ?? this.boardListRepo).findOne({
+      where: { id: listId },
+      select: ['boardId'],
+    });
     return list?.boardId ?? null;
   }
 
@@ -831,8 +890,12 @@ export class TaskService {
    *   会让 BoardPolicy 的 `actor?.role === ADMIN` bypass 静默失效（A-C2 实证）
    * @param listId 目标列 id
    */
-  async assertCanPlaceTaskInList(actor: UnifiedActor, listId: string): Promise<void> {
-    const list = await this.boardListRepo.findOne({
+  async assertCanPlaceTaskInList(
+    actor: UnifiedActor,
+    listId: string,
+    manager?: EntityManager,
+  ): Promise<void> {
+    const list = await (manager?.getRepository(BoardList) ?? this.boardListRepo).findOne({
       where: { id: listId },
       relations: ['board'],
     });
@@ -848,7 +911,7 @@ export class TaskService {
         code: ErrorCode.BOARD_NOT_FOUND,
       });
     }
-    await this.permService.ensureCan(list.board, actor, 'write');
+    await this.permService.ensureCan(list.board, actor, 'write', undefined, manager);
   }
 
   /**
@@ -866,6 +929,7 @@ export class TaskService {
   private async isCrossBoardPlacement(
     targetListId: string,
     currentListId: string | null | undefined,
+    manager?: EntityManager,
   ): Promise<boolean> {
     if (!currentListId) return true;
     // 同一列（拖拽排序的高频路径：目标列 = 当前列）⇒ 必然同板，直接短路，省两次列查询。
@@ -873,8 +937,8 @@ export class TaskService {
     // 故与下方"两侧解析出的 boardId 相等"逐字等价，不是特例放宽。
     if (targetListId === currentListId) return false;
     const [targetBoardId, currentBoardId] = await Promise.all([
-      this.resolveListBoardId(targetListId),
-      this.resolveListBoardId(currentListId),
+      this.resolveListBoardId(targetListId, manager),
+      this.resolveListBoardId(currentListId, manager),
     ]);
     if (!targetBoardId || !currentBoardId) return true;
     return targetBoardId !== currentBoardId;
@@ -893,8 +957,9 @@ export class TaskService {
     actor: UnifiedActor | undefined,
     targetListId: string,
     currentListId: string | null | undefined,
+    manager?: EntityManager,
   ): Promise<boolean> {
-    if (!(await this.isCrossBoardPlacement(targetListId, currentListId))) return false;
+    if (!(await this.isCrossBoardPlacement(targetListId, currentListId, manager))) return false;
     if (!actor) {
       throw new InternalServerErrorException({
         message:
@@ -903,11 +968,11 @@ export class TaskService {
         code: ErrorCode.INTERNAL_ERROR,
       });
     }
-    await this.assertCanPlaceTaskInList(actor, targetListId);
+    await this.assertCanPlaceTaskInList(actor, targetListId, manager);
     return true;
   }
 
-  async create(dto: CreateTaskDto, actorId?: string, actorType?: ActorType) {
+  async create(dto: CreateTaskDto, actorId?: string, actorType?: ActorType, actor?: UnifiedActor) {
     // ── statusName → listId 解析（与 MCP create_task 的 resolveList 契约对齐）──
     // 契约：listId 与 statusName 必须至少提供一个（都缺 → 400）；同时提供时 listId 优先、
     // statusName 忽略。仅当 !listId && statusName 时触发解析；此路径要求显式 boardId
@@ -958,21 +1023,6 @@ export class TaskService {
       topicId = list.board?.topicId ?? null;
     }
 
-    // P2 修复: milestoneId 非空时校验 milestone 存在性 + 同 board（D-B1-4）
-    if (dto.milestoneId) {
-      const milestone = await this.resourceValidator.exists(
-        this.milestoneRepo,
-        dto.milestoneId,
-        ErrorCode.MILESTONE_NOT_FOUND,
-      );
-      if (milestone.boardId !== boardId) {
-        throw new ConflictException({
-          message: 'Milestone does not belong to the same board as the task',
-          code: ErrorCode.RESOURCE_CONFLICT,
-        });
-      }
-    }
-
     // 未指定负责人时，默认将任务分配给创建者，避免出现"无主任务"导致创建者无法继续操作
     const assigneeId = dto.assigneeId?.trim() || actorId || null;
     // 统一批 A2.5（R10/R14）：assigneeId 非空时断言 actor 存在且未软删——新指派指向
@@ -986,181 +1036,115 @@ export class TaskService {
     // statusName 必须在铺入 taskRepo.create 前剔除，否则 TypeORM 会把它当实体列写入（unknown column）
     const { clientRequestId, boardId: _boardId, statusName: _statusName, ...taskDto } = dto;
 
-    // ── 无幂等键：走原路径（零开销） ──
-    if (!clientRequestId) {
-      const task = this.taskRepo.create({
-        ...taskDto,
-        dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
-        assigneeId,
-        assigneeType,
-      });
-      const savedTask = (await this.taskRepo.save(task)) as unknown as Task;
-
-      // 触发事件（boardId 复用本地推断值，Task 实体不存储 boardId）
-      await this.eventService.create({
-        eventType: EventType.TASK_UPDATE,
-        resourceType: ResourceType.TASK,
-        resourceId: savedTask.id,
-        topicId: topicId ?? undefined,
-        boardId: boardId ?? undefined,
-        actorId,
-        actorType,
-        payload: { taskId: savedTask.id, action: 'created' },
-      });
-
-      // 更新操作者 Agent 的最后活跃时间
-      await this.touchAgentLastActiveAt(actorId, actorType);
-
-      // Log activity（actorId 必须是真实的用户/Agent ID，不再 fallback 到 taskId）
-      if (actorId) {
-        await this.activityRepo.save({
-          taskId: savedTask.id,
-          action: 'created',
-          actorId,
-          actorType: actorType ?? ActorType.HUMAN,
-          details: '创建了任务',
-        });
-      }
-
-      // 审计（Phase 2）：CREATE + task；service 层（batchCreate 循环调本方法——
-      // batch 不单独记，决策 2）；newData 白名单 {taskId, title, status?, listId,
-      // assigneeId?}（决策 6；description/customFields 不入）
-      await this.auditService.log({
-        action: AuditAction.CREATE,
-        entityType: AUDIT_ENTITY_TYPE.TASK,
-        entityId: savedTask.id,
-        actorId: actorId ?? null,
-        newData: {
-          taskId: savedTask.id,
-          title: savedTask.title,
-          ...(savedTask.status !== undefined && { status: savedTask.status }),
-          ...(savedTask.listId !== undefined && { listId: savedTask.listId }),
-          ...(savedTask.assigneeId !== undefined && { assigneeId: savedTask.assigneeId }),
-        },
-        source: 'api',
-      });
-
-      // 凭证扫描（v1.94.0-dev）：无幂等键路径——真实写成功后扫；本分支**没有**幂等 replay
-      // 形态（零开销原路径），故无需 replay 门控；有幂等键的分支在下面同款调用（双路径齐步）
-      emitCredentialScanFactIfHit(dto.description, {
-        resourceKind: 'task_description',
-        resourceId: savedTask.id,
-        actorId: actorId ?? null,
-      });
-
-      // 领域事实（v1.95.0-dev 撞重提示的输入）：**真实写成功后**才写——事实必须对应一次
-      // 真实发生的创建。带 `title`（标题，**不是正文**——口径与依赖引导的下游 title 同款，
-      // 见 task-hygiene-hint.provider.ts 文件头的「回显标题」例外）；带 boardId（本流程
-      // 已解析出的板，provider 据此只在同板内判撞重）；拿不到 boardId（orphan 任务）则
-      // 省略该键 ⇒ provider fail-closed 跳过（**不猜板**）。
-      // ⚠️ 重放路径（下方 23505 分支）**不**写本事实——幂等 replay 禁 emit 是 2 期固化契约。
-      emitFact('task.created', {
-        taskId: savedTask.id,
-        ...(boardId ? { boardId } : {}),
-        title: savedTask.title,
-      });
-
-      return { ...this.toPlain(savedTask), boardId: boardId ?? null, topicId: topicId ?? null };
-    }
-
-    // ── 有幂等键：事务保护（创建实体 + 写幂等记录） ──
+    // 有无请求号走同一事务。每个批量条目独立提交，失败条目不影响已成功的前缀。
+    let created: { savedTask: Task; event: PersistedEvent };
     try {
-      const { savedTask } = await this.dataSource.transaction(async (manager) => {
+      created = await this.dataSource.transaction(async (manager) => {
+        const lists = await lockTaskLists(manager, [taskDto.listId!]);
+        if (actor) await this.assertCanPlaceTaskInList(actor, taskDto.listId!, manager);
+        const list = lists.get(taskDto.listId!.toLowerCase())!;
+        if (boardId && list.boardId !== boardId.toLowerCase()) {
+          throw new ConflictException({
+            message: 'List does not belong to the specified board',
+            code: ErrorCode.RESOURCE_CONFLICT,
+          });
+        }
+        await assertMilestonePlacement(manager, taskDto.listId!, [dto.milestoneId]);
+        const position = await prepareTaskCreation(manager, taskDto.listId!);
         const taskRepo = manager.getRepository(Task);
-        const task = taskRepo.create({
-          ...taskDto,
-          dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
-          assigneeId,
-          assigneeType,
-        });
-        const saved: Task = (await taskRepo.save(task)) as unknown as Task;
+        const savedTask = await taskRepo.save(
+          taskRepo.create({
+            ...taskDto,
+            position,
+            dueDate: dto.dueDate ? new Date(dto.dueDate) : undefined,
+            assigneeId,
+            assigneeType,
+          }),
+        );
 
-        // 写入幂等记录
-        await manager.getRepository(IdempotencyRecord).save({
-          actorId: actorId || '',
-          clientRequestId,
-          entityType: 'task',
-          entityId: saved.id,
-        });
-
-        return { savedTask: saved };
-      });
-
-      // 事务成功后执行副作用（事件、活跃时间、活动日志）
-      await this.eventService.create({
-        eventType: EventType.TASK_UPDATE,
-        resourceType: ResourceType.TASK,
-        resourceId: savedTask.id,
-        topicId: topicId ?? undefined,
-        boardId: boardId ?? undefined,
-        actorId,
-        actorType,
-        payload: { taskId: savedTask.id, action: 'created' },
-      });
-
-      await this.touchAgentLastActiveAt(actorId, actorType);
-
-      if (actorId) {
-        await this.activityRepo.save({
-          taskId: savedTask.id,
-          action: 'created',
+        if (clientRequestId) {
+          await manager.getRepository(IdempotencyRecord).save({
+            actorId: actorId || '',
+            clientRequestId,
+            entityType: ResourceType.TASK,
+            entityId: savedTask.id,
+          });
+        }
+        if (actorId) {
+          await manager.getRepository(TaskActivity).save({
+            taskId: savedTask.id,
+            action: 'created',
+            actorId,
+            actorType: actorType ?? ActorType.HUMAN,
+            details: '创建了任务',
+          });
+        }
+        // 取号后立即提交，不在事件写锁内做审计、网络或其它业务写入。
+        const event = await this.eventService.persist(manager, {
+          eventType: EventType.TASK_UPDATE,
+          resourceType: ResourceType.TASK,
+          resourceId: savedTask.id,
+          topicId: topicId ?? undefined,
+          boardId: boardId ?? undefined,
           actorId,
-          actorType: actorType ?? ActorType.HUMAN,
-          details: '创建了任务',
+          actorType,
+          payload: { taskId: savedTask.id, action: 'created' },
         });
-      }
-
-      // 审计（Phase 2）：幂等键路径的真实写成功后记（replay 分支在 catch 中提前
-      // 返回，不落审计——决策 2「幂等 replay 不重复记」）；载荷与无幂等键路径一致
-      await this.auditService.log({
-        action: AuditAction.CREATE,
-        entityType: AUDIT_ENTITY_TYPE.TASK,
-        entityId: savedTask.id,
-        actorId: actorId ?? null,
-        newData: {
-          taskId: savedTask.id,
-          title: savedTask.title,
-          ...(savedTask.status !== undefined && { status: savedTask.status }),
-          ...(savedTask.listId !== undefined && { listId: savedTask.listId }),
-          ...(savedTask.assigneeId !== undefined && { assigneeId: savedTask.assigneeId }),
-        },
-        source: 'api',
+        return { savedTask, event };
       });
-
-      // 凭证扫描（v1.94.0-dev）：**幂等键路径的真实写成功后**扫（本行在 catch 之前 ⇒
-      // replay 分支（下方 23505）根本走不到这里）。两条返回路径齐步，见无幂等键分支同款调用。
-      emitCredentialScanFactIfHit(dto.description, {
-        resourceKind: 'task_description',
-        resourceId: savedTask.id,
-        actorId: actorId ?? null,
-      });
-
-      // 领域事实（v1.95.0-dev 撞重提示的输入）：与无幂等键路径**齐步**（同一位置、同一键集）；
-      // 本行同样在 catch 之前 ⇒ 23505 重放分支走不到这里（幂等 replay 禁 emit）。
-      emitFact('task.created', {
-        taskId: savedTask.id,
-        ...(boardId ? { boardId } : {}),
-        title: savedTask.title,
-      });
-
-      return { ...this.toPlain(savedTask), boardId: boardId ?? null, topicId: topicId ?? null };
     } catch (err: unknown) {
       const pgErr = err as { code?: string; constraint?: string };
-      if (pgErr.code === '23505' && pgErr.constraint === 'uq_idempotency_actor_key') {
-        // 幂等重放：查幂等记录 → 查回实体（不发事件、不写活动日志）
-        const idempotencyRepo = this.dataSource.getRepository(IdempotencyRecord);
-        const record = await idempotencyRepo.findOne({
-          where: { actorId: actorId || '', clientRequestId },
-        });
-        // record 一定存在（23505 由该唯一索引触发），但防御性判空
-        if (!record) {
-          throw err;
-        }
-        const existing = await this.findOne(record.entityId);
-        return { ...existing, idempotentReplay: true };
+      if (
+        !clientRequestId ||
+        pgErr.code !== '23505' ||
+        pgErr.constraint !== 'uq_idempotency_actor_key'
+      ) {
+        throw err;
       }
-      throw err;
+      const record = await this.dataSource.getRepository(IdempotencyRecord).findOne({
+        where: { actorId: actorId || '', clientRequestId },
+      });
+      if (!record) throw err;
+      if (record.entityType !== ResourceType.TASK) {
+        throw new ConflictException({
+          message: 'clientRequestId was already used by a different operation',
+          code: ErrorCode.IDEMPOTENCY_KEY_CONFLICT,
+        });
+      }
+      // 重放返回原实体。它可能已移到另一张看板，不能沿用本次提交目标的权限。
+      const existing = await this.findOne(record.entityId, actor);
+      return { ...existing, idempotentReplay: true };
     }
+
+    // 回滚与重放均不经过以下提交后副作用。凭据和提示只消费本次真实创建的事实。
+    const { savedTask, event } = created;
+    this.eventService.publish(event);
+    await this.touchAgentLastActiveAt(actorId, actorType);
+    await this.auditService.log({
+      action: AuditAction.CREATE,
+      entityType: AUDIT_ENTITY_TYPE.TASK,
+      entityId: savedTask.id,
+      actorId: actorId ?? null,
+      newData: {
+        taskId: savedTask.id,
+        title: savedTask.title,
+        ...(savedTask.status !== undefined && { status: savedTask.status }),
+        ...(savedTask.listId !== undefined && { listId: savedTask.listId }),
+        ...(savedTask.assigneeId !== undefined && { assigneeId: savedTask.assigneeId }),
+      },
+      source: 'api',
+    });
+    emitCredentialScanFactIfHit(dto.description, {
+      resourceKind: 'task_description',
+      resourceId: savedTask.id,
+      actorId: actorId ?? null,
+    });
+    emitFact('task.created', {
+      taskId: savedTask.id,
+      ...(boardId ? { boardId } : {}),
+      title: savedTask.title,
+    });
+    return { ...this.toPlain(savedTask), boardId: boardId ?? null, topicId: topicId ?? null };
   }
 
   /**
@@ -1267,7 +1251,7 @@ export class TaskService {
    * 「一个事务 + 行锁」内完成——锁内重读该行 → 锁内重跑权限判定 → 锁内比对 token →
    * 派生写与 save 全部基于**锁定行**；**事务提交之后**才跑副作用（事件 / 活动日志 /
    * 审计 / 触碰 Agent 活跃时间），行锁不被下游 IO 拖长、副作用失败也不连带回滚任务写
-   * （`reportResult` 的"状态已改但评论失败"语义不变）。
+   * （带请求号的 reportResult 将活动和持久事件纳入状态步骤，评论检查点独立保留）。
    *
    * ⚠️ **不传 token = 无锁**，这是**有意的例外**（`docs/api-definition.md` §18.7 的
    * 「可选的锁 = 没有锁」一般结论在此刻意放宽）：`reportResult` 的内部状态写路径与
@@ -1299,14 +1283,24 @@ export class TaskService {
     actorType?: ActorType,
     actor?: UnifiedActor,
   ) {
-    // 只认显式传入的 token：undefined/null/'' 都走无锁旧路径
+    // PostgreSQL UUID identity is case-insensitive; use its canonical spelling for lock maps and comparisons.
+    if (dto.listId) dto = { ...dto, listId: dto.listId.toLowerCase() };
+    // Position intent uses the list-first transaction even without an editor version token.
+    // Ordinary field updates retain the existing optional-token path below.
+    if (dto.listId !== undefined || dto.status !== undefined) {
+      const outcome = await this.dataSource.transaction((manager) =>
+        this.updatePlacement(manager, id, dto, actor),
+      );
+      return this.finishTaskUpdate(id, dto, actorId, actorType, outcome);
+    }
+    // 里程碑改绑和移动任务必须互斥；仅版本校验仍按是否显式传入 token 决定。
     const expectedUpdatedAt = dto.expectedUpdatedAt;
 
     // ── 乐观锁路径：一个事务 + 行锁，锁内判定，提交后副作用 ──
-    if (expectedUpdatedAt) {
+    if (expectedUpdatedAt || dto.milestoneId !== undefined) {
       const outcome = await this.dataSource.transaction(async (manager) => {
         // ① 锁内重读（FOR UPDATE）：并发写者在此串行化，读到的 updatedAt 即本次判定基准
-        const task = await this.lockTaskForUpdate(manager, id);
+        const task = await this.lockTaskForUpdate(manager, id, dto.milestoneId !== undefined);
 
         // ② 锁内**重跑**权限判定（sec TOCTOU 修复）：controller 的第一份快照
         //    （findById → ensureCan）与本次加锁之间，并发 move/改派可能已把任务换到
@@ -1314,14 +1308,14 @@ export class TaskService {
         //    **锁定行**，且排在 token 比对**之前**：无权限者带 stale token 该得 403
         //    （资源无权）而不是 409（资源被改），否则 409 就成了"资源存在且存在并发写"
         //    的 oracle，且会把越权写伪装成可重试的冲突。
-        //    TaskPolicy 用自己的 listRepo 按锁定行的 listId 重查 board→权限，正是所需语义。
+        //    TaskPolicy 沿当前 manager 按锁定行的 listId 重查 board→权限，正是所需语义。
         //
         // ⚠️ actor 缺失 = **编程错误，fail-closed 抛 500**（授权路径不留"可以跳过"的活口）：
         //    带 token 的调用若不能锁内重跑判定，本路径唯一的存在理由（闭 TOCTOU 窗口）
         //    就形同虚设，而"放行"是**无声**的（日志里的 warn 没人读）。与铁律 #21/#22 同向：
         //    资源/权限不满足必须给明确的 4xx/5xx，不得裸奔。当前全仓只有 controller
         //    （恒传 actor）与 reportResult（恒不传 token）两个调用方，该分支不可达。
-        if (!actor) {
+        if (expectedUpdatedAt && !actor) {
           throw new InternalServerErrorException({
             message:
               'expectedUpdatedAt requires an actor: the lock-time permission re-check cannot be ' +
@@ -1329,36 +1323,88 @@ export class TaskService {
             code: ErrorCode.INTERNAL_ERROR,
           });
         }
-        await this.permService.ensureCan(task, actor, 'write');
+        if (actor) await this.permService.ensureCan(task, actor, 'write', undefined, manager);
 
-        // ③ 锁内比对 token（JS 侧毫秒等值，理由见方法头注释）
-        const expected = new Date(expectedUpdatedAt).getTime();
-        const actual = new Date(task.updatedAt).getTime();
-        if (expected !== actual) {
-          throw new ConflictException({
-            message:
-              'Task was modified (any field, including move/assign/report). ' +
-              'Re-read it (GET /tasks/:id) and retry with the fresh updatedAt — ' +
-              'do NOT retry with the same token, it will keep failing.',
-            code: ErrorCode.RESOURCE_CONFLICT,
-            // data 槽回吐"当前 token"，调用方一次重读即可重试（形状对齐 doc 的
-            // DOC_CONTENT_CONFLICT + data.currentDescriptionHash 先例；experience 的
-            // 乐观锁无 data 载荷）。toISOString = HTTP 响应里 updatedAt 的同一形态
-            data: { currentUpdatedAt: new Date(task.updatedAt).toISOString() },
-          });
-        }
+        // Permission was checked on the locked current task before inspecting its version.
+        this.assertTaskVersion(task, expectedUpdatedAt);
 
-        return this.applyTaskUpdate(manager.getRepository(Task), task, dto, actor);
+        return this.applyTaskUpdate(manager.getRepository(Task), task, dto, actor, manager);
       });
       return this.finishTaskUpdate(id, dto, actorId, actorType, outcome);
     }
 
-    // ── 无锁路径（旧行为逐字不变：不引入事务、不拿行锁）──
-    // 必须用实体实例执行 save；同时只更新 DTO 中显式传入的字段，避免 class-transformer
-    // 生成的可选字段（undefined）把 task 上的现有值（如 listId）覆盖掉。
+    // 无版本且不涉及位置或里程碑，只提交本次请求中明确给出的字段。
     const task = await this.findById(id);
     const outcome = await this.applyTaskUpdate(this.taskRepo, task, dto, actor);
     return this.finishTaskUpdate(id, dto, actorId, actorType, outcome);
+  }
+
+  /** PATCH 与汇报状态步骤共用列锁顺序、锁内授权、状态映射和乐观版本检查。 */
+  private async updatePlacement(
+    manager: EntityManager,
+    id: string,
+    dto: UpdateTaskDto,
+    actor?: UnifiedActor,
+  ) {
+    const initial = await manager.getRepository(Task).findOne({ where: { id } });
+    if (!initial)
+      throw new NotFoundException({ message: 'Task not found', code: ErrorCode.TASK_NOT_FOUND });
+    const targetId = await this.updateTargetList(initial, dto, manager.getRepository(BoardList));
+    const lockedLists = await lockTaskLists(manager, [
+      initial.listId,
+      targetId,
+      ...(dto.listId ? [dto.listId] : []),
+    ]);
+    const task = await this.lockTaskForUpdate(manager, id);
+    if (!actor)
+      throw new InternalServerErrorException({
+        message: 'Task placement requires the full actor',
+        code: ErrorCode.INTERNAL_ERROR,
+      });
+    await this.permService.ensureCan(task, actor, 'write', undefined, manager);
+    assertTaskSource(task, initial.listId);
+    const actualTarget = await this.updateTargetList(task, dto, manager.getRepository(BoardList));
+    if (!lockedLists.has(actualTarget))
+      throw new ConflictException({
+        message: 'Target column changed. Re-read and retry.',
+        code: ErrorCode.RESOURCE_CONFLICT,
+      });
+    this.assertTaskVersion(task, dto.expectedUpdatedAt);
+    return this.applyTaskUpdate(manager.getRepository(Task), task, dto, actor, manager);
+  }
+
+  /** Compare the existing optional editor token after checking current write permission. */
+  private assertTaskVersion(task: Task, expectedUpdatedAt?: string) {
+    if (
+      !expectedUpdatedAt ||
+      new Date(expectedUpdatedAt).getTime() === new Date(task.updatedAt).getTime()
+    )
+      return;
+    throw new ConflictException({
+      message:
+        'Task was modified (any field, including move/assign/report). Re-read it (GET /tasks/:id) and retry with the fresh updatedAt — do NOT retry with the same token, it will keep failing.',
+      code: ErrorCode.RESOURCE_CONFLICT,
+      data: { currentUpdatedAt: new Date(task.updatedAt).toISOString() },
+    });
+  }
+
+  /** Resolve the effective PATCH destination without holding a task lock; repeat after list locks. */
+  private async updateTargetList(
+    task: Task,
+    dto: UpdateTaskDto,
+    lists: Repository<BoardList>,
+  ): Promise<string> {
+    const initialId = dto.listId || task.listId;
+    if (!dto.status || dto.status === task.status) return initialId;
+    const current = await lists.findOne({ where: { id: initialId } });
+    if (!current)
+      throw new NotFoundException({ message: 'List not found', code: ErrorCode.LIST_NOT_FOUND });
+    const mapped = await lists
+      .createQueryBuilder('list')
+      .where('list.board_id = :boardId', { boardId: current.boardId })
+      .andWhere('list.mapped_status = :mappedStatus', { mappedStatus: dto.status })
+      .getOne();
+    return mapped?.id ?? initialId;
   }
 
   /**
@@ -1374,8 +1420,13 @@ export class TaskService {
    *
    * @param manager 事务内的 EntityManager（禁止传全局 repository，否则锁在另一条连接上）
    * @param id 任务 UUID
+   * @param replacingMilestone 改绑时直接使用请求给出的关系，不读取即将被替换的旧正文。
    */
-  private async lockTaskForUpdate(manager: EntityManager, id: string): Promise<Task> {
+  private async lockTaskForUpdate(
+    manager: EntityManager,
+    id: string,
+    replacingMilestone = false,
+  ): Promise<Task> {
     const task = await manager
       .getRepository(Task)
       .createQueryBuilder('task')
@@ -1385,6 +1436,7 @@ export class TaskService {
     if (!task) {
       throw new NotFoundException({ message: 'Task not found', code: ErrorCode.TASK_NOT_FOUND });
     }
+    if (replacingMilestone) return task;
     // 关系补载（同一事务连接，只读，不参与锁判定）
     task.milestone = task.milestoneId
       ? ((await manager.getRepository(Milestone).findOne({ where: { id: task.milestoneId } })) ??
@@ -1413,7 +1465,9 @@ export class TaskService {
     task: Task,
     dto: UpdateTaskDto,
     actor?: UnifiedActor,
+    manager?: EntityManager,
   ): Promise<TaskUpdateOutcome> {
+    const lists = manager?.getRepository(BoardList) ?? this.boardListRepo;
     // 手写 assignee 变更（不通过 Object.assign 批量合并，避免 assigneeId/assigneeType 被覆盖）
     // assigneeId 显式传入时应用（传 null/'' 取消分配、未传则不变更）
     const oldAssigneeId = task.assigneeId;
@@ -1426,10 +1480,24 @@ export class TaskService {
     if (effectiveAssigneeId !== undefined) {
       // 统一批 A2.5（R10/R14）：新指派/换人时断言 actor 存在且未软删（null/'' 取消分配不校验）
       if (effectiveAssigneeId) {
-        await this.actorProfileService.assertActorUsable(effectiveAssigneeId);
+        if (manager) {
+          const assigned = await manager
+            .getRepository(Actor)
+            .findOne({ where: { id: effectiveAssigneeId } });
+          if (!assigned)
+            throw new NotFoundException({
+              message: 'Agent not found or deleted',
+              code: ErrorCode.AGENT_NOT_FOUND,
+            });
+        } else await this.actorProfileService.assertActorUsable(effectiveAssigneeId);
       }
       task.assigneeId = effectiveAssigneeId;
-      task.assigneeType = task.assigneeId ? await this.resolveActorType(task.assigneeId) : null;
+      task.assigneeType = task.assigneeId
+        ? manager
+          ? ((await manager.getRepository(Actor).findOne({ where: { id: task.assigneeId } }))
+              ?.type ?? null)
+          : await this.resolveActorType(task.assigneeId)
+        : null;
     }
 
     // 保存旧状态用于状态机判断
@@ -1440,12 +1508,12 @@ export class TaskService {
 
     // listId 变更时，保留 list 存在性校验（topicId 不再存储，由后续 join 派生）
     if (dto.listId && dto.listId !== task.listId) {
-      await this.resourceValidator.exists(this.boardListRepo, dto.listId, ErrorCode.LIST_NOT_FOUND);
+      await this.resourceValidator.exists(lists, dto.listId, ErrorCode.LIST_NOT_FOUND);
       // 跨板写族闭合（V2-N2 / S-N2）：**仅跨板时**要求目标板 write。同板流转只认任务
       // write，再加目标板 write 会把「成员 assignee 在自己板内改列」误杀成 403
       // （A-C2/P-N1——本 wave 最容易写错的一条）。锁路径下本判定在事务内、基于
       // **锁定行**的 task.listId，与上方的 TOCTOU 修复同向。
-      await this.assertCrossBoardPlacement(actor, dto.listId, task.listId);
+      await this.assertCrossBoardPlacement(actor, dto.listId, task.listId, manager);
     }
 
     // 其他字段批量合并（排除 assigneeId 与锁 token，两者都在别处处理）
@@ -1457,41 +1525,22 @@ export class TaskService {
     // 它是可读回的持久化数据）。同时它也绝不能进 restDto——活动日志的 fieldName 由
     // restDto 的键拼出，混进去会出现"更新了: expectedUpdatedAt"这种假字段记录。
     const { assigneeId: _a, expectedUpdatedAt: _lock, ...restDto } = dto;
+    const changed: Partial<Task> = { id: task.id };
+    if (effectiveAssigneeId !== undefined) {
+      changed.assigneeId = task.assigneeId;
+      changed.assigneeType = task.assigneeType;
+    }
     for (const [key, value] of Object.entries(restDto)) {
       if (value !== undefined) {
         (task as unknown as Record<string, unknown>)[key] = value;
+        Object.assign(changed, { [key]: value });
       }
     }
 
     // milestone 关系已在 findById 中加载；当同时设置 milestoneId 时，必须同步为新的
     // 里程碑引用（或 null）。仅清空关系对象会导致 TypeORM save() 返回的实体中
     // milestoneId 被同步为 null，使 API 响应显示绑定失败，尽管数据库实际已写入新值。
-    // P2 修复 (D-B1-4): milestoneId 非空时校验存在性 + 同 board
     if (dto.milestoneId !== undefined) {
-      if (dto.milestoneId) {
-        // 确定任务当前有效 boardId：若同请求变更了 listId 则取新 list 的 boardId，
-        // 否则按 task.listId 显式查所属 list（注意 task.list 未在 findById 加载，
-        // relations 仅 ['milestone']，读 task.list?.boardId 永远拿到 undefined）。
-        let effectiveBoardId: string | null = null;
-        const effectiveListId = dto.listId && dto.listId !== task.listId ? dto.listId : task.listId;
-        const effectiveList = await this.boardListRepo.findOne({
-          where: { id: effectiveListId },
-          select: ['boardId'],
-        });
-        effectiveBoardId = effectiveList?.boardId ?? null;
-
-        const milestone = await this.resourceValidator.exists(
-          this.milestoneRepo,
-          dto.milestoneId,
-          ErrorCode.MILESTONE_NOT_FOUND,
-        );
-        if (milestone.boardId !== effectiveBoardId) {
-          throw new ConflictException({
-            message: 'Milestone does not belong to the same board as the task',
-            code: ErrorCode.RESOURCE_CONFLICT,
-          });
-        }
-      }
       task.milestone = dto.milestoneId ? ({ id: dto.milestoneId } as Milestone) : null;
     }
 
@@ -1509,9 +1558,9 @@ export class TaskService {
     // 双向联动：status 变更时，自动吸附到对应 mappedStatus 的列
     // 注意：使用 QueryBuilder 绕过 TypeORM 0.3.x 枚举列查询的隐蔽问题（B-50）
     if (dto.status && dto.status !== oldStatus && task.listId) {
-      const currentList = await this.boardListRepo.findOne({ where: { id: task.listId } });
+      const currentList = await lists.findOne({ where: { id: task.listId } });
       if (currentList?.boardId) {
-        const targetList = await this.boardListRepo
+        const targetList = await lists
           .createQueryBuilder('list')
           .where('list.board_id = :boardId', { boardId: currentList.boardId })
           .andWhere('list.mapped_status = :mappedStatus', { mappedStatus: dto.status })
@@ -1525,62 +1574,44 @@ export class TaskService {
     // ⚠️ 落库必须用**传入的 taskRepo**（锁路径 = 事务内 `manager.getRepository(Task)`）：
     // 若这里写 `this.taskRepo.save(task)`，锁路径会另开一条连接、绕过事务与行锁，
     // 锁内重读+派生就全白做了（典型的"锁了但没锁住写"）。
-    const saved = await taskRepo.save(task);
+    if (manager && task.listId !== oldListId) {
+      await placeTask(manager, task, oldListId, task.listId, { mode: 'end' });
+    } else if (manager && dto.milestoneId) {
+      await assertMilestonePlacement(manager, task.listId, [dto.milestoneId]);
+    }
+    // 无锁 PATCH 读到的整行可能已过期。只写请求字段，避免恢复另一请求刚解开的里程碑或旧列。
+    let saved: Task;
+    if (manager) {
+      saved = await taskRepo.save(task);
+    } else {
+      // TypeORM 对部分实体 save 的返回值可能补齐未提交的可空列为 null。
+      // 只接收数据库生成的版本，不能用这些补值清空响应的其他字段。
+      const { updatedAt } = await taskRepo.save(changed);
+      if (updatedAt) task.updatedAt = updatedAt;
+      saved = task;
+    }
 
     return { saved, oldStatus, oldListId, oldAssigneeId, effectiveAssigneeId, restDto };
   }
 
-  /**
-   * `update()` 的副作用阶段（事件 / 活动日志 / 审计 / 触碰 Agent 活跃时间 / 凭证扫描）。
-   *
-   * **锁路径下本方法在事务提交之后才被调用**，这是刻意的边界：
-   * ① 行锁不被下游 IO（事件分发、审计写、外部调用）拖长；
-   * ② 副作用失败不连带回滚已完成的任务写（与 `reportResult` 的"状态已改但评论失败"
-   *    部分成功语义一致）；反之，冲突（409）路径在抛出时天然不会跑到这里——不留
-   *    "已更新"的假痕迹（事件/活动/审计都不落）。
-   *
-   * @param id 任务 UUID
-   * @param dto 原更新载荷（凭证扫描只认 `dto.description` 显式传入）
-   * @param actorId 操作者 actor id（`undefined` = 系统/无操作者，不记活动日志）
-   * @param actorType 操作者 actor 类型
-   * @param outcome `applyTaskUpdate` 的产出
-   * @returns PATCH 响应体（实体展开 + boardId/topicId 派生填充）
-   */
-  private async finishTaskUpdate(
-    id: string,
-    dto: UpdateTaskDto,
-    actorId: string | undefined,
-    actorType: ActorType | undefined,
+  /** 统一 PATCH 和汇报返回的板、话题信息，检查点冻结提交时的值。 */
+  private updatedTaskView(saved: Task, updatedList: BoardList | null) {
+    return {
+      ...this.toPlain(saved, updatedList?.boardId),
+      boardId: updatedList?.boardId ?? null,
+      topicId: updatedList?.board?.topicId ?? null,
+    };
+  }
+
+  /** 直接更新与事务汇报必须发出同一形状的 task_update。 */
+  private updateEvent(
     outcome: TaskUpdateOutcome,
+    updatedList: BoardList | null,
+    actorId?: string,
+    actorType?: ActorType,
   ) {
-    const { saved, oldStatus, oldListId, oldAssigneeId, effectiveAssigneeId, restDto } = outcome;
-
-    // 更新操作者/负责人的 Agent 最后活跃时间
-    await this.touchAgentLastActiveAt(actorId, actorType);
-    if (saved.status === TaskStatus.DONE && saved.assigneeId) {
-      await this.touchAgentLastActiveAt(saved.assigneeId, ActorType.AGENT);
-    }
-
-    // 触发事件（boardId 从当前列获取，topicId 由 list→board 派生；Task 实体不存储 boardId）
-    const updatedList = await this.boardListRepo.findOne({
-      where: { id: saved.listId },
-      relations: ['board'],
-    });
-
-    // 领域事实（hint 阶段二「该提名了」提示的输入）：**只在状态真实变更时**写——
-    // 幂等重试同一状态、只改 title 等路径都不产生事实（否则提示退化成噪音）。
-    // 载荷只带 ID 与状态机标量、**禁正文**（provider 需要正文时回库读，见其 MEM-NOM-2）；
-    // boardId 派生失败时不落该键 —— provider 拿不到 boardId 会放弃本次判定（不猜）
-    if (dto.status && dto.status !== oldStatus) {
-      emitFact('task.status_changed', {
-        taskId: saved.id,
-        ...(updatedList?.boardId ? { boardId: updatedList.boardId } : {}),
-        fromStatus: oldStatus,
-        toStatus: saved.status,
-      });
-    }
-
-    await this.eventService.create({
+    const { saved, oldStatus } = outcome;
+    return {
       eventType: EventType.TASK_UPDATE,
       resourceType: ResourceType.TASK,
       resourceId: saved.id,
@@ -1600,7 +1631,92 @@ export class TaskService {
         fromStatus: oldStatus,
         toStatus: saved.status,
       },
-    });
+    };
+  }
+
+  private async recordUpdateActivity(
+    repo: Repository<TaskActivity>,
+    id: string,
+    outcome: TaskUpdateOutcome,
+    actorId?: string,
+    actorType?: ActorType,
+  ) {
+    const { saved, restDto, oldAssigneeId, effectiveAssigneeId } = outcome;
+    if (actorId) {
+      const changedFields: string[] = [];
+      const oldValues: Record<string, unknown> = {};
+      const newValues: Record<string, unknown> = {};
+
+      Object.entries(restDto).forEach(([k, v]) => {
+        if (v !== undefined) {
+          changedFields.push(k);
+          newValues[k] = v;
+        }
+      });
+
+      // assignee 变更单独检测并记录（`saved` = 落库行；task 实体的引用不跨方法传递）
+      if (effectiveAssigneeId !== undefined && effectiveAssigneeId !== oldAssigneeId) {
+        changedFields.push('assigneeId');
+        oldValues.assigneeId = oldAssigneeId;
+        newValues.assigneeId = saved.assigneeId;
+      }
+
+      if (changedFields.length > 0) {
+        await repo.save({
+          taskId: id,
+          action: 'updated',
+          fieldName: changedFields.join(', ').slice(0, 50),
+          oldValue: Object.keys(oldValues).length > 0 ? oldValues : null,
+          newValue: newValues,
+          actorId,
+          actorType: actorType ?? ActorType.HUMAN,
+          details: `更新了: ${changedFields.join(', ').slice(0, 100)}`,
+        });
+      }
+    }
+  }
+
+  /** 调用方已提交。汇报在检查点内写入活动和事件，此处只派发。 */
+  private async finishTaskUpdate(
+    id: string,
+    dto: UpdateTaskDto,
+    actorId: string | undefined,
+    actorType: ActorType | undefined,
+    outcome: TaskUpdateOutcome,
+    committed?: { event: PersistedEvent; list: BoardList | null },
+  ) {
+    const { saved, oldStatus, oldListId, oldAssigneeId } = outcome;
+    if (committed) this.eventService.publish(committed.event);
+
+    // 更新操作者/负责人的 Agent 最后活跃时间
+    await this.touchAgentLastActiveAt(actorId, actorType);
+    if (saved.status === TaskStatus.DONE && saved.assigneeId) {
+      await this.touchAgentLastActiveAt(saved.assigneeId, ActorType.AGENT);
+    }
+
+    // 触发事件（boardId 从当前列获取，topicId 由 list→board 派生；Task 实体不存储 boardId）
+    const updatedList = committed
+      ? committed.list
+      : await this.boardListRepo.findOne({
+          where: { id: saved.listId },
+          relations: ['board'],
+        });
+
+    // 领域事实（hint 阶段二「该提名了」提示的输入）：**只在状态真实变更时**写——
+    // 幂等重试同一状态、只改 title 等路径都不产生事实（否则提示退化成噪音）。
+    // 载荷只带 ID 与状态机标量、**禁正文**（provider 需要正文时回库读，见其 MEM-NOM-2）；
+    // boardId 派生失败时不落该键 —— provider 拿不到 boardId 会放弃本次判定（不猜）
+    if (dto.status && dto.status !== oldStatus) {
+      emitFact('task.status_changed', {
+        taskId: saved.id,
+        ...(updatedList?.boardId ? { boardId: updatedList.boardId } : {}),
+        fromStatus: oldStatus,
+        toStatus: saved.status,
+      });
+    }
+
+    if (!committed)
+      await this.eventService.create(this.updateEvent(outcome, updatedList, actorId, actorType));
 
     // 指派事实（notifications 一期 S1）：PATCH /tasks/:id {assigneeId} 是改派的**第二条入口**，
     // 与 POST /tasks/:id/assign 端点并列——此前两条路径都只写 activity，`TASK_ASSIGNED`
@@ -1633,38 +1749,8 @@ export class TaskService {
       });
     }
 
-    if (actorId) {
-      const changedFields: string[] = [];
-      const oldValues: Record<string, unknown> = {};
-      const newValues: Record<string, unknown> = {};
-
-      Object.entries(restDto).forEach(([k, v]) => {
-        if (v !== undefined) {
-          changedFields.push(k);
-          newValues[k] = v;
-        }
-      });
-
-      // assignee 变更单独检测并记录（`saved` = 落库行；task 实体的引用不跨方法传递）
-      if (effectiveAssigneeId !== undefined && effectiveAssigneeId !== oldAssigneeId) {
-        changedFields.push('assigneeId');
-        oldValues.assigneeId = oldAssigneeId;
-        newValues.assigneeId = saved.assigneeId;
-      }
-
-      if (changedFields.length > 0) {
-        await this.activityRepo.save({
-          taskId: id,
-          action: 'updated',
-          fieldName: changedFields.join(', ').slice(0, 50),
-          oldValue: Object.keys(oldValues).length > 0 ? oldValues : null,
-          newValue: newValues,
-          actorId,
-          actorType: actorType ?? ActorType.HUMAN,
-          details: `更新了: ${changedFields.join(', ').slice(0, 100)}`,
-        });
-      }
-    }
+    if (!committed)
+      await this.recordUpdateActivity(this.activityRepo, id, outcome, actorId, actorType);
 
     // 审计（Phase 2）：UPDATE + task；service 层（reportResult 内部调用本方法——
     // report 不单独记，状态变更由本行承载，决策 2）；newData 白名单 {taskId, title,
@@ -1703,11 +1789,7 @@ export class TaskService {
       });
     }
 
-    return {
-      ...this.toPlain(saved),
-      boardId: updatedList?.boardId ?? null,
-      topicId: updatedList?.board?.topicId ?? null,
-    };
+    return this.updatedTaskView(saved, updatedList);
   }
 
   /**
@@ -1745,158 +1827,134 @@ export class TaskService {
   ): Promise<TaskPatchDescriptionResult> {
     const { oldString, newString, expectedDescriptionHash, clientRequestId } = dto;
 
-    // ── 幂等上下文：无 key → null（零开销旁路）──
-    const idemCtx = clientRequestId
-      ? {
-          actorKey: actor.id,
-          clientRequestId,
-          // canonical payload（字面量对象，key 顺序稳定）：含路由参数 taskId，
-          // 同 key 换任务也视为不同 payload → 409
-          requestHash: createHash('sha256')
-            .update(JSON.stringify({ taskId: id, oldString, newString, expectedDescriptionHash }))
-            .digest('hex'),
-        }
-      : null;
-
-    // ── 入口重放查询（有 key 的快速路径）──
+    const idemCtx = buildIdempotencyContext(
+      TASK_PATCH_DESCRIPTION_ENTITY_TYPE,
+      actor,
+      clientRequestId,
+      {
+        taskId: id,
+        oldString,
+        newString,
+        expectedDescriptionHash,
+      },
+    );
     if (idemCtx) {
-      const record = await this.dataSource.getRepository(IdempotencyRecord).findOne({
-        where: { actorId: idemCtx.actorKey, clientRequestId: idemCtx.clientRequestId },
-      });
-      if (record) {
-        this.assertIdempotencyMatch(record, idemCtx, TASK_PATCH_DESCRIPTION_ENTITY_TYPE);
-        const snapshot = record.responseSnapshot as TaskPatchDescriptionResult | null;
-        if (!snapshot) {
-          // 记录恒带快照；缺失说明数据被外部改动——防御性抛错而非返回残缺响应
-          throw new InternalServerErrorException(
-            `idempotency record for key '${idemCtx.clientRequestId}' is missing its response snapshot`,
-          );
-        }
-        return { ...snapshot, idempotentReplay: true };
-      }
+      const snapshot = await tryIdempotentReplay<TaskPatchDescriptionResult>(
+        this.dataSource.getRepository(IdempotencyRecord),
+        idemCtx,
+      );
+      if (snapshot) return { ...snapshot, idempotentReplay: true };
     }
 
-    // ── 主事务：锁行 → 乐观锁 → match → 替换 → save → 幂等记录（同事务）──
     try {
-      const { response, oldDescription, newDescription, boardId, topicId, title } =
-        await this.dataSource.transaction(async (manager) => {
-          const taskRepo = manager.getRepository(Task);
-          // FOR UPDATE 行锁：并发 patch 串行化，锁内复核的 oldString/descriptionHash
-          // 不会在写入窗口内漂移（不丢更新；冲突语义交给调用方重读）
-          const task = await taskRepo.findOne({
-            where: { id },
-            lock: { mode: 'pessimistic_write' },
+      const committed = await this.dataSource.transaction(async (manager) => {
+        const taskRepo = manager.getRepository(Task);
+        // FOR UPDATE 行锁：并发 patch 串行化，锁内复核的 oldString/descriptionHash
+        // 不会在写入窗口内漂移（不丢更新；冲突语义交给调用方重读）
+        const task = await taskRepo.findOne({
+          where: { id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (!task) {
+          throw new NotFoundException({
+            message: 'Task not found',
+            code: ErrorCode.TASK_NOT_FOUND,
           });
-          if (!task) {
-            throw new NotFoundException({
-              message: 'Task not found',
-              code: ErrorCode.TASK_NOT_FOUND,
-            });
-          }
+        }
 
-          // 乐观锁前提：expectedDescriptionHash 与当前 description 哈希不符 → 409 +
-          // currentDescriptionHash 提示重读（对齐 DocSpace expectedContentHash 语义）
-          const currentHash = this.descriptionHash(task.description);
-          if (expectedDescriptionHash && expectedDescriptionHash !== currentHash) {
-            throw new ConflictException({
-              message:
-                'Task description has changed since the expected hash was captured; ' +
-                're-read the task (GET /tasks/:id) to get the current descriptionHash and retry',
-              code: ErrorCode.DOC_CONTENT_CONFLICT,
-              data: { currentDescriptionHash: currentHash },
-            });
-          }
+        // 同键请求可能刚在等待行锁时提交，先回放它的结果再判断旧文本和哈希。
+        const snapshot = idemCtx
+          ? await tryIdempotentReplay<TaskPatchDescriptionResult>(
+              manager.getRepository(IdempotencyRecord),
+              idemCtx,
+            )
+          : null;
+        if (snapshot) return { response: { ...snapshot, idempotentReplay: true } };
 
-          // match 计数（split 段数 - 1 = 命中次数；空串 oldString 已在 DTO 层 400 拦截）
-          const currentDescription = task.description ?? '';
-          const matchCount = currentDescription.split(oldString).length - 1;
-          if (matchCount === 0) {
-            throw new NotFoundException({
-              message:
-                `oldString not found in the task description (0 matches); ` +
-                `re-read the task (GET /tasks/:id) and retry; ` +
-                `matching is byte-exact including leading whitespace/indentation — copy ` +
-                `oldString verbatim from the task detail response instead of hand-typing it`,
-              code: ErrorCode.DOC_NOT_FOUND,
-            });
-          }
-          if (matchCount > 1) {
-            throw new ConflictException({
-              message:
-                `oldString matches ${matchCount} locations in the task description; ` +
-                `expand oldString with more surrounding context to make it unique and retry`,
-              code: ErrorCode.RESOURCE_CONFLICT,
-              data: { matchCount },
-            });
-          }
-
-          // 唯一命中：函数式 replacer（newString 中的 $&/$1 等模式按字面量处理，不被解释）
-          const oldDescription = task.description;
-          task.description = currentDescription.replace(oldString, () => newString);
-          const saved = await taskRepo.save(task);
-
-          // 组装响应（boardId/topicId 从 list→board 派生，与 update() 同款；
-          // 只读查询，事务内外等价）
-          const list = await this.boardListRepo.findOne({
-            where: { id: saved.listId },
-            relations: ['board'],
+        // 乐观锁前提：expectedDescriptionHash 与当前 description 哈希不符 → 409 +
+        // currentDescriptionHash 提示重读（对齐 DocSpace expectedContentHash 语义）
+        const currentHash = this.descriptionHash(task.description);
+        if (expectedDescriptionHash && expectedDescriptionHash !== currentHash) {
+          throw new ConflictException({
+            message:
+              'Task description has changed since the expected hash was captured; ' +
+              're-read the task (GET /tasks/:id) to get the current descriptionHash and retry',
+            code: ErrorCode.DOC_CONTENT_CONFLICT,
+            data: { currentDescriptionHash: currentHash },
           });
-          const response: TaskPatchDescriptionResult = {
-            task: {
-              ...this.toPlain(saved),
-              boardId: list?.boardId ?? null,
-              topicId: list?.board?.topicId ?? null,
-              descriptionHash: this.descriptionHash(saved.description),
-            },
-          };
+        }
 
-          // 幂等记录与业务写同事务：业务提交 ⟺ 快照可查（对齐 create() 骨架）
-          if (idemCtx) {
-            await manager.getRepository(IdempotencyRecord).save({
-              actorId: idemCtx.actorKey,
-              clientRequestId: idemCtx.clientRequestId,
-              entityType: TASK_PATCH_DESCRIPTION_ENTITY_TYPE,
-              entityId: id,
-              // 快照列类型为 Record<string, unknown>，接口形状需显式 cast（照 report 先例）
-              responseSnapshot: response as unknown as Record<string, unknown>,
-              requestHash: idemCtx.requestHash,
-            });
-          }
+        // match 计数（split 段数 - 1 = 命中次数；空串 oldString 已在 DTO 层 400 拦截）
+        const currentDescription = task.description ?? '';
+        const matchCount = currentDescription.split(oldString).length - 1;
+        if (matchCount === 0) {
+          throw new NotFoundException({
+            message:
+              `oldString not found in the task description (0 matches); ` +
+              `re-read the task (GET /tasks/:id) and retry; ` +
+              `matching is byte-exact including leading whitespace/indentation — copy ` +
+              `oldString verbatim from the task detail response instead of hand-typing it`,
+            code: ErrorCode.DOC_NOT_FOUND,
+          });
+        }
+        if (matchCount > 1) {
+          throw new ConflictException({
+            message:
+              `oldString matches ${matchCount} locations in the task description; ` +
+              `expand oldString with more surrounding context to make it unique and retry`,
+            code: ErrorCode.RESOURCE_CONFLICT,
+            data: { matchCount },
+          });
+        }
 
-          return {
-            response,
-            oldDescription,
-            newDescription: saved.description,
+        // 唯一命中：函数式 replacer（newString 中的 $&/$1 等模式按字面量处理，不被解释）
+        const oldDescription = task.description;
+        task.description = currentDescription.replace(oldString, () => newString);
+        const saved = await taskRepo.save(task);
+
+        const list = await manager.getRepository(BoardList).findOne({
+          where: { id: saved.listId },
+          relations: ['board'],
+        });
+        const response: TaskPatchDescriptionResult = {
+          task: {
+            ...this.toPlain(saved),
             boardId: list?.boardId ?? null,
             topicId: list?.board?.topicId ?? null,
-            title: saved.title,
-          };
-        });
+            descriptionHash: this.descriptionHash(saved.description),
+          },
+        };
 
-      // ── 事务提交后副作用（照 update() 对 description 变更的既有行为）──
-      await this.eventService.create({
-        eventType: EventType.TASK_UPDATE,
-        resourceType: ResourceType.TASK,
-        resourceId: id,
-        topicId: topicId ?? undefined,
-        boardId: boardId ?? undefined,
-        actorId: actor.id,
-        actorType: actor.type,
-        payload: { taskId: id, action: 'updated', fieldName: 'description' },
+        if (idemCtx) await insertIdempotencyInTx(manager, idemCtx, id, response);
+
+        if (actor.id) {
+          await manager.getRepository(TaskActivity).save({
+            taskId: id,
+            action: 'updated',
+            fieldName: 'description',
+            oldValue: oldDescription,
+            newValue: saved.description,
+            actorId: actor.id,
+            actorType: actor.type ?? ActorType.HUMAN,
+            details: '更新了: description',
+          });
+        }
+        const event = await this.eventService.persist(manager, {
+          eventType: EventType.TASK_UPDATE,
+          resourceType: ResourceType.TASK,
+          resourceId: id,
+          topicId: list?.board?.topicId ?? undefined,
+          boardId: list?.boardId ?? undefined,
+          actorId: actor.id,
+          actorType: actor.type,
+          payload: { taskId: id, action: 'updated', fieldName: 'description' },
+        });
+        return { response, event, title: saved.title };
       });
 
-      if (actor.id) {
-        await this.activityRepo.save({
-          taskId: id,
-          action: 'updated',
-          fieldName: 'description',
-          oldValue: oldDescription,
-          newValue: newDescription,
-          actorId: actor.id,
-          actorType: actor.type ?? ActorType.HUMAN,
-          details: '更新了: description',
-        });
-      }
+      if (!committed.event) return committed.response;
+      const { response, title, event } = committed;
+      this.eventService.publish(event);
 
       // 审计（Phase 2）：UPDATE + task；service 层（幂等 replay 在入口/并发 catch
       // 提前返回，只有真实写路径走到这里——决策 2「幂等 replay 不重复记」）；
@@ -1922,16 +1980,11 @@ export class TaskService {
     } catch (err: unknown) {
       const pgErr = err as { code?: string; constraint?: string };
       if (idemCtx && pgErr.code === '23505' && pgErr.constraint === 'uq_idempotency_actor_key') {
-        // 并发同 key：事务已回滚（业务写 + 幂等记录同事务），重读胜者快照返回——
-        // 更新语义不能查回实体（文档已被首次请求改写，v1.63.0 教训）
-        const record = await this.dataSource.getRepository(IdempotencyRecord).findOne({
-          where: { actorId: idemCtx.actorKey, clientRequestId: idemCtx.clientRequestId },
-        });
-        if (record) {
-          this.assertIdempotencyMatch(record, idemCtx, TASK_PATCH_DESCRIPTION_ENTITY_TYPE);
-          const snapshot = record.responseSnapshot as TaskPatchDescriptionResult | null;
-          if (snapshot) return { ...snapshot, idempotentReplay: true };
-        }
+        const snapshot = await tryIdempotentReplay<TaskPatchDescriptionResult>(
+          this.dataSource.getRepository(IdempotencyRecord),
+          idemCtx,
+        );
+        if (snapshot) return { ...snapshot, idempotentReplay: true };
       }
       throw err;
     }
@@ -1945,11 +1998,16 @@ export class TaskService {
     return true;
   }
 
-  async batchCreate(dto: BatchCreateTasksDto, actorId?: string, actorType?: ActorType) {
+  async batchCreate(
+    dto: BatchCreateTasksDto,
+    actorId?: string,
+    actorType?: ActorType,
+    actor?: UnifiedActor,
+  ) {
     const results: Task[] = [];
 
     for (const taskDto of dto.tasks) {
-      const task = await this.create(taskDto, actorId, actorType);
+      const task = await this.create(taskDto, actorId, actorType, actor);
       results.push(task as Task);
     }
 
@@ -1963,64 +2021,51 @@ export class TaskService {
     actorType?: ActorType,
     actor?: UnifiedActor,
   ) {
-    // 与 update 保持一致：用实体实例 save，避免 listId 等关联列变更丢失。
-    const task = await this.findById(id);
+    dto = { ...dto, listId: dto.listId.toLowerCase() };
+    const placement = taskPlacement(dto);
+    const initial = await this.findById(id);
+    const { saved, list, oldListId, oldStatus, autoStatus } = await this.dataSource.transaction(
+      async (manager) => {
+        const lists = await lockTaskLists(manager, [initial.listId, dto.listId]);
+        const task = await this.lockTaskForUpdate(manager, id);
+        if (!actor)
+          throw new InternalServerErrorException({
+            message: 'Task placement requires the full actor',
+            code: ErrorCode.INTERNAL_ERROR,
+          });
+        await this.permService.ensureCan(task, actor, 'write', undefined, manager);
+        assertTaskSource(task, initial.listId);
+        await this.assertCrossBoardPlacement(actor, dto.listId, task.listId, manager);
+        const list = lists.get(dto.listId)!;
+        const oldListId = task.listId;
+        const oldStatus = task.status;
+        await placeTask(manager, task, oldListId, dto.listId, placement);
+        // 智能状态联动：若目标列配置了 mappedStatus，自动同步任务状态
+        let autoStatus = false;
+        if (list.mappedStatus && task.status !== list.mappedStatus) {
+          task.status = list.mappedStatus;
+          autoStatus = true;
 
-    // 校验 listId 是否为有效 UUID（避免 PostgreSQL 类型错误导致 500）
-    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidRegex.test(dto.listId)) {
-      throw new BadRequestException({
-        message: 'listId must be a valid UUID',
-        code: ErrorCode.VALIDATION_ERROR,
-      });
-    }
+          // 状态机不变量（与 update() 930-936 双向语义对齐，B-60）：
+          // status=done ⇔ completedAt 非空——离开 DONE 必须反向清理，否则
+          // board digest recentDone 段（status=DONE + completedAt 非空）口径被污染
+          if (task.status === TaskStatus.DONE) {
+            task.completedAt = new Date();
+          }
+          if (task.status !== TaskStatus.DONE && oldStatus === TaskStatus.DONE) {
+            task.completedAt = null;
+          }
+          if (task.status === TaskStatus.IN_PROGRESS && !task.startedAt) {
+            task.startedAt = new Date();
+          }
+        }
 
-    // 校验目标 list 是否存在（含 board 以派生 topicId）
-    const list = await this.boardListRepo.findOne({
-      where: { id: dto.listId },
-      relations: ['board'],
-    });
-    if (!list)
-      throw new NotFoundException({
-        message: `List ${dto.listId} not found`,
-        code: ErrorCode.LIST_NOT_FOUND,
-      });
-
-    // 跨板写族闭合（V2-N2 / S-N2）：**仅跨板时**要求目标板 write —— 否则「非目标板成员的
-    // assignee」可以把任务注入任意板（P-Q-C 已知情取舍：放弃非 editor 成员的跨板 hand-off）。
-    // 同板 move 只认任务 write（controller 的 ensureCan），成员 assignee 拖拽必须仍 200
-    // （A-C2/P-N1）。
-    // ⚠️ actor 必须是完整 `{id,type,role}`：controller 传的是 @CurrentActor() 原对象，
-    // **禁止**在调用链上游改造成迷你对象（丢 role 会让 BoardPolicy 的 admin bypass 失效）。
-    await this.assertCrossBoardPlacement(actor, dto.listId, task.listId);
-
-    const oldListId = task.listId;
-    const oldStatus = task.status;
-    task.listId = dto.listId;
-    task.position = dto.position ?? dto.order ?? 0;
-
-    // 智能状态联动：若目标列配置了 mappedStatus，自动同步任务状态
-    let autoStatus = false;
-    if (list.mappedStatus && task.status !== list.mappedStatus) {
-      task.status = list.mappedStatus;
-      autoStatus = true;
-
-      // 状态机不变量（与 update() 930-936 双向语义对齐，B-60）：
-      // status=done ⇔ completedAt 非空——离开 DONE 必须反向清理，否则
-      // board digest recentDone 段（status=DONE + completedAt 非空）口径被污染
-      if (task.status === TaskStatus.DONE) {
-        task.completedAt = new Date();
-      }
-      if (task.status !== TaskStatus.DONE && oldStatus === TaskStatus.DONE) {
-        task.completedAt = null;
-      }
-      if (task.status === TaskStatus.IN_PROGRESS && !task.startedAt) {
-        task.startedAt = new Date();
-      }
-    }
-
-    const saved = await this.taskRepo.save(task);
-
+        const saved = await manager.getRepository(Task).save(task);
+        return { saved, list, oldListId, oldStatus, autoStatus };
+      },
+    );
+    // Topic projection is read after commit; it is not part of positional persistence.
+    list.board = (await this.boardRepo.findOne({ where: { id: list.boardId } })) ?? undefined!;
     // 领域事实（hint 阶段二「该提名了」提示的输入）：**move 自动改状态也算一次真实的
     // 状态变更**（P2-3：这条路径此前漏挂，是触发链的真缺口——把任务拖进 mappedStatus=done
     // 的列，语义上就是"这事拍板了"，与 PATCH status 同权）。载荷纪律与 update() 一致：
@@ -2076,7 +2121,11 @@ export class TaskService {
         });
       }
     }
-    return { ...this.toPlain(saved), boardId: list.boardId, topicId: list.board?.topicId ?? null };
+    return {
+      ...this.toPlain(saved, list.boardId),
+      boardId: list.boardId,
+      topicId: list.board?.topicId ?? null,
+    };
   }
 
   async assign(id: string, dto: AssignTaskDto, actorId?: string, actorType?: ActorType) {
@@ -2101,7 +2150,14 @@ export class TaskService {
       task.assigneeId = null;
       task.assigneeType = null;
     }
-    const saved = await this.taskRepo.save(task);
+    // 详情投影可能隐藏错挂的里程碑，不能把这个投影当成写入对象。
+    const { updatedAt } = await this.taskRepo.save({
+      id: task.id,
+      assigneeId: task.assigneeId,
+      assigneeType: task.assigneeType,
+    });
+    if (updatedAt) task.updatedAt = updatedAt;
+    const saved = task;
 
     // 指派事实（notifications 一期 S1）：此前 assign() 只写 activity，`TASK_ASSIGNED`（值早在
     // PG enum 内）是死枚举——事件面看不到"任务换人了"。emit 必须在 `await save()` **成功之后**：
@@ -2146,7 +2202,7 @@ export class TaskService {
         details: oldAssigneeId ? '重新分配了任务' : '分配了任务',
       });
     }
-    return this.toPlain(saved);
+    return this.toPlain(saved, taskBoardId);
   }
 
   /**
@@ -2200,52 +2256,72 @@ export class TaskService {
     // 先校验任务存在性；findOne 找不到会抛 NotFoundException
     await this.findOne(id);
     const authorName = await this.resolveActorName(authorId, authorType);
-    const comment = this.commentRepo.create({
-      taskId: id,
-      authorId,
-      authorType,
-      authorName,
-      content: dto.content,
-    });
-    const saved = await this.commentRepo.save(comment);
+    const saved = await this.saveComment(id, authorId, authorType, authorName, dto.content);
+    await this.afterComment(id, authorId, saved.id, dto.content, via);
+    return saved;
+  }
 
-    // 领域事实（hint 阶段二「该提名了」提示的输入）：**save 成功后**才写——事实必须对应
-    // 一次真实发生的写入。只带 ID：正文由 provider 回库读（评论可能被并发软删，事实里的
-    // 快照不可信；同时避免正文经事实袋外流）。`via` 是**路径元信息**（缺省不落键——
-    // 事实载荷保持扁平且最小），由 task hygiene provider 消费，见本方法 JSDoc。
-    emitFact('task.comment_added', {
-      taskId: id,
-      commentId: saved.id,
-      ...(via ? { via } : {}),
-    });
-
-    // 凭证扫描（v1.94.0-dev）：扫描对象 = 本次评论正文（**与上面的事实同门控**——save 成功
-    // 之后）；`report_task_result` 内部补证评论同样真实落库 ⇒ 同样扫（那是真实写入）
-    emitCredentialScanFactIfHit(dto.content, {
-      resourceKind: 'task_comment',
-      resourceId: id,
-      actorId: authorId,
-    });
-
-    await this.activityRepo.save({
+  /** 汇报传入事务 manager，评论和活动必须与首个检查点一起提交。 */
+  private async saveComment(
+    id: string,
+    authorId: string,
+    authorType: ActorType,
+    authorName: string | null,
+    content: string,
+    manager?: EntityManager,
+  ) {
+    const comments = manager?.getRepository(TaskComment) ?? this.commentRepo;
+    const activities = manager?.getRepository(TaskActivity) ?? this.activityRepo;
+    const saved = await comments.save(
+      comments.create({ taskId: id, authorId, authorType, authorName, content }),
+    );
+    await activities.save({
       taskId: id,
       action: 'commented',
       actorId: authorId,
       actorType: authorType ?? ActorType.HUMAN,
       details: `添加了评论`,
     });
+    return saved;
+  }
+
+  /** 提交之后才发事实和审计；重放及回滚不产生第二份。 */
+  private async afterComment(
+    id: string,
+    authorId: string,
+    commentId: string,
+    content: string,
+    via?: 'report',
+  ) {
+    // 领域事实（hint 阶段二「该提名了」提示的输入）：**save 成功后**才写——事实必须对应
+    // 一次真实发生的写入。只带 ID：正文由 provider 回库读（评论可能被并发软删，事实里的
+    // 快照不可信；同时避免正文经事实袋外流）。`via` 是**路径元信息**（缺省不落键——
+    // 事实载荷保持扁平且最小），由 task hygiene provider 消费，见本方法 JSDoc。
+    emitFact('task.comment_added', {
+      taskId: id,
+      commentId,
+      ...(via ? { via } : {}),
+    });
+
+    // 凭证扫描（v1.94.0-dev）：扫描对象 = 本次评论正文（**与上面的事实同门控**——save 成功
+    // 之后）；`report_task_result` 内部补证评论同样真实落库 ⇒ 同样扫（那是真实写入）
+    emitCredentialScanFactIfHit(content, {
+      resourceKind: 'task_comment',
+      resourceId: id,
+      actorId: authorId,
+    });
+
     // 审计（Phase 2）：CREATE + task_comment；service 层（reportResult 内部调用
     // 本方法——report 不单独记，评论由本行承载，决策 2）；newData 白名单
     // {taskId, commentId}（决策 6——content 显式黑名单，正文永不入审计）
     await this.auditService.log({
       action: AuditAction.CREATE,
       entityType: AUDIT_ENTITY_TYPE.TASK_COMMENT,
-      entityId: saved.id,
+      entityId: commentId,
       actorId: authorId,
-      newData: { taskId: id, commentId: saved.id },
+      newData: { taskId: id, commentId },
       source: 'api',
     });
-    return saved;
   }
 
   /**
@@ -2300,8 +2376,23 @@ export class TaskService {
    * Idempotent — re-adding the same doc returns the existing link.
    */
   async addDocLink(taskId: string, docId: string, actor: UnifiedActor) {
+    const { link, created } = await this.saveDocLink(taskId, docId, actor);
+    if (created) await this.auditDocLink(taskId, docId, actor);
+    return link;
+  }
+
+  /** 存在、授权与关联写入在汇报中共用一条连接，避免等待同一键的请求耗尽连接池。 */
+  private async saveDocLink(
+    taskId: string,
+    docId: string,
+    actor: UnifiedActor,
+    manager?: EntityManager,
+  ) {
+    const docs = manager?.getRepository(Doc) ?? this.docRepo;
+    const spaces = manager?.getRepository(DocSpace) ?? this.docSpaceRepo;
+    const links = manager?.getRepository(TaskDocLink) ?? this.docLinkRepo;
     // Verify doc exists and is not soft-deleted
-    const doc = await this.docRepo
+    const doc = await docs
       .createQueryBuilder('d')
       .where('d.id = :docId', { docId })
       .andWhere('d.deleted_at IS NULL')
@@ -2314,34 +2405,30 @@ export class TaskService {
       });
     }
 
-    // Verify actor has read access to the doc's space
-    const space = await this.docSpaceRepo
-      .createQueryBuilder('ds')
-      .where('ds.id = :spaceId', { spaceId: doc.spaceId })
-      .andWhere('ds.deleted_at IS NULL')
-      .getOne();
-
-    if (!space) {
-      throw new NotFoundException({
-        message: 'DocSpace not found',
-        code: ErrorCode.DOC_SPACE_NOT_FOUND,
-      });
-    }
-
-    const canRead = await this.docSpacePolicy.can(actor, space, 'read');
-    if (!canRead) {
-      throw new ForbiddenException({
-        message: 'No read access to document space',
-        code: ErrorCode.PERMISSION_DENIED,
-      });
-    }
+    // Normalize only Doc-ID visibility; task write authorization remains at its existing caller.
+    await requireReadableDocSpace(
+      () =>
+        spaces
+          .createQueryBuilder('ds')
+          .where('ds.id = :spaceId', { spaceId: doc.spaceId })
+          .andWhere('ds.deleted_at IS NULL')
+          .getOne(),
+      (space) =>
+        manager
+          ? this.docSpacePolicy.can(actor, space, 'read', manager)
+          : this.docSpacePolicy.can(actor, space, 'read'),
+    );
 
     // Idempotent check
-    const existing = await this.docLinkRepo.findOne({ where: { taskId, docId } });
-    if (existing) return existing;
+    const existing = await links.findOne({ where: { taskId, docId } });
+    if (existing) return { link: existing, created: false };
 
-    const link = this.docLinkRepo.create({ taskId, docId, createdBy: actor.id });
-    const saved = await this.docLinkRepo.save(link);
+    const link = links.create({ taskId, docId, createdBy: actor.id });
+    const saved = await links.save(link);
+    return { link: saved, created: true };
+  }
+
+  private async auditDocLink(taskId: string, docId: string, actor: UnifiedActor) {
     // 审计（Phase 2）：CREATE + doc_link；service 层（reportResult 的 runDocLinks
     // 内部调用本方法——report 不单独记，链接由本行承载，决策 2）；幂等重复关联
     // 提前返回不记；newData 白名单 {taskId, docId}；entityId=docId（复合主键无 id 列）
@@ -2353,7 +2440,6 @@ export class TaskService {
       newData: { taskId, docId },
       source: 'api',
     });
-    return saved;
   }
 
   /**
@@ -2375,35 +2461,9 @@ export class TaskService {
   // ─── Task Report（POST /tasks/:id/report 后端化编排）──────────
 
   /**
-   * 任务结果汇报（原 MCP report_task_result 编排下沉后端）。
-   *
-   * 执行顺序：评论（可选）→ 状态 → 逐 doc 关联文档；与既有 MCP 编排逐字节一致。
-   * - 评论拼接规则：仅 comment → 原文；仅 commitSha → "Commit: <sha>"；
-   *   二者都有 → comment + "\n\nCommit: <sha>"（空字符串视为未提供）。
-   * - docLinks 逐条 try/catch：单条失败内嵌 {docId,status,code,error} 不拖垮主体
-   *   （addDocLink 幂等，重复关联返回既有链接，天然安全）。
-   *
-   * 幂等（clientRequestId 可选）：
-   * - 无 key → 原路径零开销（无任何幂等记录读写）。
-   * - 有 key → 入口先查记录：命中且 hash 不符（或 entityType 非 task_report）→ 409
-   *   IDEMPOTENCY_KEY_CONFLICT（9002，防同 key 不同 payload 被静默吞写）；
-   *   命中且快照含 task 且（未请求 docIds 或快照已含 docLinks）→ 直接返回快照 +
-   *   idempotentReplay:true（零副作用重放）。
-   * - 部分成功恢复路径（不做跨步骤事务——update() 太大不值得重构）：
-   *   评论成功先写快照 {comment} 再改状态；状态成功写 {comment?,task}；docLinks 完成
-   *   写全量。重试命中快照 → 跳过已完成步骤只补未完步骤，绝不重复发评论。
-   *   无 key 调用方：状态步骤失败且本次已发评论时，错误响应 data 槽带
-   *   commentPosted:true（MCP 层归一为 details.commentPosted），盲重试可先自查评论。
-   * - 并发同 key：靠 uq_idempotency_actor_key 23505 catch 重读胜者快照继续（照
-   *   common/services/idempotency.helper.ts 范式）；并发窗口内双方都可能已发评论（无共享事务，
-   *   幂等保证的是「重试」而非「并发首击」）。
-   *
-   * @param id   任务 ID
-   * @param dto  请求体（status 必填）
-   * @param actor 当前操作者（认证 guard 保证非空）
-   * @returns { task, comment?, docLinks?, idempotentReplay? }
-   * @throws NotFoundException / 上游 4xx 透传（铁律 #9，不包装为 500）；
-   *         ConflictException(9002) 同 key 不同 payload
+   * 汇报可分步恢复。无请求号沿用直接调用。带请求号时，先读完整快照供快速重放，
+   * 每个未完成步骤都要在事务内占用同一键并重读，不能据入口处的旧快照决定写入。
+   * 指纹保留历史字段及顺序，防止升级后拒绝已成功的重试。
    */
   async reportResult(
     id: string,
@@ -2411,110 +2471,203 @@ export class TaskService {
     actor: UnifiedActor,
   ): Promise<TaskReportResult> {
     const { status, comment, commitSha, docIds, clientRequestId } = dto;
-    const hasCommentText = comment !== undefined && comment !== '';
-    const hasCommitSha = commitSha !== undefined && commitSha !== '';
-    const shouldComment = hasCommentText || hasCommitSha;
-    const shouldDocLinks = docIds !== undefined && docIds.length > 0;
-
-    // ── 幂等上下文：无 key → null（零开销旁路）──
-    const idemCtx = clientRequestId
-      ? {
-          actorKey: actor.id,
-          clientRequestId,
-          // canonical payload（字面量对象，key 顺序稳定）：含路由参数 taskId，
-          // 同 key 换任务也视为不同 payload → 409
-          requestHash: createHash('sha256')
-            .update(JSON.stringify({ taskId: id, status, comment, commitSha, docIds }))
-            .digest('hex'),
-        }
-      : null;
-
-    const result: TaskReportResult = {} as TaskReportResult;
-    let idemRecord: IdempotencyRecord | null = null;
-    // 本次调用是否实际发了评论（步骤 1 真正执行 addComment 才置位；从快照恢复的
-    // result.comment 不算）——状态步骤失败时用它给错误响应打 commentPosted 标记
-    let commentPostedThisRun = false;
-
-    // ── 入口重放查询（有 key 的快速路径）──
-    if (idemCtx) {
-      idemRecord = await this.dataSource.getRepository(IdempotencyRecord).findOne({
-        where: { actorId: idemCtx.actorKey, clientRequestId: idemCtx.clientRequestId },
+    const key = buildIdempotencyContext(TASK_REPORT_ENTITY_TYPE, actor, clientRequestId, {
+      taskId: id,
+      status,
+      comment,
+      commitSha,
+      docIds,
+    });
+    let snapshot: Partial<TaskReportResult> = {};
+    if (key) {
+      const record = await this.dataSource.getRepository(IdempotencyRecord).findOne({
+        where: { actorId: key.actorKey, clientRequestId: key.clientRequestId },
       });
-      if (idemRecord) {
-        this.assertIdempotencyMatch(idemRecord, idemCtx, TASK_REPORT_ENTITY_TYPE);
-        const snapshot = idemRecord.responseSnapshot as Partial<TaskReportResult> | null;
-        if (snapshot?.task) {
-          if (!(shouldDocLinks && !snapshot.docLinks)) {
-            // 完整快照（或请求本就无 docIds）→ 直接回放，零副作用
-            return { ...(snapshot as TaskReportResult), idempotentReplay: true };
-          }
-          // 恢复路径：状态已完成但 docLinks 未跑（首次在 link 步骤前中断）→
-          // 复用快照中的 task/comment，只补跑 docLinks
-          result.task = snapshot.task as Record<string, unknown>;
-          if (snapshot.comment !== undefined) result.comment = snapshot.comment;
-        } else if (snapshot?.comment !== undefined) {
-          // 恢复路径：评论已完成（checkpoint）→ 跳过评论，继续改状态
-          result.comment = snapshot.comment;
+      if (record) {
+        assertIdempotencyRecordMatch(record, key);
+        snapshot = record.responseSnapshot ?? {};
+        if (snapshot.task && (!docIds?.length || snapshot.docLinks)) {
+          return { ...snapshot, task: snapshot.task, idempotentReplay: true };
         }
       }
     }
 
-    // ── 步骤 1：发评论（仅当 comment/commitSha 提供；快照已含 comment 则跳过）──
-    if (shouldComment && result.comment === undefined) {
-      let commentText = '';
-      if (hasCommentText && hasCommitSha) {
-        commentText = `${comment}\n\nCommit: ${commitSha}`;
-      } else if (hasCommentText) {
-        commentText = comment!;
+    const content = [comment, commitSha && `Commit: ${commitSha}`].filter(Boolean).join('\n\n');
+    let posted = false;
+    if (content && snapshot.comment === undefined && !snapshot.task) {
+      if (key) {
+        const step = await this.reportComment(id, actor, content, key);
+        snapshot = step.snapshot;
+        posted = step.posted;
       } else {
-        commentText = `Commit: ${commitSha}`;
+        snapshot.comment = await this.addComment(id, actor.id, actor.type, { content }, 'report');
+        posted = true;
       }
-      // 失败向上透传（4xx 原样），status 未被触碰。
-      // `via:'report'`（hint 阶段三决策 9）：report 编排内部发的评论被 task hygiene
-      // provider 豁免（不产出 comment_on_done_task）——验收补证不是"新增未完成工作"。
-      result.comment = await this.addComment(
+    }
+
+    let result: TaskReportResult;
+    try {
+      if (snapshot.task) {
+        result = { ...snapshot, task: snapshot.task, idempotentReplay: true };
+      } else if (key) {
+        result = await this.reportStatus(id, actor, status, key);
+      } else {
+        const task = await this.update(id, { status }, actor.id, actor.type, actor);
+        result = { ...snapshot, task };
+      }
+    } catch (err: unknown) {
+      // 仅本次确实已提交评论时提示部分成功。保留原 HTTP 状态和业务码。
+      if (posted && err instanceof HttpException) {
+        const resp = err.getResponse();
+        if (typeof resp === 'object' && resp !== null) {
+          (resp as Record<string, unknown>).data = { commentPosted: true };
+        }
+      }
+      throw err;
+    }
+
+    if (docIds?.length) {
+      if (key) return this.reportDocLinks(id, actor, docIds, key);
+      result.docLinks = await this.runDocLinks(docIds, (docId) =>
+        this.addDocLink(id, docId, actor),
+      );
+    }
+    return result;
+  }
+
+  /**
+   * 唯一索引负责首个写入者竞争。必须使用单独的下一条语句锁定并重读：
+   * READ COMMITTED 下 INSERT 等到冲突方提交后，原语句的读快照仍可能看不到胜者。
+   * 独立的每个步骤都在同一连接内完成业务写与检查点，失败只撤销当前步骤。
+   */
+  private async lockReport(manager: EntityManager, taskId: string, key: WriteIdempotencyContext) {
+    const { actorKey: actorId, clientRequestId, entityType, requestHash } = key;
+    await manager.query(
+      `INSERT INTO idempotency_records (actor_id, client_request_id, entity_type, entity_id, request_hash)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT (actor_id, client_request_id) DO NOTHING`,
+      [actorId, clientRequestId, entityType, taskId, requestHash],
+    );
+    const repo = manager.getRepository(IdempotencyRecord);
+    const record = await repo.findOne({
+      where: { actorId, clientRequestId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!record) {
+      throw new InternalServerErrorException({
+        message: 'Report checkpoint missing',
+        code: ErrorCode.INTERNAL_ERROR,
+      });
+    }
+    assertIdempotencyRecordMatch(record, key);
+    const snapshot: Partial<TaskReportResult> = record.responseSnapshot ?? {};
+    return {
+      snapshot,
+      save: (next: Partial<TaskReportResult>) =>
+        repo.save({ ...record, responseSnapshot: { ...next } }),
+    };
+  }
+
+  /** 第一步只锁任务，不等待列。释放本步全部锁后，状态步骤按正常列序获取锁。 */
+  private async reportComment(
+    id: string,
+    actor: UnifiedActor,
+    content: string,
+    key: WriteIdempotencyContext,
+  ) {
+    const authorName = await this.resolveActorName(actor.id, actor.type);
+    const step = await this.dataSource.transaction(async (manager) => {
+      const { snapshot, save } = await this.lockReport(manager, id, key);
+      if (snapshot.comment !== undefined || snapshot.task) return { snapshot, posted: false };
+      const task = await this.lockTaskForUpdate(manager, id);
+      await this.permService.ensureCan(task, actor, 'write', undefined, manager);
+      const comment = await this.saveComment(
         id,
         actor.id,
         actor.type,
-        { content: commentText },
-        'report',
+        authorName,
+        content,
+        manager,
       );
-      commentPostedThisRun = true;
-      // checkpoint：评论结果先落快照再改状态——此后重试不得重复发评论
-      if (idemCtx) {
-        idemRecord = await this.checkpointReportSnapshot(idemCtx, id, result, idemRecord);
-      }
-    }
+      await save({ comment });
+      return { snapshot: { comment }, posted: true, commentId: comment.id };
+    });
+    if (step.commentId) await this.afterComment(id, actor.id, step.commentId, content, 'report');
+    return step;
+  }
 
-    // ── 步骤 2：改状态（快照已含 task 的恢复路径跳过）──
-    if (result.task === undefined) {
-      try {
-        result.task = await this.update(id, { status }, actor.id, actor.type);
-      } catch (err: unknown) {
-        // 部分成功语义显式化：本次已发评论而状态步骤失败 → 异常响应 data 槽增补
-        // commentPosted:true（信封约定：异常 body.data 原样透出，见 all-exceptions.filter；
-        // MCP 层归一到 PlatformApiError.details）。仅注入 HttpException 的对象型响应体，
-        // 非 HttpException 原样透传不包（铁律 #9）。幂等恢复路径不受影响：checkpoint
-        // {comment} 已先落库，带 key 重试仍会跳过评论步骤。
-        if (commentPostedThisRun && err instanceof HttpException) {
-          const resp = err.getResponse();
-          if (typeof resp === 'object' && resp !== null) {
-            (resp as Record<string, unknown>).data = { commentPosted: true };
-          }
-        }
-        throw err;
+  /** 状态、列、活动、快照及事件全成或全退，不撤销早先已经提交的评论。 */
+  private async reportStatus(
+    id: string,
+    actor: UnifiedActor,
+    status: TaskStatus,
+    key: WriteIdempotencyContext,
+  ): Promise<TaskReportResult> {
+    const step = await this.dataSource.transaction(async (manager) => {
+      const { snapshot, save } = await this.lockReport(manager, id, key);
+      if (snapshot.task) {
+        return { result: { ...snapshot, task: snapshot.task, idempotentReplay: true } };
       }
-      if (idemCtx) {
-        idemRecord = await this.checkpointReportSnapshot(idemCtx, id, result, idemRecord);
+      const outcome = await this.updatePlacement(manager, id, { status }, actor);
+      const list = await manager.getRepository(BoardList).findOne({
+        where: { id: outcome.saved.listId },
+        relations: ['board'],
+      });
+      await this.recordUpdateActivity(
+        manager.getRepository(TaskActivity),
+        id,
+        outcome,
+        actor.id,
+        actor.type,
+      );
+      const result = { ...snapshot, task: this.updatedTaskView(outcome.saved, list) };
+      await save(result);
+      const event = await this.eventService.persist(
+        manager,
+        this.updateEvent(outcome, list, actor.id, actor.type),
+      );
+      return { result, outcome, list, event };
+    });
+    if (step.outcome) {
+      await this.finishTaskUpdate(id, { status }, actor.id, actor.type, step.outcome, {
+        event: step.event,
+        list: step.list,
+      });
+    }
+    return step.result;
+  }
+
+  /** 每个文档用独立保存点。单条数据库错误也能回滚后继续，重放返回同一份逐项结果。 */
+  private async reportDocLinks(
+    id: string,
+    actor: UnifiedActor,
+    docIds: string[],
+    key: WriteIdempotencyContext,
+  ): Promise<TaskReportResult> {
+    const { result, created } = await this.dataSource.transaction(async (manager) => {
+      const { snapshot, save } = await this.lockReport(manager, id, key);
+      if (!snapshot.task) {
+        throw new InternalServerErrorException({
+          message: 'Incomplete report checkpoint',
+          code: ErrorCode.INTERNAL_ERROR,
+        });
       }
-    }
-
-    // ── 步骤 3（可选）：逐 doc 关联文档 ──
-    if (shouldDocLinks) {
-      result.docLinks = await this.runDocLinks(id, docIds!, actor);
-      if (idemCtx) await this.checkpointReportSnapshot(idemCtx, id, result, idemRecord);
-    }
-
+      const created: string[] = [];
+      if (snapshot.docLinks) {
+        return { result: { ...snapshot, task: snapshot.task, idempotentReplay: true }, created };
+      }
+      const task = await this.lockTaskForUpdate(manager, id);
+      await this.permService.ensureCan(task, actor, 'write', undefined, manager);
+      const docLinks = await this.runDocLinks(docIds, async (docId) => {
+        const write = await manager.transaction((nested) =>
+          this.saveDocLink(id, docId, actor, nested),
+        );
+        if (write.created) created.push(docId);
+      });
+      const result = { ...snapshot, task: snapshot.task, docLinks };
+      await save(result);
+      return { result, created };
+    });
+    for (const docId of created) await this.auditDocLink(id, docId, actor);
     return result;
   }
 
@@ -2526,15 +2679,14 @@ export class TaskService {
    * 未知异常仅 error。重复关联既有 link 由 addDocLink 幂等消化（返回既有链接，非失败）。
    */
   private async runDocLinks(
-    taskId: string,
     docIds: string[],
-    actor: UnifiedActor,
+    link: (docId: string) => Promise<unknown>,
   ): Promise<{ succeeded: string[]; failed: TaskDocLinkFailure[] }> {
     const succeeded: string[] = [];
     const failed: TaskDocLinkFailure[] = [];
     for (const docId of docIds) {
       try {
-        await this.addDocLink(taskId, docId, actor);
+        await link(docId);
         succeeded.push(docId);
       } catch (err: unknown) {
         failed.push(this.extractDocLinkFailure(docId, err));
@@ -2562,76 +2714,5 @@ export class TaskService {
       };
     }
     return { docId, error: err instanceof Error ? err.message : String(err) };
-  }
-
-  /**
-   * 幂等记录 hash/entityType 校验（对齐 common/services/idempotency.helper.ts 语义）：
-   * entityType 非预期值、request_hash 缺失或与当前 payload 不符 → 409，
-   * 防「同 key 不同 payload 第二次写被静默吞掉」。
-   *
-   * @param entityType 本入口的幂等 entityType（task_report / task_description 等）
-   */
-  private assertIdempotencyMatch(
-    record: IdempotencyRecord,
-    ctx: { clientRequestId: string; requestHash: string },
-    entityType: string,
-  ): void {
-    if (
-      record.entityType !== entityType ||
-      !record.requestHash ||
-      record.requestHash !== ctx.requestHash
-    ) {
-      throw new ConflictException({
-        message:
-          `clientRequestId '${ctx.clientRequestId}' was already used by a different request ` +
-          `(entityType=${record.entityType}${record.requestHash ? ', requestHash mismatch' : ', legacy record without requestHash'}). ` +
-          'Reusing an idempotency key with a different payload is rejected to prevent silent write loss; generate a new key to proceed',
-        code: ErrorCode.IDEMPOTENCY_KEY_CONFLICT,
-      });
-    }
-  }
-
-  /**
-   * 幂等快照 checkpoint：评论/状态/docLinks 每步成功后写/更新 response_snapshot。
-   *
-   * - 已有记录（顺序重试恢复）→ 更新快照后返回；
-   * - 首次 → 插入记录；撞 uq_idempotency_actor_key（并发同 key）→ 重读胜者记录，
-   *   hash 校验后返回胜者记录（调用方按其快照继续/回放）。
-   *
-   * @returns 生效的幂等记录（调用方用于后续 checkpoint）
-   */
-  private async checkpointReportSnapshot(
-    ctx: { actorKey: string; clientRequestId: string; requestHash: string },
-    taskId: string,
-    snapshot: TaskReportResult,
-    existing: IdempotencyRecord | null,
-  ): Promise<IdempotencyRecord> {
-    const repo = this.dataSource.getRepository(IdempotencyRecord);
-    if (existing) {
-      existing.responseSnapshot = snapshot as unknown as Record<string, unknown>;
-      return repo.save(existing);
-    }
-    try {
-      return await repo.save({
-        actorId: ctx.actorKey,
-        clientRequestId: ctx.clientRequestId,
-        entityType: TASK_REPORT_ENTITY_TYPE,
-        entityId: taskId,
-        responseSnapshot: snapshot as unknown as Record<string, unknown>,
-        requestHash: ctx.requestHash,
-      });
-    } catch (err: unknown) {
-      const pgErr = err as { code?: string; constraint?: string };
-      if (pgErr.code === '23505' && pgErr.constraint === 'uq_idempotency_actor_key') {
-        const winner = await repo.findOne({
-          where: { actorId: ctx.actorKey, clientRequestId: ctx.clientRequestId },
-        });
-        if (winner) {
-          this.assertIdempotencyMatch(winner, ctx, TASK_REPORT_ENTITY_TYPE);
-          return winner;
-        }
-      }
-      throw err;
-    }
   }
 }

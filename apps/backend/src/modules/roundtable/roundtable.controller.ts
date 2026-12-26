@@ -28,7 +28,13 @@
  * =============================================================================
  */
 import { Controller, Post, Get, Delete, Body, Query, Param, UseGuards } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
+import {
+  ApiExcludeController,
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiParam,
+} from '@nestjs/swagger';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
 import { CurrentActor } from '../../common/decorators/current-actor.decorator';
 import { UnifiedActor } from '../../common/types/actor.types';
@@ -60,6 +66,8 @@ import {
  * 字段投影不透 actorId；web 座位管理 runner 状态块数据源）。
  */
 @ApiTags('Roundtable')
+// OSS-2e：静态 Skill 工具清单也扫描未装载的控制器，须同步排除。
+@ApiExcludeController()
 @Controller('roundtable')
 @UseGuards(JwtOrApiKeyGuard)
 export class RoundtableController {
@@ -190,12 +198,16 @@ export class RoundtableController {
   @ApiResponse({ status: 201, description: 'Resolved permission request' })
   @ApiResponse({ status: 400, description: 'Invalid optionId format' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
-  @ApiResponse({ status: 403, description: 'Forbidden (agent key, no topic write access or not creator/admin/owner proxy)' })
+  @ApiResponse({
+    status: 403,
+    description: 'Forbidden (agent key, no topic write access or not creator/admin/owner proxy)',
+  })
   @ApiResponse({ status: 404, description: 'Permission request not found' })
   @ApiResponse({ status: 409, description: 'Already resolved (not pending)' })
   @ApiResponse({
     status: 422,
-    description: 'optionId not in request options or selected kind missing/unsupported (VALIDATION_ERROR; no state change or verdict delivery)',
+    description:
+      'optionId not in request options or selected kind missing/unsupported (VALIDATION_ERROR; no state change or verdict delivery)',
   })
   async verdictPermissionRequest(
     @Param('id') id: string,

@@ -37,7 +37,7 @@
  *   actorId=SYSTEM（service 层插桩覆盖非 controller 调用——决策 2 的意义）
  *
  * 与 activity-logs.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres
- * （localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按
+ * （localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按
  * FK 依赖逆序硬删兜底清理。
  */
 import { Test, TestingModule } from '@nestjs/testing';
@@ -76,15 +76,8 @@ import { Task } from '../src/database/entities/task.entity';
 import { IdempotencyRecord } from '../src/database/entities/idempotency-record.entity';
 import { Attachment } from '../src/database/entities/attachment.entity';
 import * as bcrypt from 'bcrypt';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -92,9 +85,8 @@ const runSuffix = (): string => `ai-${Date.now()}-${Math.random().toString(36).s
 /** 系统哨兵 actor（roundtable 公告通道，roundtable.service 同源常量） */
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000';
 
-describe('活动日志插桩（Phase 2）— 真实 PG 集成', () => {
+describeDb('活动日志插桩（Phase 2）— 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let moduleRef: TestingModule;
   let topicService: TopicService;
   let authService: AuthService;
@@ -120,15 +112,7 @@ describe('活动日志插桩（Phase 2）— 真实 PG 集成', () => {
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[audit-instrumentation e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     const s = runSuffix();
 
@@ -188,7 +172,14 @@ describe('活动日志插桩（Phase 2）— 真实 PG 集成', () => {
         },
         // v2 消息附件绑定（plan §4.1）：TopicService 构造末尾追加的 attachmentRepo
         { provide: getRepositoryToken(Attachment), useValue: ds.getRepository(Attachment) },
-        { provide: EventService, useValue: { create: jest.fn().mockResolvedValue({}) } },
+        {
+          provide: EventService,
+          useValue: {
+            create: jest.fn().mockResolvedValue({}),
+            persist: jest.fn(async () => ({})),
+            publish: jest.fn(),
+          },
+        },
         // sendMessage/join/create 路径不消费 AccessQueryService —— 空 mock 即可
         { provide: AccessQueryService, useValue: {} },
         { provide: OwnerProxyService, useValue: ownerProxy },
@@ -212,7 +203,6 @@ describe('活动日志插桩（Phase 2）— 真实 PG 集成', () => {
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）：
     // audit_logs.actor_id 无 FK → 先删审计行；participants/messages 挂 topic；
     // agent 行挂 owner user；actors 最后删

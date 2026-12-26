@@ -1,6 +1,14 @@
 /**
- * [前端 Response] apps/web/src/types/index.ts (Board / BoardDetail interface)
- * [注意] 修改字段时需同步检查前端 Board Response 类型
+ * =============================================================================
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * =============================================================================
+ * [功能概念] 看板及任务计数
+ * [代码职责] 看板持久化。两个统计值由 PostgreSQL 维护，禁止旧实体的 save 覆盖。
+ * [权威文档] Agent Chamber DocSpace docs/database.md §4.8、§7.2.8，docs/api-definition.md §10.1
+ * [关键不变量] 仅有效列、未删除任务计数。done 计入完成数。
+ * [关联代码] 1793000000000-ReconcileBoardTaskCounts.ts、BoardService、DashboardService
+ * [修改检查] 检查实体和迁移一致性，执行 test/board-task-counts.e2e-spec.ts 与 migration-drift。
+ * =============================================================================
  */
 import {
   Entity,
@@ -47,10 +55,10 @@ export class Board {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   settings: Record<string, any>;
 
-  @Column({ type: 'int', default: 0, name: 'task_count' })
+  @Column({ type: 'int', default: 0, update: false, name: 'task_count' })
   taskCount: number;
 
-  @Column({ type: 'int', default: 0, name: 'completed_task_count' })
+  @Column({ type: 'int', default: 0, update: false, name: 'completed_task_count' })
   completedTaskCount: number;
 
   @CreateDateColumn({ type: 'timestamptz', name: 'created_at' })

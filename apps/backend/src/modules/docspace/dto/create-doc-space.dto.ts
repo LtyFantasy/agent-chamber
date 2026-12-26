@@ -8,7 +8,11 @@ import {
   MaxLength,
   ValidateIf,
 } from 'class-validator';
-import { Visibility, CreateDocSpaceInput } from '@agent-chamber/shared';
+import {
+  Visibility,
+  CreateDocSpaceInput,
+  DOC_SPACE_DESCRIPTION_MAX_LENGTH,
+} from '@agent-chamber/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateDocSpaceDto implements CreateDocSpaceInput {
@@ -31,7 +35,7 @@ export class CreateDocSpaceDto implements CreateDocSpaceInput {
   @IsOptional()
   @IsString()
   // 空间图例（v1.41）：description 承载长 markdown 图例（INDEX），cap 放宽到 20000
-  @MaxLength(20000)
+  @MaxLength(DOC_SPACE_DESCRIPTION_MAX_LENGTH)
   @ApiPropertyOptional({
     description: 'Space description (markdown space legend since v1.41)',
     example: 'Documentation for the project',

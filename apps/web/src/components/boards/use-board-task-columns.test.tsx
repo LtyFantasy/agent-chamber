@@ -234,3 +234,68 @@ it('an abandoned suspended candidate render cannot invalidate the committed rang
   expect(screen.queryByText('Committed range pending')).not.toBeInTheDocument();
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it('refreshes the accepted loaded window atomically and keeps it when a later page fails', async () => {
+  request
+    .mockResolvedValueOnce(page('old-one', 1, true))
+    .mockResolvedValueOnce(page('old-two', 2, true));
+  const { result } = renderHook(() => useBoardTaskColumns('board', ['a']));
+  await waitFor(() => expect(result.current.pagination.a?.page).toBe(1));
+  await act(async () => {
+    await result.current.loadMore('a');
+  });
+  expect(result.current.tasks.a.map((task) => task.id)).toEqual(['old-one', 'old-two']);
+  const second = deferred();
+  request.mockResolvedValueOnce(page('new-one', 1, true)).mockReturnValueOnce(second.promise);
+  let refreshing!: Promise<void>;
+  act(() => {
+    refreshing = result.current.refresh('a');
+  });
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith('board', 'a', {
+      status: undefined,
+      page: 2,
+      pageSize: 100,
+    }),
+  );
+  expect(result.current.tasks.a.map((task) => task.id)).toEqual(['old-one', 'old-two']);
+  await act(async () => {
+    second.reject(new Error('second page unavailable'));
+    await refreshing;
+  });
+  expect(result.current.tasks.a.map((task) => task.id)).toEqual(['old-one', 'old-two']);
+  expect(result.current.pagination.a).toEqual({ page: 2, hasNext: true });
+  request
+    .mockResolvedValueOnce(page('new-one', 1, true))
+    .mockResolvedValueOnce(page('new-two', 2, true));
+  await act(async () => {
+    await result.current.retry('a');
+  });
+  expect(result.current.tasks.a.map((task) => task.id)).toEqual(['new-one', 'new-two']);
+  expect(result.current.pagination.a).toEqual({ page: 2, hasNext: true });
+});
+
+it('a full predicate change rejects an old response while list membership remains independently owned', async () => {
+  const old = deferred();
+  request.mockReturnValueOnce(old.promise).mockResolvedValue({ ...page('new-scope'), total: 5 });
+  const { result, rerender } = renderHook(
+    ({ milestone }) =>
+      useBoardTaskColumns('board', ['a'], {
+        status: 'backlog,in_progress',
+        milestoneId: milestone,
+        labels: ['deep-label'],
+      }),
+    { initialProps: { milestone: 'first' } },
+  );
+  rerender({ milestone: 'second' });
+  await waitFor(() => expect(result.current.totals.a).toBe(5));
+  await act(async () => old.resolve(page('old-scope')));
+  expect(result.current.tasks.a.map((item) => item.id)).toEqual(['new-scope']);
+  expect(request).toHaveBeenLastCalledWith('board', 'a', {
+    status: 'backlog,in_progress',
+    milestoneId: 'second',
+    labels: ['deep-label'],
+    page: 1,
+    pageSize: 100,
+  });
+});

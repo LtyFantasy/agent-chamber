@@ -3,6 +3,7 @@ import { EventType, WebhookStatus, ErrorCode, SYSTEM_ACTOR_ID } from '@agent-cha
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { WebhookDelivery } from '../../database/entities/webhook-delivery.entity';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 import { QueryWebhookDto } from './dto/query-webhook.dto';
 import { TestWebhookDto } from './dto/test-webhook.dto';
 
@@ -20,16 +21,7 @@ export class WebhookService {
       take: pageSize,
       order: { createdAt: 'DESC' },
     });
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
-    };
+    return buildPaginatedResponse(items, total, +page, +pageSize);
   }
 
   async findOne(id: string) {

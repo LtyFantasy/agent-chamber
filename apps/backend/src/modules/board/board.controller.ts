@@ -1,12 +1,18 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
+ * [功能概念] 看板目录与看板列分页入口
+ * [代码职责] 校验看板读取权限，将路径归属与合法筛选传入业务层。
+ * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.1、§7.3b、§7.10、§7.29；docs/spec.md Task。
+ * [关键不变量] 两条读取面返回明确 hasBlockers；状态缺省、权限与数据库数据保持既有合同。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2.3 (Board / Task)
- *   - 补充: PROJECT.md §1.5.2 可见性继承规则
+ *   - 补充: DocSpace Agent Chamber docs/api-definition.md §7.3b（列归属与读取权限）
  *   - 任务分页: docs/api-definition.md §7（Boards/Tasks 分页与字段精简契约，v1.16.0）
  *   新增 GET /boards/:id/lists 与 /boards/:id/lists/:listId/tasks；findOne 不再返回 tasks。
+ *   新增 PATCH /boards/:id/description（B 批窄写）：full/match XOR + hash/幂等；审计只记
+ *     fieldName=description，正文不入。
  *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（board 写操作全量记，
  *     controller 层插桩决策 2——service 方法均无 actor 参数且仅 controller 调用；
  *     member 增删用 CREATE/DELETE + board_member；metrics 只记键名列表不入全量值）
@@ -44,7 +50,9 @@
  *   □ 修复 Bug 见 change-checklists.md §8
  * =============================================================================
  */
+import { TopicLinkInterceptor } from '../../common/interceptors/topic-link.interceptor';
 import {
+  UseInterceptors,
   Controller,
   Get,
   Post,
@@ -80,6 +88,7 @@ import {
   QueryBoardDto,
   BoardDigestQueryDto,
   UpdateBoardMetricsDto,
+  PatchBoardDescriptionDto,
 } from './dto';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
 import { ErrorCode, UserRole, AuditAction } from '@agent-chamber/shared';
@@ -87,6 +96,7 @@ import { AuditService } from '../audit/audit.service';
 import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
 
 @ApiTags('Boards')
+@UseInterceptors(TopicLinkInterceptor)
 @Controller('boards')
 export class BoardController {
   constructor(
@@ -96,6 +106,16 @@ export class BoardController {
     private readonly auditService: AuditService,
   ) {}
 
+  /**
+   * 统一 BoardDetail 投影：reload（含 lists）→ enrich（descriptionHash/members/taskCount）。
+   *
+   * POST /boards 与 PATCH /boards/:id 的响应必须与 GET /boards/:id 同源；member 操作的
+   * 响应同样按 BoardDetail 类型返回，不再广告不存在的字段。
+   */
+  private async loadBoardDetail(id: string) {
+    return this.boardService.enrich(await this.boardService.findById(id));
+  }
+
   @UseGuards(JwtOrApiKeyGuard)
   @Get()
   @ApiOperation({
@@ -104,7 +124,8 @@ export class BoardController {
       'List all boards with pagination and optional topic filter. ' +
       'Each item carries a lists summary (id/boardId/name/position/color/mappedStatus/taskCount/createdAt/updatedAt) ' +
       'plus visibility/listCount/taskCount/completedTaskCount/memberCount/descriptionSnippet; ' +
-      'settings is not exposed. Consumers needing full list detail should use GET /boards/:id.',
+      'includeSummary=true adds summary.taskCount and summary.completedTaskCount across all matching boards. ' +
+      'Consumers needing settings or full list detail should use GET /boards/:id.',
   })
   @ApiQuery({ name: 'page', required: false, description: 'Page number', type: Number })
   @ApiQuery({
@@ -119,6 +140,12 @@ export class BoardController {
     required: false,
     description:
       'Return only boards I created or am a member of, excluding open-visible-only ones. Default false.',
+    type: Boolean,
+  })
+  @ApiQuery({
+    name: 'includeSummary',
+    required: false,
+    description: 'Include task counts across all matching boards. Default false.',
     type: Boolean,
   })
   @ApiResponse({ status: 200, description: 'Boards list returned successfully' })
@@ -150,7 +177,7 @@ export class BoardController {
         source: 'api',
       });
     }
-    return result;
+    return result ? this.loadBoardDetail(result.id) : result;
   }
 
   @UseGuards(JwtOrApiKeyGuard)
@@ -281,7 +308,7 @@ export class BoardController {
   @ApiOperation({
     summary: 'Get list tasks',
     description:
-      'Get tasks in the specified list. Defaults to backlog and in_progress; pass status=all to return all.',
+      'Get a task page with complete milestone/label/keyword filters and page-owned hasBlockers. Defaults to backlog and in_progress; pass status=all to return all. Ordered by position, creation time and ID.',
   })
   @ApiParam({ name: 'id', description: 'Board ID (UUID)', type: String })
   @ApiParam({ name: 'listId', description: 'List ID (UUID)', type: String })
@@ -295,6 +322,54 @@ export class BoardController {
     const board = await this.boardService.findById(id);
     await this.permService.ensureCan(board, actor, 'read');
     return this.boardService.findListTasks(id, listId, query, actor);
+  }
+
+  @UseGuards(JwtOrApiKeyGuard)
+  @Patch(':id/description')
+  @ApiOperation({
+    summary: 'Patch board description (narrow write)',
+    description:
+      'Dedicated board-description write channel (worker MCP: patch_board_description). ' +
+      'ONLY description is writable here; structural fields (topicId/visibility/members) are ' +
+      'not accepted. Two mutually exclusive modes: ' +
+      '(1) full replace: description + REQUIRED expectedDescriptionHash; ' +
+      '(2) match: oldString (non-empty) + newString, optional expectedDescriptionHash. ' +
+      'Contract: read digest/board detail first (description + descriptionHash), write, then ' +
+      're-read digest to verify. Matching/replace runs under a FOR UPDATE row lock; write ' +
+      'permission (creator/editor/admin/owner-proxy; member never) is re-evaluated inside ' +
+      'that lock on the same EntityManager, before idempotency/hash/match. ' +
+      'Mismatch → 409 DOC_CONTENT_CONFLICT + currentDescriptionHash; 0 match → 404; ' +
+      '>1 match → 409 + matchCount; optional clientRequestId gives idempotent replay.',
+  })
+  @ApiParam({ name: 'id', description: 'Board ID (UUID)', type: String })
+  @ApiResponse({ status: 200, description: 'Board description patched' })
+  @ApiResponse({ status: 400, description: 'Validation failed or mode XOR violated' })
+  @ApiResponse({ status: 403, description: 'No write permission (member/revoked/outsider)' })
+  @ApiResponse({ status: 404, description: 'Board not found or oldString not found' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Description hash conflict (currentDescriptionHash) / ambiguous match (matchCount) / ' +
+      'idempotency key conflict',
+  })
+  async patchDescription(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PatchBoardDescriptionDto,
+    @CurrentActor() actor: UnifiedActor,
+  ) {
+    const result = await this.boardService.patchDescription(id, dto, actor);
+    // 幂等回放不重复记审计；只记字段名，description 正文永不入审计
+    if (!result.idempotentReplay) {
+      await this.auditService.log({
+        action: AuditAction.UPDATE,
+        entityType: AUDIT_ENTITY_TYPE.BOARD,
+        entityId: id,
+        actorId: actor.id,
+        newData: { boardId: id, fieldName: 'description' },
+        source: 'api',
+      });
+    }
+    return result;
   }
 
   @UseGuards(JwtOrApiKeyGuard)
@@ -347,7 +422,8 @@ export class BoardController {
       }
     }
 
-    const result = await this.boardService.update(id, dto);
+    // 更新结果的响应不直接透传：统一回 GET /boards/:id 同源详情（含 descriptionHash）
+    await this.boardService.update(id, dto, actor);
     // 审计（Phase 2）：UPDATE + board；controller 层（update 无 actor 参数，决策 2）；
     // newData 白名单 {boardId, name?, visibility?}（决策 6；description/settings 不入）
     await this.auditService.log({
@@ -362,7 +438,8 @@ export class BoardController {
       },
       source: 'api',
     });
-    return result;
+    // 响应与 GET /boards/:id 同源（含 descriptionHash）
+    return this.loadBoardDetail(id);
   }
 
   @UseGuards(JwtOrApiKeyGuard)

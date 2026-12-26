@@ -76,21 +76,6 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps = {}) {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   /**
-   * 圆桌审批全局待办角标（M3 阶段 2）：当前用户可见 pending 审批总数。
-   * web 无 WebSocket → react-query 30s 轮询（与 topic 内审批卡片同节奏）；
-   * verdict 成功/409 后由卡片 invalidate ['roundtable','permission-count'] 联动。
-   * 角标纯提示 + 挂话题导航项：点击 = 进话题列表（无「pending topics」聚合端点，
-   * 不做 N+1 探测深跳，见 frontend-architecture §3.2.3 设计说明）
-   */
-  const { data: pendingCountData } = useQuery({
-    queryKey: ['roundtable', 'permission-count'],
-    queryFn: () => Api.roundtable.pendingPermissionRequestCount(),
-    enabled: !!user,
-    refetchInterval: 30_000,
-  });
-  const pendingCount = pendingCountData?.count ?? 0;
-
-  /**
    * 经验库「待终审」角标（第二期：**全体登录用户都拉，按角色决定渲染**）。
    *
    * 数据源 = facets 端点的 `byQuality.unverified`（**全局**未终审积压量）+ 角色级总览门
@@ -100,7 +85,7 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps = {}) {
    * - **query 对全体登录用户发起**（原为 `!!user && isAdmin`）：第二期起"能不能终审"不再
    *   等于 admin（空间成员也能），web 无法从 user.role 推出角色——角色只有服务端知道，
    *   故由服务端透出的 `viewerIsReviewer` 当渲染门；代价是给非终审人多发一次低成本的
-   *   facets 查询（与圆桌角标同节奏 30s 轮询）。
+   *   facets 查询（每 30 秒轮询）。
    * - **角标语义 = 全局积压**（含"我不可审"的那些条目）：web 无 per-item 判定投影，
    *   逐条算成本不值（plan §13 已登记"列表页不提示哪条我能审"）；文案措辞与 4 周度量
    *   口径一致（见 docs/modules/experience-base.md 的积压量口径）。
@@ -191,26 +176,12 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps = {}) {
               const isActive =
                 !isExternal && (pathname === item.href || pathname?.startsWith(`${item.href}/`));
 
-              /** 公共样式类（relative：圆桌审批角标锚点，仅 topics 项启用） */
               const linkClasses = cn(
                 'relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
                 isActive
                   ? 'nav-item-active text-primary'
                   : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
               );
-
-              /** 圆桌审批全局待办角标：数字 > 0 才显示（克制小圆点，挂在话题导航项上） */
-              const approvalBadge =
-                item.href === '/topics' && pendingCount > 0 ? (
-                  <span
-                    data-testid="nav-pending-count"
-                    title={t('pendingApprovals', { count: pendingCount })}
-                    aria-label={t('pendingApprovals', { count: pendingCount })}
-                    className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground"
-                  >
-                    {pendingCount > 99 ? '99+' : pendingCount}
-                  </span>
-                ) : null;
 
               /**
                * 经验库「待终审」角标：unverified 计数 > 0 才显示（仅 admin 有数据）。
@@ -260,7 +231,6 @@ export function Sidebar({ mobileOpen, onMobileClose }: SidebarProps = {}) {
                 >
                   <item.icon className="h-5 w-5" />
                   {t(item.labelKey)}
-                  {approvalBadge}
                   {experienceReviewBadge}
                 </Link>
               );

@@ -4,6 +4,7 @@
  * =============================================================================
  * [功能概念]
  *   - 媒体附件主服务（上传校验链 / 读取授权入口 / 删除 / 配额事务）
+ *   - plans/docspace-unified-zip.md v1.1：受控 Readable/file transfer 门面与同 manager 元数据提交。
  *   - DocSpace bundle formatVersion 2 的**媒体门面**（导出取行读字节 / 导入落库回绑）
  *
  * [代码职责]
@@ -17,6 +18,7 @@
  *   - 补充: docs/api-definition.md §16（bundle formatVersion 2 的 media 段契约）
  *
  * [关键不变量]
+ *   - doc绑定上传先Doc-ID read隐私门再write；不可读404，已可读无写403/12004，拒绝前不写对象/行（API §16.19c）。
  *   - 上传：配额事务里 SUM 与插行同事务、advisory lock 持有到提交、putObject 在锁外、
  *     插行失败删对象（原图 + 缩略图双删）
  *   - **mime_type 只承载字节证据**（M1）：4 种嗅探图片 mime 或恒 application/octet-stream；
@@ -58,7 +60,9 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import { requireReadableDocSpace } from '../../common/utils/doc-access.util';
 import {
+  ConflictException,
   BadRequestException,
   ForbiddenException,
   GoneException,
@@ -68,10 +72,17 @@ import {
   PayloadTooLargeException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Raw, Repository } from 'typeorm';
+import { excludesRoundtable } from '../../common/services/access-query-topic';
 import { createHash, randomUUID } from 'crypto';
-import type { Readable } from 'stream';
+import { Readable, Transform } from 'stream';
+import { createReadStream } from 'fs';
+import { readFile, stat } from 'fs/promises';
+import { assertTransferAccess } from '../docspace/transfer/transfer-persistence.service';
+import { Doc } from '../../database/entities/doc.entity';
 import { ActorType, AuditAction, ErrorCode, UserRole, Visibility } from '@agent-chamber/shared';
+import type { PaginatedResponse } from '@agent-chamber/shared';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 import { Attachment } from '../../database/entities/attachment.entity';
 import { Topic } from '../../database/entities/topic.entity';
 import { TopicParticipant } from '../../database/entities/topic-participant.entity';
@@ -147,15 +158,6 @@ export interface AttachmentContent {
   stream: Readable;
 }
 
-/** GET /mine 分页结果（topic.service findAll 形状先例：items/total/page/pageSize/totalPages） */
-export interface MinePage {
-  items: AttachmentMetadataDto[];
-  total: number;
-  page: number;
-  pageSize: number;
-  totalPages: number;
-}
-
 /**
  * 附件主服务。
  *
@@ -176,6 +178,30 @@ export interface MinePage {
  * bundle 媒体门面（P2 批 5，见类内 §DocSpace bundle 媒体门面）：导出侧取行/读字节、
  * 导入侧两阶段落库与回绑——DocSpace 编排层因此完全不接触 storage。
  */
+/** Verified private object staging, not a successful restored attachment until fenced commit. */
+export interface PreparedTransferAttachment {
+  /** Random immutable object key; never public API output. */
+  objectKey: string;
+  /** Sanitized display name. */
+  originalName: string;
+  /** Byte-attested MIME. */
+  mimeType: string;
+  /** Untrusted display-only declaration. */
+  clientMimeType: string | null;
+  /** Exact uploaded byte identity. */
+  sizeBytes: number;
+  /** Exact uploaded SHA256. */
+  sha256: string;
+  /** Optional verified thumbnail staging; its five DB columns are committed together. */
+  thumbnail?: {
+    objectKey: string;
+    width: number;
+    height: number;
+    sizeBytes: number;
+    sha256: string;
+  };
+}
+
 @Injectable()
 export class AttachmentService {
   private readonly logger = new Logger(AttachmentService.name);
@@ -204,6 +230,241 @@ export class AttachmentService {
     private readonly ownerProxy: OwnerProxyService,
     private readonly auditService: AuditService,
   ) {}
+
+  /** Read one authorized doc-bound original as a stream; ordinary binary files are included. */
+  async openTransferOriginal(
+    attachmentId: string,
+    spaceId: string,
+    actorId: string,
+    variant: 'original' | 'thumbnail' = 'original',
+  ): Promise<AttachmentContent> {
+    const attachment = await this.dataSource.transaction(async (manager) => {
+      await assertTransferAccess(manager, spaceId, actorId, 'read');
+      const row = await manager.findOneBy(Attachment, { id: attachmentId });
+      const doc = row?.docId ? await manager.findOneBy(Doc, { id: row.docId, spaceId }) : null;
+      if (
+        !row ||
+        !doc ||
+        row.topicId ||
+        !isAttachmentReadable(row.status) ||
+        isAttachmentExpired(row.expiresAt)
+      )
+        throw new NotFoundException({
+          code: ErrorCode.ATTACHMENT_NOT_FOUND,
+          message: 'Doc-bound attachment is unavailable',
+        });
+      return row;
+    });
+    if (variant === 'thumbnail' && !attachment.thumbKey)
+      throw new NotFoundException('Attachment thumbnail is unavailable');
+    return {
+      attachment,
+      stream: await this.storage.getObject(
+        variant === 'thumbnail' ? attachment.thumbKey! : attachment.objectKey,
+      ),
+    };
+  }
+
+  /** Verify one bounded file and stream it to a private random object outside the fenced DB transaction. */
+  async prepareTransferFile(input: {
+    localPath: string;
+    originalName: string;
+    mimeType: string;
+    sizeBytes: number;
+    sha256: string;
+    thumbnail?: {
+      localPath: string;
+      sizeBytes: number;
+      sha256: string;
+      width?: number;
+      height?: number;
+    };
+  }): Promise<PreparedTransferAttachment> {
+    const info = await stat(input.localPath);
+    if (
+      !info.isFile() ||
+      info.size !== input.sizeBytes ||
+      info.size < 1 ||
+      info.size > ATTACHMENT_MAX_BYTES
+    )
+      throw new BadRequestException('Invalid attachment file size');
+    // Image parsing is bounded by the existing single-upload limit. No bundle/space is buffered.
+    let bytes: Buffer | null = await readFile(input.localPath);
+    if (
+      bytes.length !== input.sizeBytes ||
+      createHash('sha256').update(bytes).digest('hex') !== input.sha256
+    )
+      throw new BadRequestException('Attachment checksum does not match');
+    const image = sniffImageMime(bytes);
+    const mime = image?.mime ?? ATTACHMENT_FALLBACK_MIME;
+    if (input.mimeType !== mime)
+      throw new BadRequestException('Attachment MIME declaration does not match byte evidence');
+    if (image) {
+      const dimensions = readImageDimensions(bytes, image.mime);
+      if (
+        !dimensions ||
+        exceedsDimensionLimits(dimensions, ATTACHMENT_MAX_DIMENSION_PX, ATTACHMENT_MAX_TOTAL_PIXELS)
+      )
+        throw new BadRequestException('Invalid attachment image dimensions');
+    }
+    bytes = null;
+    let thumbnail: PreparedTransferAttachment['thumbnail'];
+    if (input.thumbnail) {
+      const thumb = input.thumbnail;
+      const info = await stat(thumb.localPath);
+      if (
+        !info.isFile() ||
+        info.size !== thumb.sizeBytes ||
+        info.size < 1 ||
+        info.size > ATTACHMENT_MAX_BYTES
+      )
+        throw new BadRequestException('Invalid thumbnail file size');
+      const data = await readFile(thumb.localPath);
+      const dimensions = readImageDimensions(data, 'image/webp');
+      if (
+        sniffImageMime(data)?.mime !== 'image/webp' ||
+        data.length !== thumb.sizeBytes ||
+        createHash('sha256').update(data).digest('hex') !== thumb.sha256 ||
+        !dimensions ||
+        (thumb.width !== undefined && dimensions.width !== thumb.width) ||
+        (thumb.height !== undefined && dimensions.height !== thumb.height) ||
+        exceedsDimensionLimits(dimensions, ATTACHMENT_MAX_DIMENSION_PX, ATTACHMENT_MAX_TOTAL_PIXELS)
+      )
+        throw new BadRequestException('Invalid thumbnail byte evidence');
+      thumbnail = {
+        objectKey: `${randomUUID()}.thumb.webp`,
+        sizeBytes: data.length,
+        sha256: thumb.sha256,
+        width: dimensions.width,
+        height: dimensions.height,
+      };
+      await this.storage.putObject(thumbnail.objectKey, data, 'image/webp');
+    }
+    const objectKey = `${randomUUID()}.${image?.ext ?? NON_IMAGE_OBJECT_EXT}`;
+    const digest = createHash('sha256');
+    let size = 0;
+    const verify = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        size += chunk.length;
+        digest.update(chunk);
+        callback(null, chunk);
+      },
+    });
+    const source = createReadStream(input.localPath);
+    source.on('error', (error) => verify.destroy(error));
+    source.pipe(verify);
+    try {
+      await this.storage.putObjectStream(objectKey, verify, input.sizeBytes, mime);
+      if (size !== input.sizeBytes || digest.digest('hex') !== input.sha256)
+        throw new BadRequestException('Attachment changed while streaming');
+    } catch (error) {
+      source.destroy();
+      verify.destroy();
+      await this.removeBundleObjectsQuietly([objectKey, thumbnail?.objectKey ?? null]);
+      throw error;
+    }
+    return {
+      objectKey,
+      originalName: sanitizeOriginalName(input.originalName),
+      mimeType: mime,
+      clientMimeType: sanitizeClientMimeType(input.mimeType),
+      sizeBytes: input.sizeBytes,
+      sha256: input.sha256,
+      ...(thumbnail ? { thumbnail } : {}),
+    };
+  }
+
+  /** Discard only unpublished staging after rollback/reuse; never call for committed attachment objects. */
+  async discardTransferFile(prepared: PreparedTransferAttachment): Promise<void> {
+    await this.removeBundleObjectsQuietly([
+      prepared.objectKey,
+      prepared.thumbnail?.objectKey ?? null,
+    ]);
+  }
+
+  /** Commit attachment metadata/reuse in the exact job/item manager, preserving quota and importer pairing. */
+  async commitTransferFile(
+    manager: EntityManager,
+    input: {
+      spaceId: string;
+      actorId: string;
+      resolvedDocId: string;
+      excludedRowIds: ReadonlySet<string>;
+      prepared: PreparedTransferAttachment;
+    },
+  ): Promise<{ id: string; reused: boolean }> {
+    if (!manager.queryRunner?.isTransactionActive)
+      throw new Error('Attachment transfer commit requires a fenced transaction');
+    await assertTransferAccess(manager, input.spaceId, input.actorId, 'write');
+    await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [
+      input.actorId,
+    ]);
+    const reused = await this.findReusableBundleRow(manager, {
+      importerId: input.actorId,
+      sha256: input.prepared.sha256,
+      resolvedDocId: input.resolvedDocId,
+      excludedRowIds: input.excludedRowIds,
+    });
+    if (reused) return { id: reused.id, reused: true };
+    const [usage] = await manager.query(
+      'SELECT COALESCE(SUM(size_bytes),0)::text AS total FROM attachments WHERE uploader_id=$1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > now())',
+      [input.actorId],
+    );
+    if (Number(usage.total) + input.prepared.sizeBytes > ATTACHMENT_QUOTA_BYTES)
+      throw new ForbiddenException({
+        code: ErrorCode.ATTACHMENT_QUOTA_EXCEEDED,
+        message: 'Attachment storage quota exceeded',
+      });
+    const { thumbnail, ...original } = input.prepared;
+    const row = await manager.save(
+      Attachment,
+      manager.create(Attachment, {
+        uploaderId: input.actorId,
+        bucket: this.storage.getBucket(),
+        ...original,
+        thumbKey: thumbnail?.objectKey ?? null,
+        thumbWidth: thumbnail?.width ?? null,
+        thumbHeight: thumbnail?.height ?? null,
+        thumbSizeBytes: thumbnail ? String(thumbnail.sizeBytes) : null,
+        thumbSha256: thumbnail?.sha256 ?? null,
+        sizeBytes: String(input.prepared.sizeBytes),
+        topicId: null,
+        docId: null,
+        status: 'ready',
+        expiresAt: null,
+      }),
+    );
+    return { id: row.id, reused: false };
+  }
+
+  /** Bind only an owned/unbound doc attachment to a real target doc in this fenced manager. */
+  async bindTransferFile(
+    manager: EntityManager,
+    input: { attachmentId: string; docId: string; spaceId: string; actorId: string },
+  ): Promise<{ id: string }> {
+    if (!manager.queryRunner?.isTransactionActive)
+      throw new Error('Attachment binding requires a fenced transaction');
+    await assertTransferAccess(manager, input.spaceId, input.actorId, 'write');
+    const doc = await manager.findOneBy(Doc, { id: input.docId, spaceId: input.spaceId });
+    if (!doc) throw new NotFoundException('Target document not found');
+    const row = await manager
+      .getRepository(Attachment)
+      .createQueryBuilder('a')
+      .setLock('pessimistic_write')
+      .where('a.id=:id', { id: input.attachmentId })
+      .getOne();
+    if (
+      !row ||
+      row.uploaderId !== input.actorId ||
+      row.topicId ||
+      !isAttachmentReadable(row.status) ||
+      (row.docId !== null && row.docId !== input.docId)
+    )
+      throw new ConflictException('Attachment is no longer available for this document binding');
+    if (row.docId !== input.docId)
+      await manager.update(Attachment, row.id, { docId: input.docId, expiresAt: null });
+    return { id: row.id };
+  }
 
   /**
    * 上传附件（校验链见类注释；事务与锁语义见下方实现注释）。
@@ -495,23 +756,34 @@ export class AttachmentService {
   /**
    * 我的附件分页（GET /attachments/mine）：仅按 uploader_id 收口，
    * 不做绑定资源可见性过滤（自己的上传自己总能管理；读取他人仍走绑定授权）。
+   *
+   * 信封走 `buildPaginatedResponse` 单源（7 键：items/total/page/pageSize/
+   * totalPages/hasNext/hasPrev）——此前此处手拼 5 键，web 侧 `api.ts` 却已把
+   * `getMine` 标成 `PaginatedResponse<AttachmentMetadata>`，类型在说谎
+   * （B0801 契约收口）。
+   *
+   * @param actor 当前统一身份（收口维度 = uploaderId）
+   * @param query 分页参数（page ≥ 1 / pageSize ≤ 100 由 DTO 层校验，此处不再夹逼）
+   * @returns 标准 7 键分页信封
    */
-  async findMine(actor: UnifiedActor, query: QueryMineDto): Promise<MinePage> {
+  async findMine(
+    actor: UnifiedActor,
+    query: QueryMineDto,
+  ): Promise<PaginatedResponse<AttachmentMetadataDto>> {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const [rows, total] = await this.attachmentRepo.findAndCount({
-      where: { uploaderId: actor.id },
+      where: { uploaderId: actor.id, topicId: Raw(excludesRoundtable) },
       order: { createdAt: 'DESC' },
       skip: (page - 1) * pageSize,
       take: pageSize,
     });
-    return {
-      items: rows.map((row) => this.toMetadataDto(row)),
+    return buildPaginatedResponse(
+      rows.map((row) => this.toMetadataDto(row)),
       total,
       page,
       pageSize,
-      totalPages: Math.ceil(total / pageSize),
-    };
+    );
   }
 
   /**
@@ -523,7 +795,9 @@ export class AttachmentService {
    * 软删即释放配额（SUM 只计 deleted_at IS NULL）。
    */
   async remove(id: string, actor: UnifiedActor): Promise<void> {
-    const attachment = await this.attachmentRepo.findOne({ where: { id } });
+    const attachment = await this.attachmentRepo.findOne({
+      where: { id, topicId: Raw(excludesRoundtable) },
+    });
     if (!attachment) {
       throw new NotFoundException({
         message: 'Attachment not found',
@@ -979,12 +1253,15 @@ export class AttachmentService {
 
   /**
    * doc 绑定写权限：doc 存在（404 DOC_NOT_FOUND，findById 已抛）→
-   * 所属 space 需 write 权限（DocSpacePolicy write 分支：creator/editor/ownerProxy/admin，
+   * 不可读 doc/parent 统一404；可读的所属 space 需 write 权限（DocSpacePolicy write 分支：creator/editor/ownerProxy/admin，
    * 经全局 PermissionService duck-typing）；无权 → 403 12004。
    */
   private async assertDocWritable(docId: string, actor: UnifiedActor): Promise<void> {
     const doc = await this.docService.findById(docId);
-    const space = await this.docSpaceService.findById(doc.spaceId);
+    const space = await requireReadableDocSpace(
+      () => this.docSpaceService.findById(doc.spaceId),
+      (parent) => this.permService.can(parent, actor, 'read'),
+    );
     const allowed = await this.permService.can(space, actor, 'write');
     if (!allowed) {
       throw new ForbiddenException({

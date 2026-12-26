@@ -42,8 +42,7 @@
  * [铁律关联] #11(注释强制) #18(不变量检查) #20(契约即设计)
  * =============================================================================
  */
-import * as fs from 'fs';
-import * as path from 'path';
+import { expectEntityExports } from './entity-exports';
 import { DataSource, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
 import * as entities from '../src/database/entities';
@@ -52,21 +51,11 @@ import { Actor } from '../src/database/entities/actor.entity';
 import { User } from '../src/database/entities/user.entity';
 import { UserNotificationChannel } from '../src/database/entities/user-notification-channel.entity';
 import { NotificationDelivery } from '../src/database/entities/notification-delivery.entity';
-
-/** 本地开发库连接（既有真 PG e2e 惯例；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀（隔离本套件写入的数据） */
 const RUN = `unch-${Date.now().toString(36)}`;
-
-/** 实体目录（barrel↔glob 一致性的比对基准目录） */
-const ENTITIES_DIR = path.join(__dirname, '..', 'src', 'database', 'entities');
 
 /**
  * 实体列类型 → `information_schema.columns.data_type` 的映射（只列本表用到的 5 种；
@@ -96,9 +85,8 @@ interface InfoSchemaColumn {
   column_default: string | null;
 }
 
-describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实 PG）', () => {
+describeDb('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实 PG）', () => {
   let ds: DataSource;
-  let dbAvailable = false;
 
   /** 本套件播种的用户（afterAll 硬删；删它即经 CASCADE 清理渠道行） */
   let userId: string;
@@ -135,15 +123,7 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[user-notification-channels-schema e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // FK 目标：真实 users 行（users.id → actors.id）
     const actor = await ds.getRepository(Actor).save(
@@ -168,7 +148,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   });
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 投递行无 FK（按 recipient 精确删）；渠道行随 users 行 CASCADE 删除
     await ds.query(`DELETE FROM notification_deliveries WHERE recipient LIKE $1`, [`ou_${RUN}%`]);
     if (userId) await ds.query(`DELETE FROM users WHERE id = $1`, [userId]);
@@ -181,8 +160,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   // ══════════════════════════════════════════════════════════════════
 
   it('① 两张表在场，且每列与实体声明逐列对齐（名称/可空/类型/列宽）', async () => {
-    if (!dbAvailable) return;
-
     const tables = (await ds.query(
       `SELECT table_name FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name IN
@@ -238,8 +215,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   // ══════════════════════════════════════════════════════════════════
 
   it('② 列宽与 plan §D2 逐条一致', async () => {
-    if (!dbAvailable) return;
-
     const columns = await infoSchemaColumns('user_notification_channels');
     const widthOf = (name: string): number | null =>
       columns.find((c) => c.column_name === name)?.character_maximum_length ?? null;
@@ -264,8 +239,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   // ══════════════════════════════════════════════════════════════════
 
   it('③ PK 为 uuid 且 DEFAULT gen_random_uuid()', async () => {
-    if (!dbAvailable) return;
-
     const idColumn = (await infoSchemaColumns('user_notification_channels')).find(
       (c) => c.column_name === 'id',
     );
@@ -274,8 +247,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   });
 
   it('④ 列级默认值：enabled=false / source=user / created_at=now() / updated_at=now()；其余无默认', async () => {
-    if (!dbAvailable) return;
-
     const columns = await infoSchemaColumns('user_notification_channels');
     const defaultOf = (name: string): string | null =>
       columns.find((c) => c.column_name === name)?.column_default ?? null;
@@ -308,8 +279,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   // ══════════════════════════════════════════════════════════════════
 
   it('⑤ 索引：user_provider 无谓词唯一；verified_address 部分唯一（谓词逐字）', async () => {
-    if (!dbAvailable) return;
-
     const indexes = await tableIndexDefs('user_notification_channels');
     const byName = new Map(indexes.map((i) => [i.indexname, i.indexdef]));
 
@@ -342,8 +311,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   });
 
   it('⑤ FK：约束名逐字同名 + ON DELETE CASCADE（confdeltype=c）', async () => {
-    if (!dbAvailable) return;
-
     const rows = (await ds.query(
       `SELECT conname, confdeltype FROM pg_constraint
         WHERE conrelid = 'user_notification_channels'::regclass AND contype = 'f'`,
@@ -354,8 +321,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   });
 
   it('⑤ notification_deliveries：recipient_user_id 列与同名索引在场（存量行可空）', async () => {
-    if (!dbAvailable) return;
-
     const column = (await infoSchemaColumns('notification_deliveries')).find(
       (c) => c.column_name === 'recipient_user_id',
     );
@@ -377,8 +342,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   // ══════════════════════════════════════════════════════════════════
 
   it('⑥ 部分唯一：只有 ok 且未解绑的行占地址槽（seeded / NULL / tombstone 都不占）', async () => {
-    if (!dbAvailable) return;
-
     const address = `ou_${RUN}_slot`;
 
     // 第二个用户：同 (user_id, provider) 唯一 ⇒ 同一个用户无法插两行同 provider 的行，
@@ -451,8 +414,6 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   });
 
   it('⑥ FK CASCADE：硬删 users 行 ⇒ 渠道行连带删除（软删不走这条，本套件验硬删）', async () => {
-    if (!dbAvailable) return;
-
     // 新建一个临时用户专供本用例（避免删掉套件共用的那个）
     const actor = await ds.getRepository(Actor).save(
       ds.getRepository(Actor).create({
@@ -489,33 +450,7 @@ describe('Notifications 二期数据层 — 实体 ↔ 迁移链 schema（真实
   // ⑦ barrel ↔ glob 一致（新增实体忘登记 barrel 会被抓）
   // ══════════════════════════════════════════════════════════════════
 
-  it('⑦ entities/index.ts 导出集合与实体文件 glob 完全一致（含 UserNotificationChannel）', async () => {
-    if (!dbAvailable) return;
-
-    const globFiles = fs
-      .readdirSync(ENTITIES_DIR)
-      .filter((file) => file.endsWith('.entity.ts'))
-      .sort();
-
-    const barrelSource = fs.readFileSync(path.join(ENTITIES_DIR, 'index.ts'), 'utf8');
-    const barrelEntries = [
-      ...barrelSource.matchAll(/export \{ (\w+) \} from '\.\/([\w.-]+)';/g),
-    ].map((match) => ({ name: match[1], file: match[2] }));
-
-    expect(barrelEntries.map((entry) => `${entry.file}.ts`).sort()).toEqual(globFiles);
-
-    const runtimeClassNames = new Set<string>();
-    for (const file of globFiles) {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const moduleExports = require(path.join(ENTITIES_DIR, file)) as Record<string, unknown>;
-      for (const [name, value] of Object.entries(moduleExports)) {
-        if (typeof value === 'function') runtimeClassNames.add(name);
-      }
-    }
-    expect([...runtimeClassNames].sort()).toEqual(barrelEntries.map((e) => e.name).sort());
-
-    expect(barrelEntries.map((entry) => entry.name)).toEqual(
-      expect.arrayContaining(['UserNotificationChannel']),
-    );
+  it('⑦ entities/index.ts 导出集合与实体文件 glob 完全一致（含 UserNotificationChannel）', () => {
+    expect(expectEntityExports()).toEqual(expect.arrayContaining(['UserNotificationChannel']));
   });
 });

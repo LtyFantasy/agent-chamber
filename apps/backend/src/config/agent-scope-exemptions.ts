@@ -60,6 +60,22 @@ export interface AgentScopeExemption {
 export const AGENT_SCOPE_READ_EXEMPTIONS: readonly AgentScopeExemption[] = [
   {
     method: 'POST',
+    path: '/doc-spaces/:spaceId/transfers/exports',
+    source: 'apps/backend/src/modules/docspace/doc-transfer.controller.ts',
+    handler: 'createExport',
+    reason:
+      'Read delivery of currently authorized DocSpace contents. Private job/file writes only track delivery; every request and worker publication independently rechecks current read permission and requester/admin ownership. No source business resource is mutated.',
+  },
+  {
+    method: 'POST',
+    path: '/doc-spaces/:spaceId/transfers/exports/:jobId/retry',
+    source: 'apps/backend/src/modules/docspace/doc-transfer.controller.ts',
+    handler: 'retryExport',
+    reason:
+      'Recovery of the same independently authorized read delivery. Kind is checked as export; the separate import retry endpoint retains write scope. Private receipts do not grant access to source resources.',
+  },
+  {
+    method: 'POST',
     path: '/memory/projects/:id/recalls',
     source: 'apps/backend/src/modules/memory/memory.controller.ts',
     handler: 'recall',

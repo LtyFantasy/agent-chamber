@@ -44,4 +44,28 @@ describe('DocSearchDto', () => {
     expect(errors.some((e) => e.property === 'limit' && e.constraints?.max)).toBe(true);
     expect(errors.some((e) => e.property === 'offset' && e.constraints?.max)).toBe(true);
   });
+
+  describe('hintFormat（v1.102.0-dev，legacy hint 投影版本协商）', () => {
+    const validateHintFormat = async (hintFormat: unknown) => {
+      const dto = plainToInstance(DocSearchDto, { q: 'x', hintFormat });
+      return validate(dto);
+    };
+
+    it('缺省合法（省略 = 历史 v1 行为，DTO 不填默认值）', async () => {
+      const dto = plainToInstance(DocSearchDto, { q: 'x' });
+      expect(dto.hintFormat).toBeUndefined();
+      expect(await validate(dto)).toHaveLength(0);
+    });
+
+    it.each(['v1', 'v2'])('接受 %s', async (value) => {
+      expect(await validateHintFormat(value)).toHaveLength(0);
+    });
+
+    it('拒绝非法值（DTO 层 400；不落库、不透传到 service）', async () => {
+      for (const value of ['v3', 'V2', '', 2]) {
+        const errors = await validateHintFormat(value);
+        expect(errors.some((e) => e.property === 'hintFormat' && e.constraints?.isIn)).toBe(true);
+      }
+    });
+  });
 });

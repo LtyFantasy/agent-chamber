@@ -42,7 +42,7 @@ export class MonitoringController {
   @ApiOperation({
     summary: 'System overview',
     description:
-      'Read-only operational overview aggregated from existing tables (runners / seats / events / webhooks); no instrumentation; admin only',
+      'Read-only operational overview aggregated from existing tables (events / webhooks); no instrumentation; admin only',
   })
   @ApiResponse({ status: 200, description: 'System overview (SystemOverview DTO)' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })

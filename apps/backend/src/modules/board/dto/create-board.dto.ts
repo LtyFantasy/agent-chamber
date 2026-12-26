@@ -9,7 +9,7 @@ import {
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { Visibility, CreateBoardInput } from '@agent-chamber/shared';
+import { Visibility, CreateBoardInput, BOARD_DESCRIPTION_MAX_LENGTH } from '@agent-chamber/shared';
 import { CreateBoardListDto } from './create-board-list.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -23,7 +23,7 @@ export class CreateBoardDto implements CreateBoardInput {
   @IsOptional()
   @IsString()
   // v1.41 项目图例：description 升格为 board 图例（长 markdown，随 digest 全量送达），cap 20000
-  @MaxLength(20000)
+  @MaxLength(BOARD_DESCRIPTION_MAX_LENGTH)
   @ApiPropertyOptional({ description: 'Description', example: 'A description' })
   description?: string;
 

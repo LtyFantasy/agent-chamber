@@ -16,13 +16,29 @@ node_modules
 **/node_modules
 dist
 **/dist
-.next
-**/.next
+# The Connector has a Rust source module named dist. Keep its .rs files only.
+!packages/remote-connector/rust/src/dist
+packages/remote-connector/rust/src/dist/*
+!packages/remote-connector/rust/src/dist/*.rs
+**/target
+packages/remote-connector/rust/out
+**/__pycache__
+**/*.pyc
+**/.cache
+**/dist-new
+**/dist-prev
+**/dist-failed
+apps/web-next/next-env.d.ts
+# Include shadow/transfer outputs as well as the ordinary Next build directory.
+.next*
+**/.next*
 coverage
 .turbo
 **/.turbo
 *.tsbuildinfo
+**/*.tsbuildinfo
 .eslintcache
+**/.eslintcache
 
 # 版本控制与本地工具元数据
 .git
@@ -44,3 +60,6 @@ coverage
 # 必须写成 docs/*（排除子项）+ !docs/integrations（放行例外）
 docs/*
 !docs/integrations
+
+# The previous frontend remains available for host rollback only.
+/apps/web

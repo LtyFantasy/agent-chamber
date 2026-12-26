@@ -110,7 +110,8 @@ function normalizePath(controllerPrefix: string, decoratorPath: string): string 
   return '/' + segments.join('/').replace(/^\/+/, '');
 }
 
-const HTTP_METHOD_RE = /@(Get|Post|Patch|Put|Delete|Options|Head|All|Trace|Connect)\(\s*(?:'([^']*)'|"([^"]*)")?/;
+const HTTP_METHOD_RE =
+  /@(Get|Post|Patch|Put|Delete|Options|Head|All|Trace|Connect)\(\s*(?:'([^']*)'|"([^"]*)")?/;
 
 /**
  * 扫描全部 `src/**\/*.ts`（**不再限于 controller**）。
@@ -199,7 +200,7 @@ function keyOf(e: Pick<AgentScopeExemption, 'method' | 'path' | 'source' | 'hand
 }
 
 describe('API Key scope 豁免面 — 源码 ↔ 清单 双向相等', () => {
-  it('扫描到的 @AgentScope(\'read\') 集合 === 签入清单（多一个/少一个都红）', () => {
+  it("扫描到的 @AgentScope('read') 集合 === 签入清单（多一个/少一个都红）", () => {
     const scanned = scanAnnotations();
     const declared = AGENT_SCOPE_READ_EXEMPTIONS;
 
@@ -208,7 +209,10 @@ describe('API Key scope 豁免面 — 源码 ↔ 清单 双向相等', () => {
 
     const extraInSource = scanned
       .filter((a) => !declaredKeys.has(keyOf(a)))
-      .map((a) => `${a.locator} → ${keyOf(a)}（源码有标注但清单未登记：请在 config/agent-scope-exemptions.ts 登记并给出理由）`);
+      .map(
+        (a) =>
+          `${a.locator} → ${keyOf(a)}（源码有标注但清单未登记：请在 config/agent-scope-exemptions.ts 登记并给出理由）`,
+      );
     const staleInList = declared
       .filter((d) => !scannedKeys.has(keyOf(d)))
       .map((d) => `${keyOf(d)}（清单有登记但源码无对应标注：豁免已失效或被改写，请删除该条）`);
@@ -218,11 +222,13 @@ describe('API Key scope 豁免面 — 源码 ↔ 清单 双向相等', () => {
 
   it('豁免清单条数与源码标注数一致（显式快照：新增 POST 的 review 信号）', () => {
     expect(scanAnnotations()).toHaveLength(AGENT_SCOPE_READ_EXEMPTIONS.length);
-    expect(AGENT_SCOPE_READ_EXEMPTIONS).toHaveLength(5);
+    expect(AGENT_SCOPE_READ_EXEMPTIONS).toHaveLength(7);
   });
 
   it('每条豁免都写了理由（空理由 = 无效登记）', () => {
-    const missing = AGENT_SCOPE_READ_EXEMPTIONS.filter((e) => e.reason.trim().length < 20).map(keyOf);
+    const missing = AGENT_SCOPE_READ_EXEMPTIONS.filter((e) => e.reason.trim().length < 20).map(
+      keyOf,
+    );
     expect(missing).toEqual([]);
   });
 
@@ -274,6 +280,7 @@ const DECORATOR_REFERENCING_FILES: readonly string[] = [
   // 5 个读语义豁免端点（清单单源见 agent-scope-exemptions.ts）
   'apps/backend/src/modules/memory/memory.controller.ts',
   'apps/backend/src/modules/docspace/diagram.controller.ts',
+  'apps/backend/src/modules/docspace/doc-transfer.controller.ts',
   'apps/backend/src/modules/attachments/attachment.controller.ts',
   'apps/backend/src/modules/topic/topic.controller.ts',
   'apps/backend/src/modules/usage-stats/usage-events.controller.ts',
@@ -329,7 +336,8 @@ describe('decorator 引用者集合 — 新增引用者必须显式登记（M1 �
           // 排除注释行（避免误伤文档里的示例写法）
           const code = line.replace(/^\s*(\/\/|\*|\/\*).*$/, '');
           if (/\bAGENT_SCOPE_KEY\s*=/.test(code)) assignmentSites.push(`${rel}:${index + 1}`);
-          if (/SetMetadata\(\s*AGENT_SCOPE_KEY/.test(code)) setMetadataSites.push(`${rel}:${index + 1}`);
+          if (/SetMetadata\(\s*AGENT_SCOPE_KEY/.test(code))
+            setMetadataSites.push(`${rel}:${index + 1}`);
         });
     }
     // 只断言"处数与归属文件"，不钉行号（行号随注释增减漂移，钉死会让断言变成噪音源）

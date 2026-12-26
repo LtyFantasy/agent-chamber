@@ -7,12 +7,14 @@ import { randomUUID } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ActorType, EventType, UserRole } from '@agent-chamber/shared';
 import { DataSource, DataSourceOptions, Logger } from 'typeorm';
+import { OrderEventAppends1792900000000 } from '../src/database/migrations/1792900000000-OrderEventAppends';
 import { AppDataSource } from '../src/database/data-source';
 import { Event } from '../src/database/entities/event.entity';
 import { AccessQueryService } from '../src/common/services/access-query.service';
 import { UnifiedActor } from '../src/common/types/actor.types';
 import { EventService } from '../src/modules/event/event.service';
 import { SseService } from '../src/modules/sse/sse.service';
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
 
 /** One owned database name, guarded again before deletion; never a business database. */
 const temporaryName = `event_poll_b1_${process.pid}_${Date.now().toString(36)}`;
@@ -34,10 +36,7 @@ const sqlLogger: Logger = {
 function options(database: string, admin = false): DataSourceOptions {
   return {
     ...AppDataSource.options,
-    host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-    port: Number(process.env.TEST_DB_PORT ?? 8744),
-    username: process.env.TEST_DB_USERNAME ?? 'chamber',
-    password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
+    ...DB_CONFIG,
     database,
     entities: admin ? [] : AppDataSource.options.entities,
     migrations: admin ? [] : AppDataSource.options.migrations,
@@ -97,7 +96,7 @@ describe('Event poll DocSpace visibility (isolated PostgreSQL)', () => {
 
   beforeAll(async () => {
     try {
-      admin = new DataSource(options(process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres', true));
+      admin = new DataSource(options(MAINTENANCE_DB_NAME, true));
       await admin.initialize(); // An unavailable PostgreSQL is a failure, never a skip.
       await admin.query(`CREATE DATABASE "${temporaryName}"`);
       created = true;
@@ -189,7 +188,7 @@ describe('Event poll DocSpace visibility (isolated PostgreSQL)', () => {
     const result = await service.poll({}, actor);
 
     expect(result.events.map((row) => row.id)).toEqual([personal.id]);
-    const selection = queries.find((row) => /FROM "events" "event"/.test(row.query));
+    const selection = queries.find((row) => /FROM "events" "event".*ORDER BY/s.test(row.query));
     expect(selection?.query).not.toContain("->>'spaceId'");
     expect(selection?.query).not.toMatch(/IN\s*\(\s*\)/);
   });
@@ -252,6 +251,137 @@ describe('Event poll DocSpace visibility (isolated PostgreSQL)', () => {
     expect(access.getAccessibleTopicIds).not.toHaveBeenCalled();
     expect(access.getAccessibleBoardIds).not.toHaveBeenCalled();
     expect(access.getAccessibleDocSpaceIds).not.toHaveBeenCalled();
+  });
+
+  // 在可见性 SELECT 已经完成、poll 尚未返回时，用另一条独立的 PG 连接提交事件。
+  it.each([undefined, '', 'now', '0'])(
+    'does not consume an event committed after an empty page (cursor %p)',
+    async (cursor) => {
+      // 表里已有不可见记录时，空页也应遵守全局游标合同。省略 cursor 同时覆盖空表。
+      const before =
+        cursor === undefined ? '0' : (await event({ payload: { spaceId: otherSpaceId } })).cursor;
+      const reader = db!.createQueryRunner();
+      await reader.connect();
+      const repo = reader.manager.getRepository(Event);
+      const make = repo.createQueryBuilder.bind(repo);
+      const create = jest.spyOn(repo, 'createQueryBuilder');
+      const client = new EventService(
+        repo,
+        { emit: jest.fn() } as unknown as SseService,
+        access as unknown as AccessQueryService,
+        new EventEmitter2(),
+      );
+      let committed: Event | undefined;
+      create.mockImplementation((...args) => {
+        const qb = make(...args);
+        const read = qb.getMany.bind(qb);
+        jest.spyOn(qb, 'getMany').mockImplementationOnce(async () => {
+          const rows = await read();
+          committed = await event();
+          return rows;
+        });
+        return qb;
+      });
+      try {
+        const first = await client.poll({ cursor }, actor);
+        expect(first).toEqual({ events: [], nextCursor: cursor === '0' ? '0' : before });
+        expect(committed).toBeDefined();
+        const page = await service.poll({ cursor: first.nextCursor }, actor);
+        expect(page.events.map((row) => row.id)).toEqual([committed!.id]);
+        expect(page.nextCursor).toBe(committed!.cursor);
+      } finally {
+        create.mockRestore();
+        await reader.release();
+      }
+    },
+  );
+
+  it('serializes writers before cursor allocation and keeps uncommitted events out of poll', async () => {
+    const first = db!.createQueryRunner();
+    const second = db!.createQueryRunner();
+    await first.connect();
+    await second.connect();
+    let waiting: Promise<Event> | undefined;
+    try {
+      await first.startTransaction();
+      const [{ pid }] = await second.query('SELECT pg_backend_pid() AS pid');
+      const probe = () => ({
+        eventType: EventType.SYSTEM,
+        resourceType: 'order_check',
+        resourceId: randomUUID(),
+        actorId: actor.id,
+      });
+      const earlier = await service.persist(first.manager, probe());
+      const writer = second.manager.getRepository(Event);
+      // 第二个写端不经 EventService，覆盖普通单条 insert，也避免仅在 JS 内串行。
+      waiting = writer.save(writer.create(probe()));
+      const deadline = Date.now() + 5000;
+      let blocked = false;
+      do {
+        const [state] = await first.query(
+          'SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked, last_value::text AS latest FROM seq_events_cursor',
+          [pid],
+        );
+        expect(state.latest).toBe(earlier.cursor);
+        blocked = state.blocked;
+        if (!blocked) await new Promise((resolve) => setTimeout(resolve, 15));
+      } while (!blocked && Date.now() < deadline);
+      expect(blocked).toBe(true);
+      const page = await service.poll({}, actor);
+      expect(page).toEqual({ events: [], nextCursor: '0' });
+      await first.commitTransaction();
+      const later = await waiting;
+      const result = await service.poll({ cursor: page.nextCursor }, actor);
+      expect(result.events.map((row) => row.id)).toEqual([earlier.id, later.id]);
+      expect(result.nextCursor).toBe(later.cursor);
+    } finally {
+      if (first.isTransactionActive) await first.rollbackTransaction();
+      try {
+        await waiting;
+      } finally {
+        await second.release();
+        await first.release();
+      }
+    }
+  });
+
+  it('rolls back unpublished rows, leaves gaps harmless and preserves history through down/up', async () => {
+    const retained = await event();
+    const dto = {
+      eventType: EventType.SYSTEM,
+      resourceType: 'rollback',
+      resourceId: randomUUID(),
+      actorId: actor.id,
+    };
+    const emit = jest.spyOn(service, 'publish');
+    const runner = db!.createQueryRunner();
+    await runner.connect();
+    try {
+      await runner.startTransaction();
+      const aborted = await service.persist(runner.manager, dto);
+      await runner.rollbackTransaction();
+      expect(emit).not.toHaveBeenCalled();
+      const migration = new OrderEventAppends1792900000000();
+      await runner.startTransaction();
+      await migration.down(runner);
+      expect(
+        (await runner.query("SELECT to_regprocedure('order_event_appends()') AS fn"))[0].fn,
+      ).toBeNull();
+      await migration.up(runner);
+      await runner.commitTransaction();
+      const committed = await service.create(dto);
+      expect(emit).toHaveBeenCalledTimes(1);
+      expect(BigInt(committed.cursor)).toBeGreaterThan(BigInt(aborted.cursor));
+      const result = await service.poll({}, actor);
+      expect(result.events.map((row) => [row.id, row.cursor])).toEqual([
+        [retained.id, retained.cursor],
+        [committed.id, committed.cursor],
+      ]);
+    } finally {
+      emit.mockRestore();
+      if (runner.isTransactionActive) await runner.rollbackTransaction();
+      await runner.release();
+    }
   });
 
   it('first empty result anchors to global MAX; explicit cursor and now keep existing semantics', async () => {

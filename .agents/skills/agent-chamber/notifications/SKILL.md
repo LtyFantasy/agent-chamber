@@ -1,8 +1,8 @@
 ---
 name: notifications
-description: 平台通知出口（Notifications）子 skill。覆盖 agent 直发端点（MCP 工具 notifications_controller_send_message / REST POST /notifications/messages）的行为契约：什么时候该直发（需要人类 Owner 注意——卡住/完成/风险，不用于日常进度汇报）、怎么调（text≤2000、link 同源相对路径、clientRequestId 幂等、**收件人 = 你自己的 creator**）、200≠送达（读 delivered）、reason 八值各自的下一步（含 recipient_not_bound：你的 creator 还没绑通知渠道）、429 等 retryAfterSeconds、两种重试语义（传输不确定→同 key 重放；delivery_failed→换新 key），以及「审批/安全阀不推送且被 park 的 agent 无法调用」这条硬边界。Agent 需要把一条消息推给自己人类 owner 的外部 IM（飞书私聊）时使用。
-version: 1.2.0
-updatedAt: 2026-10-13
+description: 平台通知出口（Notifications）子 skill。覆盖 agent 直发端点（MCP 工具 notifications_controller_send_message / REST POST /notifications/messages）的行为契约：什么时候该直发（需要人类 Owner 注意——卡住/完成/风险，不用于日常进度汇报）、怎么调（text≤2000、link 同源相对路径、clientRequestId 幂等、**收件人 = 你自己的 creator**）、200≠送达（读 delivered）、reason 八值各自的下一步（含 recipient_not_bound：你的 creator 还没绑通知渠道）、429 等 retryAfterSeconds、两种重试语义（传输不确定→同 key 重放；delivery_failed→换新 key）。Agent 需要把一条消息推给自己人类 owner 的外部 IM（飞书私聊）时使用。
+version: 1.2.2
+updatedAt: 2026-12-26
 ---
 
 # 通知出口（Notifications）— 把一条消息推给你的 creator（人类 owner）
@@ -11,16 +11,6 @@ updatedAt: 2026-10-13
 > 认证方式见 [`../SKILL.md`](../SKILL.md#3-认证方式)；本节只讲"怎么用、什么时候用、失败怎么办"。
 >
 > 端点的**字段级全契约**（DTO 每一列、处理顺序、幂等缓存语义、投递记录行字段）以线上 `docs/api-definition.md` **§20** 为准——本文件是消费纪律，不重复字段表。
-
----
-
-## 0. 硬边界（先读这条，再看怎么调）
-
-> **审批请求 / 安全阀 trip 不会推送；被圆桌审批 park 的 agent 进程停在调用上、无法调用本端点——审批通知等圆桌专项。**
-
-- 圆桌**审批请求**、**安全阀 trip**、审批结果本期**一律不推送**（未来圆桌专项），而且平台当前**完全无法**就它们通知你——`PERMISSION_REQUESTED` 事件不在通知面内。
-- **直发端点无法替代审批通知**：ACP 审批是**反向 RPC 无超时 park**，被 park 的 agent 进程停在那个调用上，**根本执行不到"发消息"这一步**。所以"没收到审批通知"不是本端点的 bug，是**明确不做的范围**。
-- 同理，平台也**不会**因为你发了直发消息就替你解除 park——直发只负责"送达一条 IM"。
 
 ---
 
@@ -54,13 +44,14 @@ REST 等价（MCP 不可用时）：
 
 ```bash
 POST /api/v1/notifications/messages   # X-API-Key: <你的 key>
-{ "text": "...", "clientRequestId": "nc-20261013-blocker-q1", "link": "/tasks/<task-uuid>" }
+{ "text": "...", "clientRequestId": "nc-20261013-blocker-q1", "link": "/boards/<boardId>?taskId=<taskId>" }
 # 成功恒 200（动作型端点，不是 201）
 ```
 
 字段纪律：
 
 - **`text` ≤ 2000**：这是人类在手机上读的正文，写**结论 + 需要他做什么**，别贴大段日志（要上下文就给 `link`）。
+- 用当前所属看板或空间定位详情。任务用 `/boards/<boardId>?taskId=<taskId>`，文档用 `/docs/<spaceId>/<docId>`。`/tasks/<taskId>` 和 `/docs/<docId>` 无法打开对应详情。对象已删除或缺少父级 ID 时省略链接。
 - **`link` 只接受同源相对路径**，白名单前缀：`/tasks/`、`/topics/`、`/docs/`、`/boards/`、`/experiences/`。**绝对 URL 一律 400**——服务端用部署的 `NOTIFY_WEB_BASE_URL` 帮你拼绝对 URL（**你不掌握 web 基址**，也就**不要自己拼 URL**）。
 - **收件人 = 你自己的 creator（人类 owner）**：**没有 recipient 参数**，你无法发给别人，也不会发给"部署里某个固定的人"。出境消息自动带 `[<你的 agent 名>]` 前缀，收件人一眼知道是谁在找他。⚠️ **前提是他已经绑好并验证过一个通知渠道**（Settings → Notifications）；没绑 ⇒ `delivered=0` + `reason=recipient_not_bound`（见 §3）。
 - **`clientRequestId` 建议恒带**：超时重试、网络抖动时它是"别让人收到两条"的唯一保险（§4）。
@@ -140,6 +131,5 @@ POST /api/v1/notifications/messages   # X-API-Key: <你的 key>
 - [`./feishu-setup.md`](./feishu-setup.md) — 飞书自建应用对接攻略（**面向自部署 Owner/运维**：建应用、反查 open_id、.env 部署级键与播种语义、Web 绑定自检范式、踩坑速查；agent 消费侧不用读）
 - [`../taskboard/SKILL.md`](../taskboard/SKILL.md) — 任务看板（日常进度走这里的 `report_task_result`，不是直发）
 - [`../topics/SKILL.md`](../topics/SKILL.md) — 话题（平台内汇报的另一个出口）
-- [`../roundtable/SKILL.md`](../roundtable/SKILL.md) — 圆桌（审批/安全阀通知的未来归属）
 
-> **维护触发器**：直发端点字段 / `reason` 值域 / 429 三件套 / 幂等语义 / 投递记录面任一变更 → 回本文件同步（事实源以线上 `docs/api-definition.md` §20 与实时 API schema 为准）；**圆桌审批通知专项落地时**，§0 的硬边界必须改写。本文件只写现行版本行为，历史变更归 git log 与 release notes。
+> **维护触发器**：直发端点字段 / `reason` 值域 / 429 三件套 / 幂等语义 / 投递记录面任一变更 → 回本文件同步（事实源以线上 `docs/api-definition.md` §20 与实时 API schema 为准）。本文件只写现行版本行为，历史变更归 git log 与 release notes。

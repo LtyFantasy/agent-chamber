@@ -153,7 +153,6 @@ import { Message } from '../src/database/entities/message.entity';
 import { DocSpace } from '../src/database/entities/doc-space.entity';
 import { Doc } from '../src/database/entities/doc.entity';
 import { DocSection } from '../src/database/entities/doc-section.entity';
-import { MemoryNomination } from '../src/database/entities/memory-nomination.entity';
 import { MemoryProject } from '../src/database/entities/memory-project.entity';
 import { JwtStrategy } from '../src/modules/auth/jwt.strategy';
 import { ApiKeyAuthService } from '../src/common/services/api-key-auth.service';
@@ -193,15 +192,8 @@ import { EngineHealthTracker } from '../src/modules/memory/engine-health-tracker
 // ⑯ 的断言面：告警通道 = notify `system_alert` 端口（卡 5e6cb000 拆掉 Topic 通道后）
 import { NotifyOrchestrator } from '../src/modules/notifications/notify-orchestrator.service';
 import type { MemoryConfig } from '../src/config/memory.config';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其它套件） */
 const JWT_SECRET = 'memory-e2e-secret';
@@ -239,6 +231,8 @@ function makeMemoryConfig(): MemoryConfig {
     // 不到"连续 2 次成功"的恢复判据。恢复用例改由**一次成功调用**驱动——那正是探针关闭时的
     // A 臂恢复判据（见 tracker 的事件转移表 `callOk` 行）。探针路本身由 tracker/probe 单测覆盖。
     healthProbeEnabled: false,
+    // Preserve default automatic bootstrap behavior; the dedicated pause gate supplies false explicitly.
+    startupRecoveryEnabled: true,
     warnings: [],
   };
 }
@@ -319,6 +313,13 @@ class ScriptedEngine implements MemoryEngine {
     return this.inner.nominate(target, input) as never;
   }
 
+  /** Stored-proof port is forwarded independently from scripted nomination outcomes. */
+  inspectStoredAdmission(
+    target: Parameters<MemoryEngine['inspectStoredAdmission']>[0],
+    input: Parameters<MemoryEngine['inspectStoredAdmission']>[1],
+  ) {
+    return this.inner.inspectStoredAdmission(target, input);
+  }
   inspectNomination(target: never, input: never): never {
     return this.inner.inspectNomination(target, input) as never;
   }
@@ -374,8 +375,16 @@ class ScriptedEngine implements MemoryEngine {
   // 当场编译红（jest-e2e 的 ts-jest 未关 diagnostics）。若某个用例需要读面的失败面
   // （如 snapshot_stale），走 FakeEngine 自身的游标语义或另加一次性钩子——**别**把故障开关
   // 塞进 FakeEngine。
-  getGraphView(target: never, query: never): never {
-    return this.inner.getGraphView(target, query) as never;
+  getGraphView(...args: Parameters<MemoryEngine['getGraphView']>) {
+    return this.inner.getGraphView(...args);
+  }
+
+  getGroupDirectory(...args: Parameters<MemoryEngine['getGroupDirectory']>) {
+    return this.inner.getGroupDirectory(...args);
+  }
+
+  getGroupView(...args: Parameters<MemoryEngine['getGroupView']>) {
+    return this.inner.getGroupView(...args);
   }
 
   getMemoryView(target: never, memoryId: never, query: never): never {
@@ -655,7 +664,7 @@ class MemoryE2eModule {}
   requestId: string;
 }
 
-describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行）', () => {
+describeDb('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行）', () => {
   let app: INestApplication;
   /** 未配引擎的第二个 app（**双组形状的第二组**：本地读 200 / 引擎动词 503） */
   let appWithoutEngine: INestApplication;
@@ -663,7 +672,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
   let appWithProvisioning: INestApplication;
   let ds: DataSource;
   let jwtService: JwtService;
-  let dbAvailable = false;
 
   /** 主 actor（fixture 的创建者；同时是项目 creator ⇒ 治理观察者） */
   let agentAId: string;
@@ -671,7 +679,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
   /** 外部 actor（非创建者、非成员 ⇒ 用于负向权限用例） */
   let agentBId: string;
   let agentBKey: string;
-  let agentBOwnerId: string;
 
   /**
    * 系统告警端口的 spy 替身（⑯ 的断言面）。
@@ -713,8 +720,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     doc: '',
     docSection: '',
   };
-
-  const testStartedAt = new Date();
 
   // ─── HTTP 助手 ───────────────────────────────────────────────────
 
@@ -997,8 +1002,8 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     try {
       await ds.initialize();
     } catch (err) {
-      console.warn(`[memory e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
+      // A migration-backed gate must fail on unavailable PG; counting early-return tests as green hides missing evidence.
+      throw new Error(`Memory E2E PostgreSQL unavailable: ${(err as Error).message}`);
     }
 
     // 表必须在（迁移链产物）——缺表即环境未跑迁移，显式失败而非静默跳过
@@ -1014,14 +1019,12 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
       'memory_projects',
       'memory_recall_events',
     ]);
-    dbAvailable = true;
 
     // ── 身份夹具先建（话题/看板/文档的 creator）──
     const agentA = await createAgentWithKey(1);
     agentAId = agentA.agentId;
     agentAKey = agentA.apiKey;
     const agentBOwner = await createHuman(UserRole.EDITOR, 2, 'OtherOwner');
-    agentBOwnerId = agentBOwner;
     const agentB = await createAgentWithKey(3, agentBOwner);
     agentBId = agentB.agentId;
     agentBKey = agentB.apiKey;
@@ -1109,7 +1112,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
   }, 180000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (app) await app.close();
     if (appWithoutEngine) await appWithoutEngine.close();
     if (appWithProvisioning) await appWithProvisioning.close();
@@ -1178,8 +1180,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     let projectId = '';
 
     it('本地数据端点照常 200：创建项目（engine=none）+ 列表 + 详情', async () => {
-      if (!dbAvailable) return;
-
       const createdRes = await req(appWithoutEngine, agentAKey)
         .post('/memory/projects')
         .send({
@@ -1213,8 +1213,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('引擎动词 503 + 结构化 reason=not_configured（**全局未配**，非本项目未绑）', async () => {
-      if (!dbAvailable) return;
-
       const res = await nominate(projectId, claim(`no-engine-${RUN}`), appWithoutEngine, agentAKey);
       expect(res.status).toBe(503);
       expect(res.body.code).toBe(ErrorCode.MEMORY_UNAVAILABLE);
@@ -1223,8 +1221,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('召回 503（引擎动词组）+ 落一行遥测（unavailable）', async () => {
-      if (!dbAvailable) return;
-
       const before = (await ds.query(
         `SELECT count(*)::int AS n FROM memory_recall_events WHERE project_id = $1`,
         [projectId],
@@ -1251,8 +1247,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
 
   describe('② 引擎已配但本项目未绑', () => {
     it('nominate 503 + reason=project_engine_unbound（与 not_configured 分码）', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject({ engine: 'none' });
       const res = await nominate(projectId, claim(`unbound-${RUN}`));
       expect(res.status).toBe(503);
@@ -1271,8 +1265,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     const token = `chain-${RUN}`;
 
     it('提名 ⇒ 201 committed（采纳 ids / contentTruncated / hint）', async () => {
-      if (!dbAvailable) return;
-
       projectId = await createProject();
       const res = await nominate(projectId, claim(token));
       expect(res.status).toBe(201);
@@ -1308,8 +1300,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('幂等：同 clientRequestId 重发返回首次结果（replay=true，无二次形成）', async () => {
-      if (!dbAvailable) return;
-
       const key = `idem-${RUN}`;
       const first = await nominate(projectId, claim(`idem-a-${RUN}`, { clientRequestId: key }));
       expect(first.status).toBe(201);
@@ -1330,8 +1320,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('召回：全字段契约 + 信任框信封 + emptyReason=none', async () => {
-      if (!dbAvailable) return;
-
       const res = await req(app, agentAKey)
         .post(`/memory/projects/${projectId}/recalls`)
         .send({ query: token, contextIdentity: `ctx-${RUN}`, contextEpoch: 1 });
@@ -1399,8 +1387,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('召回 score 端到端透传：引擎给 5 ⇒ 响应 5（不是 fake 的常量 1）', async () => {
-      if (!dbAvailable) return;
-
       // 自造项目 + 真实提名：钩子拿到的 items 必须是本项目 committed 记忆的**真实条目**
       // （memory_id 能映射到账本行——见 ScriptedEngine.recall 的写法铁律）
       const token5 = `score5-${RUN}`;
@@ -1435,8 +1421,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('零结果 ⇒ emptyReason=no_matches（200 不是错误）', async () => {
-      if (!dbAvailable) return;
-
       const res = await req(app, agentAKey)
         .post(`/memory/projects/${projectId}/recalls`)
         .send({ query: `绝不存在-${RUN}`, contextIdentity: `ctx2-${RUN}`, contextEpoch: 1 });
@@ -1447,8 +1431,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('contextEpoch 超平台护栏（1e9）⇒ **DTO 400**，不到引擎（引擎 alpha.4 起已放宽，护栏仍刻意保留）', async () => {
-      if (!dbAvailable) return;
-
       // 1e9 是**平台主动保留的护栏**（不是引擎当前的运行时限制）：alpha.3 时代引擎会拒 >1e9
       // （1e9 → 200、1e9+1 → 400），alpha.4 起引擎已放宽到 JS 安全整数（FEEDBACK-10 已修复）；
       // 平台仍卡 1e9，因为 epoch 的语义是"同一 identity 下的第几轮"——拿绝对时间当 epoch 恒为误用，
@@ -1498,8 +1480,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('账本详情：完整投影 + 正文只在详情（select:false 显式取）+ 摘要可读', async () => {
-      if (!dbAvailable) return;
-
       const ledgerRows = (await ds.query(
         `SELECT id FROM memory_nominations WHERE project_id = $1 AND formation_state = 'committed' ORDER BY created_at ASC LIMIT 1`,
         [projectId],
@@ -1539,8 +1519,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     let ledgerId = '';
 
     it('来源可见（B 的话题仍为 open）：召回命中 + 详情 200 + 账本 full', async () => {
-      if (!dbAvailable) return;
-
       projectId = await createProject();
       const res = await nominate(
         projectId,
@@ -1616,8 +1594,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('自由正文（contentOverride 写路径）：摘要**不被吞**（真实库 + 真实 HTTP 回归）', async () => {
-      if (!dbAvailable) return;
-
       // `content` 的第二条一等公民写路径：客户端自由正文（无模板头、无摘录锚点）。
       // 曾经"按固定行数跳头部"会把单行正文吞成空摘要、多行丢掉前两行——本用例在真库里钉住。
       const projectId = await createProject();
@@ -1641,8 +1617,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('话题转私密（撤权）⇒ 召回过滤 + 账本降级 + 详情 404（**三处同源**）', async () => {
-      if (!dbAvailable) return;
-
       // 撤权动作：把 B 的话题从 open 变 private（AccessQueryService 的白名单随之不再包含它）
       await ds.query(`UPDATE topics SET settings = $2::jsonb WHERE id = $1`, [
         fx.topicOther,
@@ -1707,8 +1681,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('moved：来源 doc 的 contentHash 变化后 sources[].moved=true（message 恒 false）', async () => {
-      if (!dbAvailable) return;
-
       const docToken = `doc-${RUN}`;
       const project = await createProject();
       const res = await nominate(
@@ -1765,8 +1737,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('reviewDue：review_at 已到 ⇒ true（仅提醒，不改变可见性）', async () => {
-      if (!dbAvailable) return;
-
       const token = `review-${RUN}`;
       const project = await createProject();
       const past = new Date(Date.now() - 60_000).toISOString();
@@ -1801,8 +1771,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('达成：新主张 committed ⇒ correct ⇒ 旧行 superseded；current 视图不再命中旧主张', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const oldToken = `corr-old-${RUN}`;
       const newToken = `corr-new-${RUN}`;
@@ -1859,8 +1827,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('未达成（no_memory）：新行 withdrawn + 清 ids ⇒ **同一 old 可再次更正**（唯一位释放）', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const oldToken = `corr-release-${RUN}`;
       const oldRes = await nominate(project, claim(oldToken));
@@ -1910,8 +1876,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('链接失败（correct 被引擎拒）⇒ 201 + correctionLinkFailure + correction_link_pending；retry 续跑后 superseded', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const oldRes = await nominate(project, claim(`corr-link-old-${RUN}`));
       expect(oldRes.status).toBe(201);
@@ -1969,8 +1933,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('预检：旧行非 active / 已有有效更正行 ⇒ 409；跨项目旧行 ⇒ 404', async () => {
-      if (!dbAvailable) return;
-
       const projectA = await createProject();
       const projectB = await createProject();
       const committed = await nominate(projectA, claim(`corr-pre-${RUN}`));
@@ -2008,8 +1970,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
 
   describe('⑥ 恢复三通道', () => {
     it('非终态（deferred）⇒ 202；GET 零副作用；retry 同 key 续跑 ⇒ 201', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const token = `resume-${RUN}`;
 
@@ -2071,8 +2031,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('recover：只扫"未收敛且不在排除集"的行（config_invalid 恒错行不重发）', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
 
       // X：deferred ⇒ submitted（可自愈）
@@ -2148,8 +2106,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('客户端超时 ⇒ unknown + 202（§7 第 10 行：**非终态**，同 key 重发）；连接未达 ⇒ failed + 503', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
 
       // ① 客户端超时：**无回执** ⇒ unknown（Hument 终态但 Chamber 不可恢复）+ same_key_resend
@@ -2213,8 +2169,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     ])(
       '409 admission_cause=%s ⇒ 409/14005 + %s；data/详情 full 档/遥测三处同值',
       async (cause, hintCode) => {
-        if (!dbAvailable) return;
-
         const project = await createProject();
         const requestId = `req-${cause}-${RUN}`;
         scriptAdmissionFailure(cause, requestId);
@@ -2261,9 +2215,7 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
       },
     );
 
-    it('200 终拒回执 ⇒ 409 rejected_hub_manual + data.engineDiagnostics 三字段（证据）', async () => {
-      if (!dbAvailable) return;
-
+    it('200 终拒回执 ⇒ 409 retry_rejected_confirmation_required + data.engineDiagnostics 三字段（证据）', async () => {
       const project = await createProject();
       scriptedEngine.next = {
         ok: true,
@@ -2290,7 +2242,7 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
         engineDiagnostics?: Record<string, unknown>;
       }>;
       expect(body.data.formationState).toBe('rejected');
-      expect(body.data.hintCode).toBe('rejected_hub_manual');
+      expect(body.data.hintCode).toBe('retry_rejected_confirmation_required');
       expect(body.data.engineDiagnostics).toEqual({
         engineReasonCode: 'provider_rejected',
         errorDetail: 'provider_decision_evidence_missing',
@@ -2317,8 +2269,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('correct 撞 prefix_unresolved ⇒ 撤回语义文案 + 新行 withdrawn / 旧行 active', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const seeded = await nominate(project, claim(`corr-old-${RUN}`));
       expect(seeded.status).toBe(201);
@@ -2350,8 +2300,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('replay 一致性：同 clientRequestId 的 409 回放**不调引擎**且诊断与首次相同', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const clientRequestId = `replay-diag-${RUN}`;
       scriptAdmissionFailure('quota_exceeded', `req-replay-${RUN}`);
@@ -2395,8 +2343,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('quota 动作闭环：同 key POST 只回放；retry 本行才真正续跑（201）', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const clientRequestId = `quota-loop-${RUN}`;
       scriptAdmissionFailure('quota_exceeded', `req-quota-${RUN}`);
@@ -2440,8 +2386,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
 
   describe('⑦ engineDataSuspect', () => {
     it('引擎返回本项目映射不到的条目（有 committed、无在途行）⇒ engineDataSuspect=true', async () => {
-      if (!dbAvailable) return;
-
       const workspace = `ws-shared-${RUN}`;
       const projectA = await createProject({ engineWorkspaceId: workspace });
       // 引擎侧共享同一个 workspace，但平台身份 claim 是**四列**唯一：换 actor 避免新
@@ -2472,8 +2416,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('本项目存在在途行 ⇒ 不喊狼来了（engineDataSuspect=false）', async () => {
-      if (!dbAvailable) return;
-
       const workspace = `ws-shared-${RUN}`; // 与上一用例同一 workspace（复用同一条 M1）
       const projectC = await createProject({
         engineWorkspaceId: workspace,
@@ -2511,8 +2453,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
 
   describe('⑧ 两 403 文案分开', () => {
     it('项目级无写权限：403 + 「无本项目写权限」（不泄露来源细节）', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject(); // 绑定 A 的话题
       // B 不是该话题的创建者/参与方 ⇒ 无写权限（TopicPolicy write）
       const res = await nominate(project, claim(`forbidden-b-${RUN}`), app, agentBKey);
@@ -2522,8 +2462,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('来源级无权：403 + 「source_refs[i] 无权读取或不存在」（下标级指认）', async () => {
-      if (!dbAvailable) return;
-
       // B 的**私密**话题（A 完全无权）：来源回取必须用提名者权限，故必 403
       const topicPrivate = (await ds.query(
         `INSERT INTO topics (title, creator_id, settings) VALUES ($1, $2, $3::jsonb) RETURNING id`,
@@ -2550,8 +2488,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('项目级无管理权限：PATCH 403（更新=权限变更；**不是 409**——无权不是状态冲突）', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject(); // creator=A，绑定 A 的话题
       // B 非 creator、非 admin、无任何绑定写权限 ⇒ 403/PERMISSION_DENIED
       const res = await req(app, agentBKey)
@@ -2607,8 +2543,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     }
 
     it('invited 参与者绑定 private topic ⇒ 201（不再 400）；改绑同 topic ⇒ 200', async () => {
-      if (!dbAvailable) return;
-
       const topic = await createTopic(agentBId, 'private');
       await addParticipant(topic, agentAId, ParticipantStatus.INVITED);
 
@@ -2629,8 +2563,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('active 参与者同样通过（白名单口径 = invited + active）', async () => {
-      if (!dbAvailable) return;
-
       const topic = await createTopic(agentBId, 'private');
       await addParticipant(topic, agentAId, ParticipantStatus.ACTIVE);
 
@@ -2640,8 +2572,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('非参与者仍 400（指名字段 + 可读要求）', async () => {
-      if (!dbAvailable) return;
-
       // A 的 private topic：B 既非创建者也无 participant 行
       const topic = await createTopic(agentAId, 'private');
 
@@ -2655,8 +2585,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('left（已离开）不算参与者 ⇒ 400（白名单只认 invited/active）', async () => {
-      if (!dbAvailable) return;
-
       const topic = await createTopic(agentBId, 'private');
       await addParticipant(topic, agentAId, ParticipantStatus.LEFT);
 
@@ -2676,8 +2604,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
 
   describe('⑨ 返修补测', () => {
     it('已绑引擎的项目 PATCH 仅改 name ⇒ 200，且三个引擎绑定列不变', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const before = (await ds.query(
         `SELECT engine, engine_workspace_id, engine_actor_id, engine_credential_ref
@@ -2722,8 +2648,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('withdrawn 行不可续跑：retry ⇒ 409（否则会写回 ids，击穿 withdrawn ⇒ ids 空）', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       const oldRes = await nominate(project, claim(`withdrawn-retry-${RUN}`));
       const oldLedgerId = (oldRes.body as Envelope<{ ledgerId: string }>).data.ledgerId;
@@ -2764,8 +2688,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('系统态写入不顶 updated_at：recover 推进 formation_state 但 updated_at 不变', async () => {
-      if (!dbAvailable) return;
-
       const project = await createProject();
       scriptedEngine.next = {
         ok: true,
@@ -2811,8 +2733,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
 
   describe('⑩ alias（内容级去重：镜像 canonical 行 / ids 恒空 / 召回不重复）', () => {
     it('canonical committed ⇒ alias 镜像 committed（201）：ids 恒空 + canonical 提名 id 落库 + 召回只映射 canonical 行', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject();
       const token = `alias-${RUN}`;
 
@@ -2916,8 +2836,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('canonical 尚未收敛 ⇒ alias 镜像**当前态**（非终态也落库、也随其进扫描集）', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject();
       const token = `alias-inflight-${RUN}`;
 
@@ -2963,8 +2881,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('canonical 不在本项目（共享 workspace 的邻项目）⇒ alias 落 conflict（409，不猜不建影子行）', async () => {
-      if (!dbAvailable) return;
-
       // 同 workspace 的两个项目：引擎侧内容级去重是**按 workspace** 的，故邻项目先形成的那条记忆
       // 对后者的同内容提名就是 canonical——但它的账本行**不在本项目** ⇒ §7 的 conflict 分支。
       const workspace = `ws-alias-shared-${RUN}`;
@@ -3007,8 +2923,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
 
   describe('⑪ 更正目标落库（续跑同参）', () => {
     it('显式非主目标 + 中断续跑 ⇒ 续跑打到 mem2（不是旧行主记忆 mem1），且目标落在列上', async () => {
-      if (!dbAvailable) return;
-
       // 同 workspace 的两个项目：mem2 必须**真实存在于引擎**，但又不能落进项目 A 的
       // `engine_memory_ids` 映射（否则 mem2 会同时映射到两行 ⇒ 映射 fail-closed 剔除它，
       // 断言面反而看不到它）。故 mem2 借邻项目 B 形成。
@@ -3138,8 +3052,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('落库目标为空（列后加的旧行）⇒ 续跑回落到旧行主记忆（末级兜底，不因新列 409）', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject();
       const oldToken = `ct-fallback-old-${RUN}`;
       const newToken = `ct-fallback-new-${RUN}`;
@@ -3194,8 +3106,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     };
 
     it('新项目默认 retainQueryText=true，召回后 query_text 落**原文**（摘要照旧）', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject();
       const token = `qt-on-${RUN}`;
 
@@ -3221,8 +3131,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('PATCH retainQueryText=false 后再召回 ⇒ 新行 query_text 为 NULL，**历史行不被回改**', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject();
       const before = `qt-before-${RUN}`;
       const after = `qt-after-${RUN}`;
@@ -3254,8 +3162,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('**零 API 读取面**：项目投影只有开关、召回响应不回显 query 原文', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject();
       const token = `qt-noleak-${RUN}`;
 
@@ -3309,8 +3215,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     }
 
     it('① 全缺三键 ⇒ 自动注册：响应 + **DB 行**三列 = 派生三键，且替身只收到 slug', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-auto-${RUN}`;
       const res = await autoCreate(slug);
 
@@ -3365,8 +3269,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('② 自动注册出来的三键能流过 engineTarget：nominate ⇒ committed ⇒ recall 命中', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-chain-${RUN}`;
       const created0 = await autoCreate(slug);
       expect(created0.status).toBe(201);
@@ -3396,8 +3298,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('③ 三键全显式 ⇒ 手工老路，**零注册调用**（替身被调即抛错）', async () => {
-      if (!dbAvailable) return;
-
       scriptedProvisioning.throwOnCall = true;
       const slug = `prov-explicit-${RUN}`;
       const res = await req(appWithProvisioning, agentAKey)
@@ -3425,8 +3325,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('④ 三键**部分缺** ⇒ 400 指名字段（替身零调用；不猜测缺的那一列）', async () => {
-      if (!dbAvailable) return;
-
       scriptedProvisioning.throwOnCall = true;
       const res = await autoCreate(`prov-partial-${RUN}`, { engineWorkspaceId: `ws-only-${RUN}` });
 
@@ -3444,8 +3342,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('⑤ 注册失败 ⇒ 503 + data.reason，且 **DB 无行**（provision 早于 save）', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-fail-${RUN}`;
       scriptedProvisioning.next = {
         ok: false,
@@ -3477,8 +3373,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('⑥ 未启用自助开通的 app（token=null）⇒ 全缺三键仍是 400（现状语义不变）', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-null-${RUN}`;
       const res = await req(appWithoutEngine, agentAKey)
         .post('/memory/projects')
@@ -3503,8 +3397,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('⑦ slug 预检**先于** provision ⇒ 同名已占用时 409 且替身零调用（Hub 不留孤儿）', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-dup-${RUN}`;
       // 先占位（engine=none ⇒ 不走注册；同一 slug）
       const first = await req(appWithProvisioning, agentAKey)
@@ -3528,8 +3420,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('⑧ 自动注册把**展示名**交给 Hub（mock 收到 displayName = DTO 的 name）', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-name-${RUN}`;
       const res = await autoCreate(slug); // autoCreate 的 name = `prov ${slug}`
       expect(res.status).toBe(201);
@@ -3541,8 +3431,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('⑨ provision 成功但 save 失败 ⇒ **best-effort disable 被调**（孤儿从"还在服务"降级为 disabled）', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-orphan-${RUN}`;
       // 打开可控 save 失败：走 service 的孤儿路径（真 PG 上不并发造不出 23505）
       saveFailure.enabled = true;
@@ -3572,8 +3460,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('⑩ 软删项目同 slug 自动注册重放 ⇒ 预查 claim/withDeleted 直接 409，Hub 调用与 disable 均为 0（F1）', async () => {
-      if (!dbAvailable) return;
-
       const slug = `prov-softdel-${RUN}`;
       const first = await autoCreate(slug);
       expect(first.status).toBe(201);
@@ -3674,8 +3560,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     }
 
     it('清空绑定 ⇒ canReadContent 翻 false（详情 + 列表一致）；admin 恒 true（bypass 设计）', async () => {
-      if (!dbAvailable) return;
-
       const slug = `canread-${RUN}`;
       const projectId = await createProject({ slug });
 
@@ -3747,8 +3631,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('（可选）绑定的可读资源被软删 ⇒ canReadContent 转 false（详情仍 200：治理观察者路径）', async () => {
-      if (!dbAvailable) return;
-
       // 专用话题——**绝不软删套件共享夹具 fx.topicOpen**（会连累其它用例）
       const topic = await createTopic(agentAId, 'open');
       const projectId = await createProject({
@@ -3768,8 +3650,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('provisioningAvailable：**显式钉 null** 的 app ⇒ false；装配替身的 app ⇒ true（部署态、零项目也带）', async () => {
-      if (!dbAvailable) return;
-
       // ⚠️ 刻意用 `appWithoutEngine` 而不是主 app（评审 M-2）：主 app 没 override
       //  `MEMORY_PROVISIONING` ⇒ 会落到**真工厂**读 `process.env`（HUMENT_PROVISIONING_ENABLED /
       //  HUMENT_OPERATOR_SOCKET_PATH）——在启用了自助开通的机器上这里会假红。本组只认
@@ -3812,8 +3692,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
      * 本用例把两侧同时钉住，任一侧退化都会红。
      */
     it('admin 视角列表：绑定私有 board / 绑定已软删 board 的项目都照常可见（canReadContent=true）；无绑定权限的 agent 均不可见', async () => {
-      if (!dbAvailable) return;
-
       // ── 种子①：私有 board（creator = A，visibility=private）─────────────────
       // 按 board.policy 的 read 规则，只有 OPEN / creator / board_members 行三者之一可读。
       // B 三者皆无（且 B 的 owner 与 A 的 owner 不是同一个人 ⇒ owner 代理不兜底）。
@@ -3942,9 +3820,89 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
       return doc.id;
     }
 
-    it('graph 200：信封字段级断言（引擎块逐字 + 平台计数 + ledgerMapping + 信任框）', async () => {
-      if (!dbAvailable) return;
+    it('群目录、图归属与详情共用真实账本权限，更正头单独授权', async () => {
+      const docId = await createSourceDoc('group-private');
+      const projectId = await createProject();
+      const allowed = await nominate(projectId, claim(`groups-visible-${RUN}`));
+      const hidden = await nominate(
+        projectId,
+        claim(`groups-hidden-${RUN}`, { sourceRefs: [{ type: 'doc', id: docId, position: 0 }] }),
+      );
+      expect([allowed.status, hidden.status]).toEqual([201, 201]);
+      const [visibleId] = (allowed.body as Envelope<{ engineMemoryIds: string[] }>).data
+        .engineMemoryIds;
+      const [hiddenId] = (hidden.body as Envelope<{ engineMemoryIds: string[] }>).data
+        .engineMemoryIds;
+      await ds.query('UPDATE docs SET deleted_at = now() WHERE id = $1', [docId]);
 
+      const graph = scriptedEngine.getGraphView.bind(scriptedEngine);
+      const graphSpy = jest
+        .spyOn(scriptedEngine, 'getGraphView')
+        .mockImplementation(async (...args) => {
+          const response = await graph(...args);
+          if (!response.ok) return response;
+          return {
+            ok: true,
+            value: {
+              ...response.value,
+              memberships: [
+                { group_id: 'mixed-group', memory_id: visibleId },
+                { group_id: 'mixed-group', memory_id: hiddenId },
+                { group_id: 'hidden-group', memory_id: hiddenId },
+              ],
+            },
+          };
+        });
+      const directorySpy = jest.spyOn(scriptedEngine, 'getGroupDirectory').mockResolvedValue({
+        ok: true,
+        value: {
+          groups: [{ group_id: 'mixed-group' }, { group_id: 'hidden-group' }],
+          group_page: { next_cursor: '' },
+        },
+      });
+      const groupSpy = jest
+        .spyOn(scriptedEngine, 'getGroupView')
+        .mockImplementation(async (_target, groupId) => ({
+          ok: true,
+          value: {
+            group_id: groupId,
+            members: [
+              ...(groupId === 'mixed-group'
+                ? [{ memory_id: visibleId, current_head_memory_id: hiddenId }]
+                : []),
+              { memory_id: hiddenId, current_head_memory_id: visibleId },
+            ],
+          },
+        }));
+      try {
+        const base = `/memory/projects/${projectId}/views`;
+        const projectedGraph = await req(app, agentAKey).get(`${base}/graph`).expect(200);
+        expect(projectedGraph.body.data.groupMemberships).toEqual([
+          { groupId: 'mixed-group', memoryId: visibleId },
+        ]);
+        expect(projectedGraph.body.data.engine).not.toHaveProperty('memberships');
+        const directory = await req(app, agentAKey).get(`${base}/groups`).expect(200);
+        expect(directory.body.data).toEqual({ groupIds: ['mixed-group'] });
+        const group = await req(app, agentAKey).get(`${base}/groups/mixed-group`).expect(200);
+        expect(group.body.data).toEqual({
+          groupId: 'mixed-group',
+          members: [{ memoryId: visibleId }],
+          visibleMemberCount: 1,
+        });
+        const inaccessible = await req(app, agentAKey)
+          .get(`${base}/groups/hidden-group`)
+          .expect(404);
+        expect(inaccessible.body.code).toBe(ErrorCode.MEMORY_NOMINATION_NOT_FOUND);
+        await req(app, agentAKey).get(`${base}/groups?scope=owner_shared`).expect(400);
+        await req(app, agentAKey).get(`${base}/groups/mixed-group?cursor=hub-cursor`).expect(400);
+      } finally {
+        graphSpy.mockRestore();
+        directorySpy.mockRestore();
+        groupSpy.mockRestore();
+      }
+    });
+
+    it('graph 200：信封字段级断言（引擎块逐字 + 平台计数 + ledgerMapping + 信任框）', async () => {
       const projectId = await createProject();
       const first = await nominate(projectId, claim(`views-a-${RUN}`));
       const second = await nominate(projectId, claim(`views-b-${RUN}`));
@@ -4117,8 +4075,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('graph 过滤语义（**非 admin** actor）：来源软删 ⇒ 节点丢弃 + 边级联 + ledgerMapping 只留可见', async () => {
-      if (!dbAvailable) return;
-
       // 专用 doc：本用例会把它软删，绝不碰共享夹具 fx.doc
       const docId = await createSourceDoc('filter-graph');
       const projectId = await createProject();
@@ -4166,8 +4122,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('404 不泄露存在性：本项目无映射的 memory id / 未配引擎的项目', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject();
       const missing = await req(app, agentAKey).get(
         `/memory/projects/${projectId}/views/memories/mem_never_existed`,
@@ -4177,8 +4131,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('503/14000：未配引擎的 app ⇒ 读面族统一引擎闸', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject(
         { slug: `views-noengine-${RUN}` },
         appWithoutEngine,
@@ -4200,8 +4152,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('403/1009：治理观察者（creator）绑定全不可读 ⇒ 内容面关闭', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject({ slug: `views-gov-${RUN}` });
       // 清空绑定 ⇒ 非 admin 调用者 readable=false，但 creator 仍是治理观察者（详情仍 200）
       const cleared = await req(app, agentAKey)
@@ -4215,8 +4165,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('**cursor 双通道**：snapshot_stale ⇒ 502/14004 + engineCode 逐字；改过滤器 ⇒ invalid_argument', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject({ slug: `views-cursor-${RUN}` });
       await nominate(projectId, claim(`views-c1-${RUN}`));
       await nominate(projectId, claim(`views-c2-${RUN}`));
@@ -4253,8 +4201,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('node_limit=200 档：`evaluateSourceRefs` **只调一次**（批式过滤的成本护栏）', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject({ slug: `views-batch-${RUN}` });
       await nominate(projectId, claim(`views-b1-${RUN}`));
       await nominate(projectId, claim(`views-b2-${RUN}`));
@@ -4277,8 +4223,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('DTO 护栏：node_limit>200 / 未知 query 属性（scope）/ 非法 resolution 全部 400', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject({ slug: `views-400-${RUN}` });
 
       // 平台护栏 200（引擎合同允许 1000；平台按过滤成本收更严的一档）
@@ -4328,8 +4272,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('relations 200：引擎块逐字 + **双向块** + 三个过滤计数 + 信任框；**空 advisories 也是合法 200**', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject({ slug: `views-rel-${RUN}` });
       const first = await nominate(projectId, claim(`views-rel-a-${RUN}`));
       const second = await nominate(projectId, claim(`views-rel-b-${RUN}`));
@@ -4443,8 +4385,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('relations 逐 case 来源过滤（**非 admin** actor）：另一条记忆的来源消失 ⇒ 丢 case + 计数，而它自己的 relations 是 404', async () => {
-      if (!dbAvailable) return;
-
       // 专用 doc：本用例会把它软删，绝不碰共享夹具 fx.doc
       const docId = await createSourceDoc('filter-relations');
       const projectId = await createProject({ slug: `views-rel-filter-${RUN}` });
@@ -4501,8 +4441,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('relations 的 query DTO 是**空的**：任何 query（含 scope）一律 400', async () => {
-      if (!dbAvailable) return;
-
       const projectId = await createProject({ slug: `views-rel-400-${RUN}` });
 
       // ⚠️ 没有 `@Query()` 类元类型的话，这一条会**静默 200**（作用域从 fail-closed
@@ -4516,8 +4454,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('relations 503/14000 + 403/1009：引擎闸与内容闸与其余四读面同档', async () => {
-      if (!dbAvailable) return;
-
       // 未配引擎的 app：先造一条**已映射**的记忆（在主 app 上提名 ⇒ 账本行落 engineMemoryIds），
       // 再用**无引擎**的 app 打 relations ⇒ 过闸门后落 503/14000（引擎动词不可用）。
       // ⚠️ 两个 app 共用同一个 PG 与同一份 auth ⇒ 项目与映射对 appWithoutEngine 同样可见，
@@ -4594,7 +4530,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     beforeEach(() => {
       notifyStub.sendSystemAlert.mockClear();
       notifyStub.sendSystemAlert.mockResolvedValue('delivered');
-      if (!dbAvailable) return;
       app.get(EngineHealthTracker).resetForTest();
     });
 
@@ -4640,8 +4575,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     }
 
     it('连续 5 次引擎 503 ⇒ availability 告警交给端口（文案闭集）；随后成功 ⇒ 恢复通知', async () => {
-      if (!dbAvailable) return;
-
       // 本块独占脚本引擎状态（前面的用例可能留下一次性钩子）
       scriptedEngine.reset();
 
@@ -4691,8 +4624,6 @@ describe('Memory 模块 — 真实 PG + 真实 HTTP 集成（计划 §8 e2e 行�
     });
 
     it('未配引擎（appWithoutEngine）连打 6 次 ⇒ **零告警**（未配置 ≠ 故障）', async () => {
-      if (!dbAvailable) return;
-
       // 用同一个项目（绑定仍在），换 app：该 app 的引擎 token 是 null
       const projectId = await createProject({ slug: `alert-noengine-${RUN}`, engine: 'none' });
 

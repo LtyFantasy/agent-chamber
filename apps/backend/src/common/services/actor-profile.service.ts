@@ -1,8 +1,13 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
+ * [功能概念] 统一解析 Actor 档案和可用性。
+ * [代码职责] 批量读档案并校验写入目标，事务调用沿用同一连接。
+ * [关键不变量] 软删除状态必须显式选出。缺失和软删的写入目标返回同一错误。
+ * [关联代码] topic.service.ts 的 update，在话题行锁内使用事务 manager。
+ * [权威文档]
+ *   - docs/architecture.md §3.2.2（话题编辑与状态提交边界）。
  *   - 主文档: docs/spec.md §1 已删除 Actor 呈现语义契约（统一批，方案 A）
  *   - 补充: docs/api-definition.md §6.11 / docs/architecture.md §3.1（整体架构）
  *
@@ -31,7 +36,7 @@
  */
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { EntityManager, Repository, In } from 'typeorm';
 import { ActorType, ErrorCode } from '@agent-chamber/shared';
 import { Actor } from '../../database/entities/actor.entity';
 import { Agent } from '../../database/entities/agent.entity';
@@ -174,10 +179,12 @@ export class ActorProfileService {
    * 两态统一抛 NotFoundException（code AGENT_NOT_FOUND，message 统一，消费方动作相同）。
    *
    * @param actorId 待校验的 actor id
+   * @param manager 可选事务连接，避免持有行锁后再向连接池申请连接。
    * @throws NotFoundException 不存在或已软删时抛出（AGENT_NOT_FOUND / 'Agent not found or deleted'）
    */
-  async assertActorUsable(actorId: string): Promise<void> {
-    const actor = await this.actorRepo
+  async assertActorUsable(actorId: string, manager?: EntityManager): Promise<void> {
+    const repo = manager?.getRepository(Actor) ?? this.actorRepo;
+    const actor = await repo
       .createQueryBuilder('actor')
       .select('actor.id')
       .addSelect('actor.deletedAt')

@@ -64,8 +64,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, RotateCcw, ShieldCheck, User } 
 /**
  * 审计实体名下拉（`audit_logs.entityType`）。
  *
- * ⚠️ 与后端写入侧清单 `apps/backend/src/modules/audit/audit-constants.ts` 的
- * `AUDIT_ENTITY_TYPES`（25 值）对齐——缺项会让"按实体筛选"漏掉该类审计。
+ * 与 Web Next 保持一致。历史圆桌审计行仍可查阅，不再提供专用筛选。
  * 2026-09-22 经验库第二期补债：`experience`、`experience_space_member`（批 1/2 新增）、
  * `attachment`（P2 媒体附件批的既有债，核对后确为真实 entityType，后端两处写入）。
  * 注：本列表仍含历史字面量 `task_description`/`task_report`（后端已改常量路径，
@@ -93,8 +92,6 @@ const ENTITY_TYPES = [
   'doc_category',
   'doc_route',
   'api_key',
-  'roundtable_seat',
-  'roundtable_request',
   'webhook_delivery',
   // 第二期经验库 + 附件补债
   'experience',

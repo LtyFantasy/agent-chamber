@@ -7,6 +7,7 @@
  * 过滤/分页参数透传（docType→type 映射）、slim 投影、空值忽略。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { listDocsTool } from './list-docs';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -47,9 +48,7 @@ beforeEach(() => {
 describe('list_docs', () => {
   it('happy path：精确匹配 → 返回文档清单信封', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(
       docListEnvelope([
         {
@@ -81,12 +80,12 @@ describe('list_docs', () => {
   it('三层匹配：前缀/子串/大小写不敏感均可解析', async () => {
     for (const needle of ['Proj', 'Docs Space', 'docs space']) {
       const request = mockRequest();
-      request.mockResolvedValueOnce({
-        items: [
+      request.mockResolvedValueOnce(
+        spacePage([
           { id: 'sp-1', name: 'Project Docs Space', slug: 'pds' },
           { id: 'sp-2', name: 'Other', slug: 'other' },
-        ],
-      });
+        ]),
+      );
       request.mockResolvedValueOnce(docListEnvelope());
 
       const result = await listDocsTool.handler({ spaceName: needle }, ctx());
@@ -99,9 +98,7 @@ describe('list_docs', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await listDocsTool.handler({ spaceName: 'Ghost' }, ctx());
 
@@ -113,12 +110,12 @@ describe('list_docs', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project A', slug: 'project-a' },
         { id: 'sp-2', name: 'Project B', slug: 'project-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await listDocsTool.handler({ spaceName: 'Project' }, ctx());
 
@@ -142,9 +139,7 @@ describe('list_docs', () => {
 
   it('list_docs HTTP 失败 → isError（状态码透传，不包装）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(
       new PlatformApiError({ status: 404, message: 'Space not found' }),
     );
@@ -159,9 +154,7 @@ describe('list_docs', () => {
 
   it('过滤/分页参数透传：docType 映射为后端 type，其余原样（含 updatedAfter/sort）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(docListEnvelope());
 
     const result = await listDocsTool.handler(
@@ -197,9 +190,7 @@ describe('list_docs', () => {
 
   it('新参数缺省时不注入（保持既有调用形态，不污染 query）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(docListEnvelope());
 
     await listDocsTool.handler({ spaceName: 'My Docs' }, ctx());
@@ -214,9 +205,7 @@ describe('list_docs', () => {
     // 本用例锁定分层事实：绕过 automcp 直接调 handler 时未知键不会报错，只会被丢弃
     // —— 这正是中央校验必须存在、且不能退回"各工具自建护栏"的原因
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(docListEnvelope());
 
     const result = await listDocsTool.handler(
@@ -231,9 +220,7 @@ describe('list_docs', () => {
 
   it('slim=true → 只保留 path/title/updatedAt，分页元信息保留', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(
       docListEnvelope([
         {
@@ -265,9 +252,7 @@ describe('list_docs', () => {
 
   it('slim 缺省 → 不投影（完整条目透传）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(
       docListEnvelope([{ id: 'd1', path: 'docs/a.md', title: 'A', summary: 'keep-me' }]),
     );
@@ -281,9 +266,7 @@ describe('list_docs', () => {
 
   it('空串/null 过滤参数被忽略（不携带）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(docListEnvelope());
 
     await listDocsTool.handler(

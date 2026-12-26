@@ -5,6 +5,7 @@
  * resolve 失败、path 定位失败、impact 查询 HTTP 失败、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { getDocMoveImpactTool } from './get-doc-move-impact';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -53,9 +54,7 @@ describe('get_doc_move_impact', () => {
 
   it('happy path（spaceName + path 双通道 + proposedPath 透传为 query 参数）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -129,7 +128,7 @@ describe('get_doc_move_impact', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [] });
+    request.mockResolvedValueOnce(spacePage([]));
 
     const result = await getDocMoveImpactTool.handler({ spaceName: 'Ghost', path: 'x.md' }, ctx());
 
@@ -140,12 +139,12 @@ describe('get_doc_move_impact', () => {
 
   it('>1 候选 → isError + candidates', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project Alpha', slug: 'project-alpha' },
         { id: 'sp-2', name: 'Project Beta', slug: 'project-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await getDocMoveImpactTool.handler(
       { spaceName: 'Project', path: 'x.md' },
@@ -160,9 +159,7 @@ describe('get_doc_move_impact', () => {
 
   it('path 定位失败（文档不存在）→ isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await getDocMoveImpactTool.handler(
@@ -177,9 +174,7 @@ describe('get_doc_move_impact', () => {
 
   it('impact 查询 HTTP 失败 → isError（404 结构化透传）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });

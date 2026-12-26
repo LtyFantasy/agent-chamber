@@ -31,7 +31,7 @@
  * 幂等重放 / facets 词表状态与 vocabulary 回显 / 未配置空间零行为变化。
  *
  * DB 目标 = 本地开发库 chamber-postgres（docker-compose 默认参数，env 可覆盖）。
- * PG 不可达时整套降级跳过（warn 提示）——保持 test:e2e 在无库环境仍可全绿。
+ * PG 不可达时由 describeDb 在收集期判定，整支套件报 skipped（test:e2e 在无库环境仍 exit 0，但报告里计为 skipped）。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { validate } from 'class-validator';
@@ -66,15 +66,8 @@ import type { ActorProfileService } from '../src/common/services/actor-profile.s
 import type { AuditService } from '../src/modules/audit/audit.service';
 import type { UnifiedActor } from '../src/common/types/actor.types';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `vocab-e2e-${Date.now()}`;
@@ -90,11 +83,10 @@ async function expectErrorCode(promise: Promise<unknown>, code: number): Promise
   await expect(promise).rejects.toMatchObject({ response: { code } });
 }
 
-describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）— 真实 PG 集成', () => {
+describeDb('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）— 真实 PG 集成', () => {
   let ds: DataSource;
   let docSpaceService: DocSpaceService;
   let docService: DocService;
-  let dbAvailable = false;
 
   let spaceAId: string; // 已声明词表的空间
   let spaceBId: string; // 未声明词表的空间
@@ -122,18 +114,14 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[docspace-vocabulary e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // EventService 打桩（不接真 EventService——它依赖 owner 代理解析，本地库缺列会炸）
-    const eventStub = { create: jest.fn(async () => ({})) } as unknown as EventService;
+    const eventStub = {
+      create: jest.fn(async () => ({})),
+      persist: jest.fn(async () => ({})),
+      publish: jest.fn(),
+    } as unknown as EventService;
     const routeHealthStub = {
       recheckSpace: jest.fn().mockResolvedValue({ rechecked: 0, broken: 0 }),
     } as unknown as RouteHealthService;
@@ -212,8 +200,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
-
     const allDocIds: string[] = [];
     for (const spaceId of [spaceAId, spaceBId, spaceCId]) {
       if (!spaceId) continue;
@@ -241,7 +227,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('settings 三字段读写（roundtrip / merge / 显式 null）', () => {
     it('PATCH 响应回显三键全文，且落库持久', async () => {
-      if (!dbAvailable) return;
       // 先清空再写，验证「写入 → 响应回显」全链路
       const saved = await docSpaceService.update(spaceAId, {
         docTypes,
@@ -257,7 +242,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('单字段更新不影响另两键（merge 语义）', async () => {
-      if (!dbAvailable) return;
       const saved = await docSpaceService.update(spaceAId, { docTypes: ['note'] });
       expect(saved.settings.docTypes).toEqual(['note']);
       expect(saved.settings.canonicalTags).toEqual(canonicalTags);
@@ -267,7 +251,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('显式 null 删键，其余键保留', async () => {
-      if (!dbAvailable) return;
       const saved = await docSpaceService.update(spaceAId, { pathTypes: null });
       expect(saved.settings.pathTypes).toBeUndefined();
       expect(saved.settings.docTypes).toEqual(docTypes);
@@ -281,7 +264,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('词表业务校验 422（422 时零写入）', () => {
     it('canonical 值大小写不敏感重复 → 422 带冲突对', async () => {
-      if (!dbAvailable) return;
       await expect(
         docSpaceService.update(spaceAId, {
           canonicalTags: [
@@ -305,7 +287,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('alias 跨条目冲突 → 422', async () => {
-      if (!dbAvailable) return;
       await expectErrorCode(
         docSpaceService.update(spaceAId, {
           canonicalTags: [
@@ -318,7 +299,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('alias 命中其他条目的 canonical → 422', async () => {
-      if (!dbAvailable) return;
       await expectErrorCode(
         docSpaceService.update(spaceAId, {
           canonicalTags: [
@@ -331,7 +311,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('docTypes 大小写不敏感重复 → 422', async () => {
-      if (!dbAvailable) return;
       await expectErrorCode(
         docSpaceService.update(spaceAId, { docTypes: ['guide', 'Guide'] }),
         ErrorCode.DOC_SPACE_VOCABULARY_INVALID,
@@ -339,7 +318,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('pathTypes pathPrefix 重复 → 422', async () => {
-      if (!dbAvailable) return;
       await expectErrorCode(
         docSpaceService.update(spaceAId, {
           pathTypes: [
@@ -352,7 +330,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('同条目内 alias 与自身 canonical 重复 → 不算错', async () => {
-      if (!dbAvailable) return;
       const saved = await docSpaceService.update(spaceAId, {
         canonicalTags: [{ value: 'npc', aliases: ['NPC', 'npc'] }],
       });
@@ -406,7 +383,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('tag 归一 — 内容通道（upsertCore）', () => {
     it('声明 alias 命中（大小写变体）→ 落库 canonical + 响应 tagNormalizations', async () => {
-      if (!dbAvailable) return;
       const r = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/norm-1.md`, content: `# Norm 1\n\n正文。`, tags: ['NPC', 'misc'] },
@@ -417,7 +393,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('归一后去重（保留首个出现位置）', async () => {
-      if (!dbAvailable) return;
       const r = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/norm-2.md`, content: `# Norm 2\n\n正文。`, tags: ['NPC', 'npc'] },
@@ -428,7 +403,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('未声明 tag 原样落库（不 trim 不改动）', async () => {
-      if (!dbAvailable) return;
       const r = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/norm-3.md`, content: `# Norm 3\n\n正文。`, tags: [' WeirdTag '] },
@@ -439,7 +413,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('未配置词表的空间 → upsert 零行为变化（无 tagNormalizations）', async () => {
-      if (!dbAvailable) return;
       const r = await docService.upsert(
         spaceBId,
         { path: `tmp/${RUN}/norm-b.md`, content: `# Norm B\n\n正文。`, tags: ['NPC'] },
@@ -450,7 +423,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('batch upsert（git-ingest 通道）同样归一', async () => {
-      if (!dbAvailable) return;
       const res = await docService.batchUpsert(
         spaceAId,
         [
@@ -471,7 +443,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('unchanged 边界（A2）：内容未变 → tags 不落库也不归一', async () => {
-      if (!dbAvailable) return;
       const path = `tmp/${RUN}/norm-unchanged.md`;
       const first = await docService.upsert(
         spaceAId,
@@ -496,7 +467,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('tag 归一 — metadata-only 通道（patchMetadata，A1 独立挂点）', () => {
     it('patch_doc_metadata 同样归一 + tagNormalizations 回显 + changedFields 含 tags', async () => {
-      if (!dbAvailable) return;
       const created = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/meta-1.md`, content: `# Meta 1\n\n正文。`, tags: [] },
@@ -520,7 +490,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('未声明词表的空间：patch_doc_metadata 零行为变化', async () => {
-      if (!dbAvailable) return;
       const created = await docService.upsert(
         spaceBId,
         { path: `tmp/${RUN}/meta-b.md`, content: `# Meta B\n\n正文。`, tags: [] },
@@ -541,7 +510,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('幂等重放回归', () => {
     it('upsert 同 key 重放 → 返回首次快照（含 tagNormalizations 原样）', async () => {
-      if (!dbAvailable) return;
       const key = `vocab-idem-upsert-${RUN}`.slice(0, 64);
       const dto = {
         path: `tmp/${RUN}/idem.md`,
@@ -559,7 +527,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('patchMetadata 同 key 重放 → 返回首次快照', async () => {
-      if (!dbAvailable) return;
       const created = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/idem-meta.md`, content: `# Idem Meta\n\n正文。`, tags: [] },
@@ -582,7 +549,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('facets 词表状态与 vocabulary 回显', () => {
     beforeAll(async () => {
-      if (!dbAvailable) return;
       // 种子：一个 declared docType + 一个 undeclared docType；一个词表外 tag
       await docService.upsert(
         spaceAId,
@@ -607,7 +573,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('已声明词表：types declared/undeclared、tags canonical/alias/undeclared + canonicalValue', async () => {
-      if (!dbAvailable) return;
       const space = await docSpaceService.findById(spaceAId);
       const facets = await docService.findFacets(spaceAId, space.settings);
 
@@ -627,7 +592,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('未配置词表的空间：无 vocabStatus、无 vocabulary（整段省略）', async () => {
-      if (!dbAvailable) return;
       const space = await docSpaceService.findById(spaceBId);
       const facets = await docService.findFacets(spaceBId, space.settings);
 
@@ -638,7 +602,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('alias 状态携带 canonicalValue（喂 3 期 rename/merge）', async () => {
-      if (!dbAvailable) return;
       // 直接落一条未归一的 alias 形态文档（模拟历史数据/绕过归一），验证 facets 标注
       const doc = await docService.upsert(
         spaceAId,
@@ -681,7 +644,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     }
 
     it('canonicalTags 为字符串数组 → facets 200 且无状态、upsert 原样落库', async () => {
-      if (!dbAvailable) return;
       await setRawSettings({ canonicalTags: ['openviking'] });
 
       // 旧实现：entry.value.toLowerCase() 抛 TypeError → facets 与 upsert 双双 500
@@ -699,7 +661,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('aliases 为字符串（非数组）→ 整条剔除，不逐字符迭代（tag "n" 不被误归一）', async () => {
-      if (!dbAvailable) return;
       await setRawSettings({ canonicalTags: [{ value: 'npc', aliases: 'NPC' }] });
 
       const facets = await facetsForSpaceC();
@@ -716,7 +677,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('value 非字符串 → 该条剔除；同数组内合法条目仍生效（部分脏不整体废）', async () => {
-      if (!dbAvailable) return;
       await setRawSettings({
         canonicalTags: [
           { value: null, aliases: [] },
@@ -737,7 +697,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('aliases 缺省（可选字段，F5）→ 合法空表，canonical 精确命中仍生效', async () => {
-      if (!dbAvailable) return;
       await setRawSettings({ canonicalTags: [{ value: 'npc' }] });
 
       const facets = await facetsForSpaceC();
@@ -753,7 +712,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('docTypes 含非字符串 → 该条剔除，facets 200（旧实现 .toLowerCase() 抛）', async () => {
-      if (!dbAvailable) return;
       await setRawSettings({ docTypes: [123, 'guide'] });
 
       // 落一篇 docType='guide' 的文档，让 facets 的 types 组真的有该值可判
@@ -770,7 +728,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('pathTypes 非数组 → 无词表（facets 200，vocabulary 省略）', async () => {
-      if (!dbAvailable) return;
       await setRawSettings({ pathTypes: 'memory/' });
 
       const facets = await facetsForSpaceC();
@@ -782,7 +739,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('F2：patchMetadata unchanged 仍回显 tagNormalizations', () => {
     it('已存 npc + 传 NPC → unchanged:true / changedFields:[] / 归一映射回显 / 库中不变', async () => {
-      if (!dbAvailable) return;
       const created = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/f2-unchanged.md`, content: `# F2\n\n正文。`, tags: ['npc'] },
@@ -807,7 +763,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('F3：未命中 tag 不参与去重（原样落库含重复）', () => {
     it('词表存在时 ["foo","foo"] 未命中 → 落库两条原样', async () => {
-      if (!dbAvailable) return;
       const r = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/f3-dupe.md`, content: `# F3\n\n正文。`, tags: ['foo', 'foo'] },
@@ -818,7 +773,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('命中项仍去重（["NPC","npc"] → ["npc"]）', async () => {
-      if (!dbAvailable) return;
       const r = await docService.upsert(
         spaceAId,
         { path: `tmp/${RUN}/f3-dupe-hit.md`, content: `# F3 hit\n\n正文。`, tags: ['NPC', 'npc'] },
@@ -832,7 +786,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('F4：声明侧 trim 归一（存储 trim 形态，与匹配侧对齐）', () => {
     it('带空白的声明被 trim 后落库，且归一/状态判定按 trim 形态生效', async () => {
-      if (!dbAvailable) return;
       const saved = await docSpaceService.update(spaceAId, {
         canonicalTags: [{ value: '  spaced  ', aliases: [' Spaced '] }],
       });
@@ -855,7 +808,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('trim 后为空的声明 → 422（empty_value）', async () => {
-      if (!dbAvailable) return;
       await expect(docSpaceService.update(spaceAId, { docTypes: ['   '] })).rejects.toMatchObject({
         response: {
           code: ErrorCode.DOC_SPACE_VOCABULARY_INVALID,
@@ -873,7 +825,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('F6：pathTypes 冲突对携带下标与 docType', () => {
     it('重复 pathPrefix → conflicts 带 index/conflictingIndex/docType/conflictingDocType', async () => {
-      if (!dbAvailable) return;
       await expect(
         docSpaceService.update(spaceAId, {
           pathTypes: [
@@ -908,7 +859,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
 
   describe('F8：forceRechunk 例外（A2 边界之外）', () => {
     it('同内容 + forceRechunk=true + alias tag → 落库归一 + 回显', async () => {
-      if (!dbAvailable) return;
       const path = `tmp/${RUN}/f8-rechunk.md`;
       const first = await docService.upsert(
         spaceAId,
@@ -944,7 +894,6 @@ describe('DocSpace vocabulary（settings 词表 + tag 归一 + facets 状态）�
     });
 
     it('service.update 三键传 null → 三键全部从 settings 删除', async () => {
-      if (!dbAvailable) return;
       await docSpaceService.update(spaceAId, { docTypes, canonicalTags, pathTypes });
       const saved = await docSpaceService.update(spaceAId, {
         docTypes: null,

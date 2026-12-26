@@ -105,6 +105,7 @@ export function convertSchemaToInternal(schema: unknown): JSONSchema {
     const value = s[key];
     if (typeof value === 'number') result[key] = value;
   }
+  if (typeof s.pattern === 'string') result.pattern = s.pattern;
   if ('default' in s) result.default = s.default;
 
   // required

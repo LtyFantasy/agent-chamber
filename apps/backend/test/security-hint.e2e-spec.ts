@@ -96,15 +96,8 @@ import { HintsModule } from '../src/modules/hints/hints.module';
 import { HINT_FACT_PROVIDERS, HintInterceptor } from '../src/modules/hints/hint.interceptor';
 import { HINT_FACT_PROVIDER_CHAIN } from '../src/config/app-hint-provider-chain';
 import { SECURITY_HINT } from '../src/modules/hints/security-hint.constants';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其它套件） */
 const JWT_SECRET = 'security-hint-e2e-secret';
@@ -213,11 +206,10 @@ interface HintItem {
   data?: Record<string, unknown>;
 }
 
-describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实 HTTP 集成', () => {
+describeDb('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实 HTTP 集成', () => {
   let app: INestApplication;
   let ds: DataSource;
   let warnSpy: jest.SpyInstance;
-  let dbAvailable = false;
 
   let agentAId: string;
   let agentAKey: string;
@@ -346,12 +338,7 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[security-hint e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
 
     const tables = (await ds.query(
       `SELECT table_name FROM information_schema.tables
@@ -363,7 +350,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
       'tasks',
       'topics',
     ]);
-    dbAvailable = true;
 
     // 告警行 spy 必须**先于应用启动**装好（Nest 自身启动日志也会走 warn，按 tag 过滤即可）
     warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -462,7 +448,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
 
   afterAll(async () => {
     warnSpy?.mockRestore();
-    if (!dbAvailable) return;
     if (app) await app.close();
 
     if (created.docIds.length > 0) {
@@ -513,7 +498,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   // ─── doc 挂点（5） ────────────────────────────────────────────────
 
   it('① doc upsert：命中 ⇒ 告警行 + hints（data 键封闭 / 无正文）', async () => {
-    if (!dbAvailable) return;
     warnSpy.mockClear();
 
     const docId = await upsertDoc(`sec/${RUN}/upsert.md`, bodyWithKey('# 标题'));
@@ -522,7 +506,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('①b doc upsert 的 hints 子树：data 三键 + matchedPatterns 是 label 数组 + 无正文', async () => {
-    if (!dbAvailable) return;
     warnSpy.mockClear();
 
     const res = await req()
@@ -550,7 +533,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('② doc upsert 干净内容（TN）⇒ 无告警、无该码', async () => {
-    if (!dbAvailable) return;
     warnSpy.mockClear();
 
     const res = await req()
@@ -564,8 +546,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('③ doc upsert unchanged ⇒ **不重复告警**（同一份内容不重复计入分母）', async () => {
-    if (!dbAvailable) return;
-
     const path = `sec/${RUN}/unchanged.md`;
     const content = bodyWithKey('# 标题');
     await upsertDoc(path, content);
@@ -579,8 +559,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('④ doc batch：**逐条**扫描——created 扫 / unchanged 不扫 / failed 不扫', async () => {
-    if (!dbAvailable) return;
-
     // 一个 source='git' 的既有文档 ⇒ batch 里用同 path 的 item 会 per-item failed
     const gitPath = `sec/${RUN}/git-source.md`;
     const gitDoc = await ds.getRepository(Doc).save(
@@ -627,8 +605,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑤ doc patchSection：整节新片段被扫 ⇒ 告警 + hints', async () => {
-    if (!dbAvailable) return;
-
     const docId = await upsertDoc(`sec/${RUN}/patch-section.md`, cleanBody('# 标题'));
     warnSpy.mockClear();
 
@@ -642,8 +618,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑥ doc patchContent：**只扫 newString**——写入凭证报警，删除凭证不报警', async () => {
-    if (!dbAvailable) return;
-
     const docId = await upsertDoc(`sec/${RUN}/patch-content.md`, cleanBody('# 标题'));
 
     // 6a：newString 带凭证 ⇒ 报警
@@ -666,8 +640,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑦ doc append：追加片段被扫 ⇒ 告警 + hints', async () => {
-    if (!dbAvailable) return;
-
     const docId = await upsertDoc(`sec/${RUN}/append.md`, cleanBody('# 标题'));
     warnSpy.mockClear();
 
@@ -682,7 +654,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   // ─── task 挂点（4 个调用点，5 条路径） ───────────────────────────
 
   it('⑧ task create **无幂等键**路径（:844）：描述被扫 ⇒ 告警 + hints', async () => {
-    if (!dbAvailable) return;
     warnSpy.mockClear();
 
     const res = await req()
@@ -699,7 +670,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑨ task create **有幂等键**路径（:911）+ replay（:925）不重复告警', async () => {
-    if (!dbAvailable) return;
     const payload = {
       listId,
       title: `sec idem ${RUN}`,
@@ -726,7 +696,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑩ task update：`dto.description` 存在时被扫；只改标题不扫', async () => {
-    if (!dbAvailable) return;
     const taskId = await createTask('update');
 
     warnSpy.mockClear();
@@ -746,7 +715,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑪ task patchDescription：**只扫 newString**（写凭证报警 / 删凭证不报警）', async () => {
-    if (!dbAvailable) return;
     warnSpy.mockClear();
     const taskId = await createTask('patch-desc', `${BODY_MARKER}`);
     expect(suspectLines()).toHaveLength(0);
@@ -770,7 +738,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑫ task addComment：评论正文被扫 ⇒ 告警 + hints', async () => {
-    if (!dbAvailable) return;
     const taskId = await createTask('comment');
 
     warnSpy.mockClear();
@@ -788,7 +755,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   // ─── topic 挂点（2 条路径） ──────────────────────────────────────
 
   it('⑬ topic 消息**无幂等键**路径：正文被扫 ⇒ 告警 + hints', async () => {
-    if (!dbAvailable) return;
     warnSpy.mockClear();
 
     const res = await req()
@@ -803,7 +769,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑭ topic 消息**幂等路径** + replay 不重复告警', async () => {
-    if (!dbAvailable) return;
     const payload = { content: `${BODY_MARKER}：${FAKE_KEY}`, clientRequestId: `sec-msg-${RUN}` };
 
     warnSpy.mockClear();
@@ -823,8 +788,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   // ─── 观测面纪律 ──────────────────────────────────────────────────
 
   it('⑮ 全部告警行都不含正文（收敛口径：响应本体回显正文，但告警行与 hints 不得外流）', async () => {
-    if (!dbAvailable) return;
-
     // 制造一批带正文的写入，然后一次性核对**所有**告警行
     warnSpy.mockClear();
     await upsertDoc(`sec/${RUN}/sweep.md`, bodyWithKey('# 横扫'));
@@ -845,8 +808,6 @@ describe('sensitive_credential_suspected（凭证扫描）— 真实 PG + 真实
   });
 
   it('⑯ kill switch：总开关关停后 helper 是纯 no-op（模块加载时读取 ⇒ 重启生效）', () => {
-    if (!dbAvailable) return;
-
     const loadWithEnv = (env: { scanDisabled?: string; patternsDisabled?: string }) => {
       const prevScan = process.env.HINT_CREDENTIAL_SCAN_DISABLED;
       const prevPatterns = process.env.HINT_CREDENTIAL_PATTERNS_DISABLED;

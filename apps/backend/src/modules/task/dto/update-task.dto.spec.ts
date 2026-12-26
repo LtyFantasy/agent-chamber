@@ -3,6 +3,18 @@ import { validate } from 'class-validator';
 import { UpdateTaskDto } from './update-task.dto';
 
 describe('UpdateTaskDto', () => {
+  it('accepts omitted fields, valid values and explicit clears of nullable fields', async () => {
+    const clears = { description: null, assigneeId: null, milestoneId: null };
+    expect(await validate(Object.assign(new UpdateTaskDto(), clears))).toEqual([]);
+    const update = { title: 'Example', priority: 'p1', status: 'todo' };
+    expect(await validate(Object.assign(new UpdateTaskDto(), update))).toEqual([]);
+  });
+
+  it.each(['title', 'priority', 'status'])('rejects null for %s', async (field) => {
+    const dto = Object.assign(new UpdateTaskDto(), { [field]: null });
+    expect((await validate(dto)).map((error) => error.property)).toEqual([field]);
+  });
+
   it('should reject title exceeding max length', async () => {
     const dto = new UpdateTaskDto();
     dto.title = 'a'.repeat(256);
@@ -17,6 +29,21 @@ describe('UpdateTaskDto', () => {
 
     const errors = await validate(dto);
     expect(errors.some((e) => e.property === 'description' && e.constraints?.maxLength)).toBe(true);
+  });
+});
+
+describe('UpdateTaskDto due date patch intent', () => {
+  it.each([undefined, null, '2027-01-12T08:00:00.000Z'])('preserves %p', async (dueDate) => {
+    const dto = Object.assign(new UpdateTaskDto(), { dueDate });
+    expect(await validate(dto)).toHaveLength(0);
+    expect(dto.dueDate).toBe(dueDate);
+  });
+
+  it.each(['', 'not-a-date'])('rejects %p', async (dueDate) => {
+    const dto = Object.assign(new UpdateTaskDto(), { dueDate });
+    expect(await validate(dto)).toEqual([
+      expect.objectContaining({ property: 'dueDate', constraints: { isIso8601: expect.any(String) } }),
+    ]);
   });
 });
 

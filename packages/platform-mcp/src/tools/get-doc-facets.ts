@@ -55,7 +55,7 @@ import type { DocFacetsResponse } from '@agent-chamber/shared';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
 // v1.92.0-dev：三层匹配与失败信封构造收敛到单源（同目录 _resolve-space.ts）
-import { matchByLayers, resolutionFailureBody, type DocSpaceListItem } from './_resolve-space';
+import { resolveSpaceId } from './_resolve-space';
 
 // ---------------------------------------------------------------------------
 // 工具函数：三层匹配 / 失败信封构造（v1.92.0-dev 起单源 = ./_resolve-space.ts）
@@ -125,95 +125,9 @@ export const getDocFacetsTool: CustomTool = {
     const client = new PlatformApiClient(ctx.baseUrl, ctx.auth);
 
     // 步骤 1：解析 spaceId——直传优先，省一次空间列表拉取
-    let spaceId =
-      typeof args.spaceId === 'string' && args.spaceId.trim() !== '' ? args.spaceId.trim() : null;
-
-    if (!spaceId) {
-      const spaceName = args.spaceName as string | undefined;
-      if (!spaceName || String(spaceName).trim() === '') {
-        const err = Object.assign(new Error('Either spaceName or spaceId must be provided'), {
-          isAmbiguous: false,
-        });
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                error: true,
-                failedStep: 'resolve_space',
-                ...resolutionFailureBody(err),
-              }),
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      // 获取空间列表（候选来源）
-      let spaces: DocSpaceListItem[];
-      try {
-        const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-          params: { pageSize: 100 }, // 后端上限 100；空间数超 100 时较老空间解析不到（已知取舍）
-        });
-        spaces = resp.items ?? [];
-      } catch (err: unknown) {
-        return handlePlatformError(err, 'list_doc_spaces');
-      }
-
-      // 三层匹配解析 spaceName
-      const { layer, matches } = matchByLayers(String(spaceName), spaces, (s) => s.name);
-
-      if (matches.length === 0) {
-        const names = spaces.map((s) => s.name);
-        const err = Object.assign(
-          new Error(
-            `spaceName "${spaceName}" did not match any DocSpace. ` +
-              `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-          ),
-          { isAmbiguous: false, availableNames: names },
-        );
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                error: true,
-                failedStep: 'resolve_space',
-                ...resolutionFailureBody(err),
-              }),
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      if (matches.length > 1) {
-        const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-        const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-        const err = Object.assign(
-          new Error(
-            `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-              `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-          ),
-          { candidates, layer: layerLabel, isAmbiguous: true },
-        );
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                error: true,
-                failedStep: 'resolve_space',
-                ...resolutionFailureBody(err),
-              }),
-            },
-          ],
-          isError: true,
-        };
-      }
-
-      spaceId = matches[0].id;
-    }
+    const resolution = await resolveSpaceId(client, args.spaceName, args.spaceId);
+    if (!resolution.ok) return resolution.result;
+    const { spaceId } = resolution;
 
     // 步骤 2：拉取 facets（响应原样透传，含 vocabulary / vocabStatus / canonicalValue）
     try {

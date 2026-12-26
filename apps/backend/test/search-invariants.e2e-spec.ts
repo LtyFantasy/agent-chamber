@@ -3,7 +3,7 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念]
- *   - 检索中文根治（批次 1）的**不变量矩阵**：14 条跨切面不变量各一条「最廉价的充分断言」
+ *   - 检索中文根治（批次 1）的**不变量矩阵**：15 条跨切面不变量各一条「最廉价的充分断言」
  *     （真 DB 能验的走迁移链临时库；纯契约的走编译器/导出组/常量）
  *
  * [代码职责]
@@ -17,7 +17,7 @@
  *     test/search-cjk.e2e-spec.ts（召回/排序/snippet）、test/search-char-class-diff.e2e-spec.ts
  *     （字符类行为式差分）、src/modules/docspace/doc-search-constants.spec.ts（地板三角）
  *
- * [关键不变量]（本文件即这 14 条的守卫；改动任一条先读计划对应 §）
+ * [关键不变量]（本文件即这 15 条的守卫；改动任一条先读计划对应 §）
  *   ① 预过滤按 arms 分态（v1.87 `%` 腿消融）：arms≥1 = **ts-only**（召回保全由 K-gate 的
  *      结构引理承担——`compiledQ` 假 ⇒ 每 arm 假 ⇒ 门计数 0 < K）；arms=0 = ts 腿 +
  *      **仅 heading `%` 腿**（content `%` 腿删除 = content 级 typo 容忍下线的接受代价，REV-2）
@@ -36,6 +36,7 @@
  *   ⑬ 零命中日志形状单源（tag + JSONL 单行 + 截断/脱敏），四消费方各调一次由服务 spec 承接
  *   ⑭ messages 面 keycap rank 表达式可在真库**执行**（数组参数 + 小数 boost 的类型推断；
  *      `CASE … THEN :boost ELSE 0` 的整数分支会把 boost 推成 integer ⇒ 必带 `::float8`）
+ *   ⑮ 任务与消息同分时按 ID 升序，改变页长不改变前缀顺序。
  *
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -45,6 +46,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './pending/_temp-db';
@@ -79,6 +81,8 @@ import {
 import { DOC_SEARCH_STRONG_HIT_SCORE, TASK_SEARCH_WEAK_HIT_SCORE } from '@agent-chamber/shared';
 import * as zeroHitLog from '../src/common/utils/search/zero-hit-log';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
+import { SearchService } from '../src/modules/search/search.service';
+import { Agent, Message, Task, User } from '../src/database/entities';
 
 const SPACE_ID = 'e2e2e2e2-0000-4000-8000-0000000000c1';
 const ACTOR_ID = 'e2e2e2e2-0000-4000-8000-0000000000c2';
@@ -86,7 +90,7 @@ const ACTOR_ID = 'e2e2e2e2-0000-4000-8000-0000000000c2';
 /** 编译产物消费点枚举（计划 §2.2：score / prefilter / headline / kGate 四处） */
 const CONSUMER_POINTS = ['scoreExpr', 'prefilterExpr', 'headlineExpr', 'kGateExpr'] as const;
 
-describe('检索中文根治不变量矩阵（14 条）', () => {
+describeTempDb('检索中文根治不变量矩阵（15 条）', () => {
   let handle: TempDbHandle;
   let service: DocSearchService;
   jest.setTimeout(300_000);
@@ -94,7 +98,6 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('invariants');
-    if (!handle.available) return;
 
     await db().query(
       `INSERT INTO doc_spaces (id, name, slug, creator_id) VALUES ($1, $2, $3, $4)`,
@@ -144,7 +147,6 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
 
   // ── ① 预过滤超集（深水区：doc-search-prefilter ①）────────────────────────
   it('① 预过滤按 arms 分态（v1.87 % 腿消融）：结构引理 + 残余地板界各自成立', async () => {
-    if (!handle.available) return;
     const q = '端口映射失效排查';
     const compiled = compileQuery(q);
     // 前提自证：该查询 arms≥1（CJK bigram）⇒ normal 走「ts-only 候选」态（两 `%` 腿消融）
@@ -210,7 +212,6 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
 
   // ── ④ cd 尺度（深水区：search-cjk ②）───────────────────────────────────
   it('④ `ts_rank_cd` flag 0：单 bigram 命中 ≈0.1、与章节长度无关、命中数单调', async () => {
-    if (!handle.available) return;
     const q = '端口映射失效排查';
     const compiled = compileQuery(q);
     const ids = [
@@ -325,7 +326,6 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
 
   // ── ⑨ 向量含 heading_path（深水区：prefilter ② 前提）───────────────────
   it('⑨ doc_sections 向量含 heading_path：内容不含查询词但 heading 命中的行照样向量命中', async () => {
-    if (!handle.available) return;
     const compiled = compileQuery('端口映射失效排查');
     const [{ hit }] = (await db().query(
       `SELECT (s.search_vector @@ to_tsquery('simple', $2)) AS hit
@@ -337,7 +337,6 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
 
   // ── ⑩ 降级路径（深水区：prefilter ⑨⑩）────────────────────────────────
   it('⑩ 降级路径 = 常数分 + `(position, doc_id)` 双键位置序（不按相关度）', async () => {
-    if (!handle.available) return;
     const hits = (await service.search([SPACE_ID], { q: '端', limit: 20 })).hits;
     expect(hits.length).toBeGreaterThan(0);
     for (const hit of hits) expect(hit.score).toBe(SINGLE_CHAR_CONST_SCORE);
@@ -347,7 +346,6 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
 
   // ── ⑪ 空 q vs isEmpty 两条路径（深水区：prefilter ⑦⑧ + task spy 断言）──
   it('⑪ 空 q（短路，不落日志）与 isEmpty（trgm-only 真检索，落日志）是两条路径', async () => {
-    if (!handle.available) return;
     const spy = jest.spyOn(zeroHitLog, 'logSearchZeroHit');
     try {
       // 空 q：短路返回空信封，且**不是**「检索未命中」⇒ 不落零命中日志
@@ -391,7 +389,6 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
 
   // ── ⑭ keycap rank 表达式的真库可执行性（深水区：search.service.spec 的形态断言）──
   it('⑭ messages 面 keycap rank 表达式可在真库执行（数组参数 + 小数 boost 的类型推断）', async () => {
-    if (!handle.available) return;
     // ⚠️ 这条测的是 **PG 类型推断**，不是字符串形态（形态由 search.service.spec 钉住）：
     // `CASE WHEN … THEN $boost ELSE 0 END` 里的整数分支 `0` 会把 `$boost` 推成 integer，
     // 小数 boost（标定值 2.7）报 `invalid input syntax for type integer: "2.7"`
@@ -415,5 +412,61 @@ describe('检索中文根治不变量矩阵（14 条）', () => {
         [`'1'`, ['%1\uFE0F\u20E3%'], 2.7],
       ),
     ).rejects.toThrow(/invalid input syntax for type integer/);
+  });
+
+  it('⑮ 任务和消息同分时，按 ID 回查与分页选取保持同序', async () => {
+    const [{ id: topic }] = await db().query(
+      "INSERT INTO topics (title, creator_id) VALUES ('Paging', $1) RETURNING id",
+      [ACTOR_ID],
+    );
+    const [{ id: board }] = await db().query(
+      "INSERT INTO boards (name, creator_id, topic_id) VALUES ('Paging', $1, $2) RETURNING id",
+      [ACTOR_ID, topic],
+    );
+    const [{ id: list }] = await db().query(
+      "INSERT INTO board_lists (name, board_id) VALUES ('Paging', $1) RETURNING id",
+      [board],
+    );
+    // 逆序入库，最大 ID 的一行命中两次，必须排在其余同分行之前。
+    const ids = Array.from(
+      { length: 24 },
+      (_, n) => `e2e2e2e2-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    );
+    const input = [...ids].reverse();
+    const text = "CASE WHEN id = $2 THEN 'rankprobe rankprobe' ELSE 'rankprobe' END";
+    await db().query(
+      `INSERT INTO messages (id, topic_id, sender_id, content)
+       SELECT id, $3, $4, ${text} FROM unnest($1::uuid[]) AS r(id)`,
+      [input, input[0], topic, ACTOR_ID],
+    );
+    await db().query(
+      `INSERT INTO tasks (id, list_id, title)
+       SELECT id, $3, ${text} FROM unnest($1::uuid[]) AS r(id)`,
+      [input, input[0], list],
+    );
+    const search = new SearchService(
+      db().getRepository(Message),
+      db().getRepository(Task),
+      db().getRepository(Agent),
+      db().getRepository(User),
+      db().getRepository(Doc),
+      {
+        getAccessibleTopicIds: async () => [topic],
+        getAccessibleBoardIds: async () => [board],
+      } as never,
+      service,
+      { resolveProfiles: async () => new Map() } as never,
+    );
+    for (const type of ['messages', 'tasks'] as const) {
+      const pageIds = async (page: number, pageSize: number) => {
+        const result = (await search.search({ q: 'rankprobe', type, page, pageSize }))[type]!;
+        expect(result.total).toBe(ids.length);
+        return result.items.map((item) => item.id);
+      };
+      const expected = [input[0], ...ids.slice(0, 19)];
+      expect(await pageIds(1, 20)).toEqual(expected);
+      expect([...(await pageIds(1, 10)), ...(await pageIds(2, 10))]).toEqual(expected);
+      expect((await pageIds(1, 40)).slice(0, 20)).toEqual(expected);
+    }
   });
 });

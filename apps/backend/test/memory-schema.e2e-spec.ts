@@ -1,3 +1,4 @@
+import { MemoryReformationExecution } from '../src/database/entities/memory-reformation-execution.entity';
 /**
  * =============================================================================
  * AGENT-CODE-HOOK | 修改本文件前必读
@@ -68,14 +69,13 @@
  *   - PK 的 `DEFAULT gen_random_uuid()`、jsonb 默认值形态需直读 information_schema；
  *   - 遥测表"**无 FK**"是刻意设计，门禁只在"实体声明了 FK"时才会报差异；
  *   - barrel 漏登记实体时，运行时 glob 仍然能加载，编译期也不报错。
- * 故本套件自持真库连接，把这些契约逐条钉死；PG 不可达时整套降级跳过（与既有真 PG
+ * 故本套件自持真库连接，把这些契约逐条钉死；PG 不可达时整支套件在收集期报 skipped（与既有真 PG
  * 套件一致的约定）。
  *
  * 环境：本地开发库 chamber-postgres（8744），连接参数沿用 TEST_DB_* 覆盖约定；
  * 所有写入按 RUN 后缀隔离，afterAll 按创建的 id 精确清理（**先账本后项目**，FK RESTRICT）。
  */
-import * as fs from 'fs';
-import * as path from 'path';
+import { expectEntityExports } from './entity-exports';
 import { DataSource, type EntityTarget, type ObjectLiteral } from 'typeorm';
 import {
   ActorType,
@@ -93,21 +93,11 @@ import { MemoryNomination } from '../src/database/entities/memory-nomination.ent
 import { MemoryFormationEvent } from '../src/database/entities/memory-formation-event.entity';
 import { MemoryRecallEvent } from '../src/database/entities/memory-recall-event.entity';
 import { MemoryEngineBindingClaim } from '../src/database/entities/memory-engine-binding-claim.entity';
-
-/** 本地开发库连接（既有真 PG e2e 惯例：env 覆盖便于换环境跑，禁止在此写死生产凭据） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀（隔离本套件写入的数据） */
 const RUN = `mem-${Date.now().toString(36)}`;
-
-/** 实体目录（barrel↔glob 一致性的比对基准目录） */
-const ENTITIES_DIR = path.join(__dirname, '..', 'src', 'database', 'entities');
 
 /**
  * 实体列类型 → `information_schema.columns.data_type` 的映射。
@@ -132,6 +122,7 @@ const TABLE_SPECS: { table: string; entity: EntityTarget<ObjectLiteral> }[] = [
   { table: 'memory_formation_events', entity: MemoryFormationEvent },
   { table: 'memory_recall_events', entity: MemoryRecallEvent },
   { table: 'memory_engine_binding_claims', entity: MemoryEngineBindingClaim },
+  { table: 'memory_reformation_executions', entity: MemoryReformationExecution },
 ];
 
 /** information_schema 列行投影（本套件用到的字段） */
@@ -143,10 +134,9 @@ interface InfoSchemaColumn {
   column_default: string | null;
 }
 
-describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（真实 PG）', () => {
+describeDb('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（真实 PG）', () => {
   let ds: DataSource;
-  /** PG 不可达时整套降级跳过（与既有真 PG 套件一致） */
-  let dbAvailable = false;
+  /** PG 不可达时整支套件在收集期报 skipped（与既有真 PG 套件一致） */
   /** 本套件创建的行（afterAll 精确清理：先账本后项目，FK RESTRICT） */
   const createdProjectIds: string[] = [];
   const createdNominationIds: string[] = [];
@@ -186,17 +176,10 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[memory-schema e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
   });
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // claim 无 FK，先按 id 清（顺序无关，但放在最前最直观）
     if (createdClaimIds.length > 0) {
       await ds.query(`DELETE FROM memory_engine_binding_claims WHERE id = ANY($1::uuid[])`, [
@@ -220,8 +203,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ══════════════════════════════════════════════════════════════════
 
   it('① 5 张表在场，且每列与实体声明逐列对齐（名称/可空/类型/列宽）', async () => {
-    if (!dbAvailable) return;
-
     const tables = (await ds.query(
       `SELECT table_name FROM information_schema.tables
         WHERE table_schema = 'public'
@@ -283,8 +264,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ══════════════════════════════════════════════════════════════════
 
   it('② 5 表 PK 均为 uuid 且 DEFAULT gen_random_uuid()', async () => {
-    if (!dbAvailable) return;
-
     for (const spec of TABLE_SPECS) {
       const columns = await infoSchemaColumns(spec.table);
       const idColumn = columns.find((c) => c.column_name === 'id');
@@ -306,8 +285,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ══════════════════════════════════════════════════════════════════
 
   it('③ 仅 nominations 两条 FK 且 confdeltype=r（RESTRICT）；遥测两表零 FK', async () => {
-    if (!dbAvailable) return;
-
     const foreignKeys = (await ds.query(
       `SELECT conrelid::regclass::text AS table_name, conname, confdeltype
          FROM pg_constraint
@@ -330,8 +307,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   });
 
   it('③-b FK RESTRICT 的行为面：有账本行时删项目必须被拒（23503）', async () => {
-    if (!dbAvailable) return;
-
     const projectId = await insertProject(`restrict-${RUN}`);
     createdProjectIds.push(projectId);
     const nominationId = await insertNomination(projectId, {});
@@ -348,8 +323,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ══════════════════════════════════════════════════════════════════
 
   it('④ 3 条带谓词索引的 indexdef 与设计逐字一致；幂等键索引必须无谓词', async () => {
-    if (!dbAvailable) return;
-
     // --- memory_projects：slug 部分唯一（软删让位） ---
     const projectIndexes = await tableIndexDefs('memory_projects');
     const slugIndex = projectIndexes.find((i) => i.indexname === 'uq_memory_projects_slug');
@@ -402,8 +375,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ══════════════════════════════════════════════════════════════════
 
   it('④-b claim 表四列唯一索引无谓词、CHECK engine<>none、四列 NOT NULL', async () => {
-    if (!dbAvailable) return;
-
     const defs = await tableIndexDefs('memory_engine_binding_claims');
     const uniqueIndex =
       defs.find((i) => i.indexname === 'uq_memory_engine_binding_claims_triple')?.indexdef ?? '';
@@ -503,46 +474,15 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ⑤ barrel ↔ 实体文件 glob 一致（新增实体忘登记 barrel 会被抓）
   // ══════════════════════════════════════════════════════════════════
 
-  it('⑤ entities/index.ts 导出集合与实体文件 glob 完全一致（含 5 个 memory 实体）', async () => {
-    if (!dbAvailable) return;
-
-    // 文件 glob：目录下所有 *.entity.ts（运行时 glob 自动加载面）
-    const globFiles = fs
-      .readdirSync(ENTITIES_DIR)
-      .filter((file) => file.endsWith('.entity.ts'))
-      .sort();
-
-    // barrel：解析 index.ts 的 `export { X } from './y.entity';` 行
-    const barrelSource = fs.readFileSync(path.join(ENTITIES_DIR, 'index.ts'), 'utf8');
-    const barrelEntries = [
-      ...barrelSource.matchAll(/export \{ (\w+) \} from '\.\/([\w.-]+)';/g),
-    ].map((match) => ({ name: match[1], file: match[2] }));
-
-    // barrel 里的模块路径是 `./x.entity`（无扩展名），glob 是文件名（含 `.ts`）——补扩展名后比对
-    expect(barrelEntries.map((entry) => `${entry.file}.ts`).sort()).toEqual(globFiles);
-
-    // 运行时面：每个实体文件导出的类名集合 == barrel 声明名集合
-    const runtimeClassNames = new Set<string>();
-    for (const file of globFiles) {
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const moduleExports = require(path.join(ENTITIES_DIR, file)) as Record<string, unknown>;
-      for (const [name, value] of Object.entries(moduleExports)) {
-        // 只收类（entity 文件也可能导出字符串/数组常量，见 api-usage-stats-hourly /
-        // roundtable-permission-request 先例；type-only 导出在运行时不存在）
-        if (typeof value === 'function') runtimeClassNames.add(name);
-      }
-    }
-    expect([...runtimeClassNames].sort()).toEqual(barrelEntries.map((e) => e.name).sort());
-
-    // 5 个 memory 实体必须在 barrel 里（本批新增的显式回归点）
-    const barrelNames = barrelEntries.map((entry) => entry.name);
-    expect(barrelNames).toEqual(
+  it('⑤ entities/index.ts 导出集合与实体文件 glob 完全一致（含 6 个 memory 实体）', () => {
+    expect(expectEntityExports()).toEqual(
       expect.arrayContaining([
         'MemoryProject',
         'MemoryNomination',
         'MemoryFormationEvent',
         'MemoryRecallEvent',
         'MemoryEngineBindingClaim',
+        'MemoryReformationExecution',
       ]),
     );
   });
@@ -552,8 +492,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ══════════════════════════════════════════════════════════════════
 
   it('⑥ jsonb 默认值为 []（库侧）+ ORM 往返保持形状', async () => {
-    if (!dbAvailable) return;
-
     // ⑥-a 库侧默认值：raw INSERT 省略 jsonb 列 → 读回必须是空数组（不是 NULL）
     const rawProject = (await ds.query(
       `INSERT INTO memory_projects (slug, name, created_by)
@@ -748,8 +686,6 @@ describe('Memory 模块数据层 — 实体 ↔ 迁移链 schema 逐列对齐（
   // ══════════════════════════════════════════════════════════════════
 
   it('⑦ 默认查询不带出 content/rationale/query_text；显式 addSelect 才带出', async () => {
-    if (!dbAvailable) return;
-
     const projectId = await insertProject(`select-false-${RUN}`);
     createdProjectIds.push(projectId);
     const nominationId = await insertNomination(projectId, {

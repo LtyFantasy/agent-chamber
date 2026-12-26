@@ -36,6 +36,7 @@
  *   □ 新增方法只暴露对象层语义（授权/配额等业务语义不得下沉到这里）
  * =============================================================================
  */
+
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
@@ -116,6 +117,18 @@ export class AttachmentStorageService implements OnModuleInit {
    */
   async putObject(objectKey: string, buf: Buffer, mimeType: string): Promise<void> {
     await this.client.putObject(this.bucket, objectKey, buf, buf.length, {
+      'Content-Type': mimeType,
+    });
+  }
+
+  /** Stream an already verified immutable original; callers own authorization and byte validation. */
+  async putObjectStream(
+    objectKey: string,
+    stream: Readable,
+    sizeBytes: number,
+    mimeType: string,
+  ): Promise<void> {
+    await this.client.putObject(this.bucket, objectKey, stream, sizeBytes, {
       'Content-Type': mimeType,
     });
   }

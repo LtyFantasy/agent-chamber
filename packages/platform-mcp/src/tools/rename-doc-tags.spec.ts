@@ -7,6 +7,7 @@
  * list_doc_spaces / rename_doc_tags HTTP 失败透传（铁律 #9：不包装状态码）。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { renameDocTagsTool } from './rename-doc-tags';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -63,7 +64,7 @@ describe('rename_doc_tags', () => {
 
   it('happy path：spaceName 解析 → dryRun 信封原样返回', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Wayward', slug: 'wayward' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Wayward', slug: 'wayward' }]));
     request.mockResolvedValueOnce(dryRunEnvelope());
 
     const result = await renameDocTagsTool.handler(
@@ -140,7 +141,7 @@ describe('rename_doc_tags', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await renameDocTagsTool.handler(
       { spaceName: 'Ghost', from: ['NPC'], to: 'npc' },
@@ -155,12 +156,12 @@ describe('rename_doc_tags', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project A', slug: 'project-a' },
         { id: 'sp-2', name: 'Project B', slug: 'project-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await renameDocTagsTool.handler(
       { spaceName: 'Project', from: ['NPC'], to: 'npc' },

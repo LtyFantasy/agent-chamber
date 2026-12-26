@@ -98,7 +98,7 @@ export default function TaskDetailPage() {
     <div className="flex flex-col h-[calc(100vh-5rem)] md:h-[calc(100vh-3rem)]">
       {/* ── 返回头部（固定） ── */}
       <div className="shrink-0 flex items-start gap-4 mb-4">
-        <Link href="/boards">
+        <Link href={task.boardId ? `/boards/${task.boardId}?taskId=${task.id}` : '/boards'}>
           <Button variant="ghost" size="sm">
             <ArrowLeft className="h-4 w-4" />
           </Button>

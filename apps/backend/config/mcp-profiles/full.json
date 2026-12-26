@@ -6,6 +6,8 @@
   ],
   "exclude": [
     "^admin_user_controller_",
+    "^admin_entity_controller_",
+    "^notification_settings_controller_",
     "^audit_controller_",
     "^monitoring_controller_",
     "^sse_controller_",

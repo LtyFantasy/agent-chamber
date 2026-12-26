@@ -1,13 +1,20 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
+ * [功能概念] 任务列表输入与既有阻塞接口
+ * [代码职责] 公布查询合同；批量阻塞接口保留既有授权语义。
+ * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.3b、§7.10、§7.29；docs/spec.md Task。
+ * [关键不变量] 两条读取面返回明确 hasBlockers；状态缺省、权限与数据库数据保持既有合同。
+ *   - doc-link先校验任务write；Doc-ID不可读/缺失统一404，移除旧链接无新增doc read门（API §16.19c）。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2.3 (Board / Task)
- *   - 补充: docs/api-definition.md §7. Tasks
+ *   - 补充: docs/api-definition.md §7.12–§7.13（任务详情与更新权限）
  *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（task 写操作全量记；
  *     service 层插桩点=create/update/patchDescription/addComment/addDocLink（有内部
  *     调用方 batchCreate/reportResult），其余 controller 层决策 2；batch 不单独记）
+ *
+ * [关键不变量] 详情先完成读权限检查。仅 opt-in 响应提供 canEdit，复用 PATCH 的 Task write 判定。
  *
  * [踩坑索引] B-50(列表权限过滤) D5(权限盲区) B-42(单对象返回null) B-49(softDelete500) P1-1(findOne载荷瘦身) F4-2(move 须把完整 actor 透传给 service)
  *
@@ -29,7 +36,9 @@
  *   □ 修复 Bug 见 change-checklists.md §8
  * =============================================================================
  */
+import { TopicLinkInterceptor } from '../../common/interceptors/topic-link.interceptor';
 import {
+  UseInterceptors,
   Controller,
   Get,
   Post,
@@ -39,6 +48,7 @@ import {
   Param,
   Query,
   UseGuards,
+  ParseBoolPipe,
   ParseUUIDPipe,
   BadRequestException,
   ForbiddenException,
@@ -68,11 +78,12 @@ import {
 } from './dto';
 import { AddDocLinkDto } from '../docspace/dto';
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
-import { TaskStatus, AuditAction, ErrorCode } from '@agent-chamber/shared';
+import { AuditAction, ErrorCode } from '@agent-chamber/shared';
 import { AuditService } from '../audit/audit.service';
 import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
 
 @ApiTags('Tasks')
+@UseInterceptors(TopicLinkInterceptor)
 @Controller('tasks')
 export class TaskController {
   constructor(
@@ -122,10 +133,10 @@ export class TaskController {
     type: String,
   })
   @ApiQuery({
-    name: 'status',
+    name: 'withoutMilestone',
     required: false,
-    description: 'Filter by status: backlog/todo/in_progress/review/done/blocked/archived',
-    enum: Object.values(TaskStatus),
+    description: 'Only tasks with no milestone; mutually exclusive with milestoneId',
+    type: Boolean,
   })
   @ApiQuery({
     name: 'assigneeId',
@@ -143,7 +154,8 @@ export class TaskController {
   @ApiQuery({
     name: 'q',
     required: false,
-    description: 'Full-text search（title + description）',
+    description:
+      'Full-text title/description search, or an exact complete task UUID; all other filters still apply',
     type: String,
   })
   @ApiQuery({
@@ -156,8 +168,8 @@ export class TaskController {
     name: 'sort',
     required: false,
     description:
-      'Sort order: createdAt (default, newest first) | statusPriority (in_progress > todo > blocked > backlog > others — review/done/archived always last; ties broken by updatedAt DESC then id ASC for stable pagination)',
-    enum: ['createdAt', 'statusPriority'],
+      'createdAt (default): newest first with ID tie-breaker; position: complete-column order; statusPriority: status group then updatedAt DESC/id ASC. Search rank precedes createdAt/statusPriority.',
+    enum: ['createdAt', 'statusPriority', 'position'],
   })
   @ApiResponse({ status: 200, description: 'Paginated list of tasks' })
   @ApiResponse({ status: 401, description: 'Unauthenticated or token expired' })
@@ -184,7 +196,7 @@ export class TaskController {
     // @ApiResponse 403 "Forbidden (not a board participant)" 契约（铁律 #20）
     const board = await this.taskService.resolveCreateBoard(dto);
     await this.permService.ensureCan(board, actor, 'write');
-    return this.taskService.create(dto, actor.id, actor.type);
+    return this.taskService.create(dto, actor.id, actor.type, actor);
   }
 
   @UseGuards(JwtOrApiKeyGuard)
@@ -209,7 +221,7 @@ export class TaskController {
         checkedBoards.add(board.id);
       }
     }
-    return this.taskService.batchCreate(dto, actor.id, actor.type);
+    return this.taskService.batchCreate(dto, actor.id, actor.type, actor);
   }
 
   // ===== Milestones (must be before :id route to avoid conflict) =====
@@ -338,19 +350,35 @@ export class TaskController {
   @ApiOperation({
     summary: 'Get task',
     description:
-      'Get a single task detail, including description, checklist, attachments, dependencies, dependents, blockers, assigneeName, etc.' +
-      'Comments and activity logs can be fetched separately via GET /tasks/:id/comments and /tasks/:id/activities.' +
-      'Returns TaskDetailDto. Requires board participant permission.',
+      'Get task details, including description, checklist, attachments, dependencies, dependents, blockers and assigneeName. ' +
+      'Fetch comments and activity logs separately via GET /tasks/:id/comments and /tasks/:id/activities. ' +
+      'Requires task read permission, inherited from the board.',
   })
   @ApiParam({ name: 'id', description: 'Task ID (UUID)', type: String })
-  @ApiResponse({ status: 200, description: 'Task details' })
+  @ApiQuery({
+    name: 'includeEditPermission',
+    required: false,
+    schema: { type: 'boolean', default: false },
+    description:
+      'Include canEdit, the current actor’s task write permission used by PATCH /tasks/:id.',
+  })
+  @ApiResponse({ status: 200, description: 'Task details with boolean canEdit when requested' })
+  @ApiResponse({ status: 400, description: 'Invalid task ID or includeEditPermission value' })
   @ApiResponse({ status: 401, description: 'Unauthenticated or token expired' })
-  @ApiResponse({ status: 403, description: 'Forbidden (not a board participant)' })
-  @ApiResponse({ status: 404, description: 'Task not found' })
-  async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentActor() actor: UnifiedActor) {
+  @ApiResponse({ status: 403, description: 'Insufficient API key scope' })
+  @ApiResponse({ status: 404, description: 'Task is missing or the actor cannot read it' })
+  async findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentActor() actor: UnifiedActor,
+    // Keep the raw query value for ParseBoolPipe. Global ValidationPipe coerces Boolean metadata first.
+    @Query('includeEditPermission', new ParseBoolPipe({ optional: true }))
+    includeEditPermission?: unknown,
+  ) {
     const task = await this.taskService.findById(id);
     await this.permService.ensureCan(task, actor, 'read');
-    return this.taskService.findOne(id);
+    const detail = await this.taskService.findOne(id);
+    if (includeEditPermission !== true) return detail;
+    return { ...detail, canEdit: await this.permService.can(task, actor, 'write') };
   }
 
   @UseGuards(JwtOrApiKeyGuard)
@@ -358,13 +386,12 @@ export class TaskController {
   @ApiOperation({
     summary: 'Update task',
     description:
-      'Update task info. Request body is Partial<CreateTaskDto>.' +
-      'Supports direct updates to assigneeId / assigneeType without calling a separate assign endpoint.' +
-      'Agents can only update tasks assigned to themselves. Returns TaskDetailDto.' +
-      'Optional optimistic lock: pass expectedUpdatedAt (the updatedAt from GET /tasks/:id) to make ' +
-      'the write conditional — any concurrent writer (including move / assign / report) bumps ' +
-      'updated_at and invalidates the token, yielding 409 with data.currentUpdatedAt. ' +
-      'Omitting expectedUpdatedAt means NO LOCK AT ALL; new clients should always send it.',
+      'Update task fields using UpdateTaskDto. The server resolves the assignee type from assigneeId. ' +
+      'Requires task write permission: site admin, board creator or editor, the owner of the agent ' +
+      'that created the board (including a soft-deleted agent), or the assignee with board read access. ' +
+      'Returns the saved task with board and topic identifiers when available. ' +
+      'Pass expectedUpdatedAt from GET /tasks/:id to check the task version before writing. ' +
+      'An outdated version returns 409 with data.currentUpdatedAt. Omitting expectedUpdatedAt skips the version check.',
   })
   @ApiParam({ name: 'id', description: 'Task ID (UUID)', type: String })
   @ApiResponse({ status: 200, description: 'Task updated' })
@@ -372,7 +399,7 @@ export class TaskController {
   @ApiResponse({ status: 401, description: 'Unauthenticated or token expired' })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden (not a board participant or agent lacks update permission)',
+    description: 'The actor lacks task write permission',
   })
   @ApiResponse({ status: 404, description: 'Task not found' })
   @ApiResponse({
@@ -599,8 +626,11 @@ export class TaskController {
   })
   @ApiParam({ name: 'id', description: 'Task ID (UUID)', type: String })
   @ApiResponse({ status: 201, description: 'Document linked to task' })
-  @ApiResponse({ status: 403, description: 'Forbidden (no read access to doc space)' })
-  @ApiResponse({ status: 404, description: 'Task or document not found' })
+  @ApiResponse({ status: 403, description: 'Forbidden (no task write access)' })
+  @ApiResponse({
+    status: 404,
+    description: 'Task not found, or document missing/deleted/unreadable (DOC_NOT_FOUND)',
+  })
   async addDocLink(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AddDocLinkDto,

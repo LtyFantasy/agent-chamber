@@ -12,7 +12,11 @@ describe('MonitoringController (e2e)', () => {
     ({ app, mockRepos } = await createTestingApp());
 
     const jwtService = app.get(JwtService);
-    authToken = jwtService.sign({ sub: '00000000-0000-0000-0000-000000000005', email: 'test@example.com', role: 'observer' });
+    authToken = jwtService.sign({
+      sub: '00000000-0000-0000-0000-000000000005',
+      email: 'test@example.com',
+      role: 'observer',
+    });
 
     // Support JwtStrategy validation for every request (Actor unified model)
     mockRepos.User.findOne.mockResolvedValue({
@@ -38,7 +42,12 @@ describe('MonitoringController (e2e)', () => {
     ]);
     mockRepos.RoundtableSeat.find.mockResolvedValue([
       {
-        id: 's1', label: 'kimi-1', vendor: 'kimi', status: 'active', topicId: 't1', runnerId: 'r1',
+        id: 's1',
+        label: 'kimi-1',
+        vendor: 'kimi',
+        status: 'active',
+        topicId: 't1',
+        runnerId: 'r1',
         state: { recentInjects: [{ seq: 1, messageIds: ['m1'], injectedAt }] },
       },
     ]);
@@ -72,12 +81,11 @@ describe('MonitoringController (e2e)', () => {
       .expect((res: any) => {
         expect(res.body.code).toBe(200);
         const data = res.body.data;
-        expect(data.runners.total).toBe(1);
-        expect(data.runners.online).toBe(1);
-        expect(data.runners.items[0].seatCount).toBe(1);
-        expect(data.seats.total).toBe(1);
-        // backlogEstimate 字段链路：ring 非空座位返回 COUNT 值
-        expect(data.seats.items[0].backlogEstimate).toBe(1);
+        expect(data).not.toHaveProperty('runners');
+        expect(data).not.toHaveProperty('seats');
+        expect(data).not.toHaveProperty('injection');
+        expect(mockRepos.RoundtableRunner.find).not.toHaveBeenCalled();
+        expect(mockRepos.RoundtableSeat.find).not.toHaveBeenCalled();
         expect(data.events.total).toBe(42);
         expect(data.events.last24h).toBe(5);
         expect(data.events.latestEventAt).toBe(seenAt.toISOString());
@@ -85,14 +93,6 @@ describe('MonitoringController (e2e)', () => {
         // 无完结投递 → null（前端空态语义）
         expect(data.webhooks.successRate).toBeNull();
         expect(data.webhooks.avgResponseTimeMs).toBeNull();
-        // 1.54.0 埋点批：injection 五字段（延迟样本 1200ms，retry/fail 计数全 0）
-        expect(data.injection).toEqual({
-          latencySamples: 1,
-          latencyAvgMs: 1200,
-          latencyMaxMs: 1200,
-          retryCount: 0,
-          failCount: 0,
-        });
         // sse 活跃连接：本 e2e 无 /events/stream 连接 → 0（number gauge）
         expect(typeof data.sse.activeConnections).toBe('number');
         expect(data.sse.activeConnections).toBe(0);
@@ -125,17 +125,12 @@ describe('MonitoringController (e2e)', () => {
       .expect(200)
       .expect((res: any) => {
         const data = res.body.data;
-        expect(data.runners).toEqual({ total: 0, online: 0, offline: 0, items: [] });
-        expect(data.seats).toEqual({ total: 0, unbound: 0, byStatus: {}, items: [] });
+        expect(data).not.toHaveProperty('runners');
+        expect(data).not.toHaveProperty('seats');
+        expect(data).not.toHaveProperty('injection');
+        expect(mockRepos.RoundtableRunner.find).not.toHaveBeenCalled();
+        expect(mockRepos.RoundtableSeat.find).not.toHaveBeenCalled();
         expect(data.events.latestEventAt).toBeNull();
-        // 空平台 → injection 空态（samples=0 → avg/max null）+ sse gauge 0
-        expect(data.injection).toEqual({
-          latencySamples: 0,
-          latencyAvgMs: null,
-          latencyMaxMs: null,
-          retryCount: 0,
-          failCount: 0,
-        });
         expect(data.sse).toEqual({ activeConnections: 0 });
       });
   });

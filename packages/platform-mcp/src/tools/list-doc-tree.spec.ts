@@ -7,6 +7,7 @@
  * prefix/sort/分页参数透传、空值忽略。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { listDocTreeTool } from './list-doc-tree';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -44,9 +45,7 @@ beforeEach(() => {
 describe('list_doc_tree', () => {
   it('happy path：精确匹配 → 返回目录树信封（folders/docs 独立分页）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(
       docTreeEnvelope({
         prefix: 'memory/',
@@ -103,12 +102,12 @@ describe('list_doc_tree', () => {
   it('三层匹配：前缀/子串/大小写不敏感均可解析', async () => {
     for (const needle of ['Proj', 'Docs Space', 'docs space']) {
       const request = mockRequest();
-      request.mockResolvedValueOnce({
-        items: [
+      request.mockResolvedValueOnce(
+        spacePage([
           { id: 'sp-1', name: 'Project Docs Space', slug: 'pds' },
           { id: 'sp-2', name: 'Other', slug: 'other' },
-        ],
-      });
+        ]),
+      );
       request.mockResolvedValueOnce(docTreeEnvelope());
 
       const result = await listDocTreeTool.handler({ spaceName: needle }, ctx());
@@ -121,9 +120,7 @@ describe('list_doc_tree', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Alpha', slug: 'alpha' }]));
 
     const result = await listDocTreeTool.handler({ spaceName: 'Ghost' }, ctx());
 
@@ -135,12 +132,12 @@ describe('list_doc_tree', () => {
 
   it('>1 候选 → isError + candidates（绝不静默挑选）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project A', slug: 'project-a' },
         { id: 'sp-2', name: 'Project B', slug: 'project-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await listDocTreeTool.handler({ spaceName: 'Project' }, ctx());
 
@@ -164,9 +161,7 @@ describe('list_doc_tree', () => {
 
   it('list_doc_tree HTTP 失败 → isError（状态码透传，不包装）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(new PlatformApiError({ status: 400, message: 'limit exceeded' }));
 
     const result = await listDocTreeTool.handler({ spaceName: 'My Docs' }, ctx());
@@ -179,9 +174,7 @@ describe('list_doc_tree', () => {
 
   it('prefix/sort/分页参数透传（原样携带）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(docTreeEnvelope());
 
     const result = await listDocTreeTool.handler(
@@ -211,9 +204,7 @@ describe('list_doc_tree', () => {
 
   it('空串/null 参数被忽略（不携带）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce(docTreeEnvelope());
 
     await listDocTreeTool.handler(

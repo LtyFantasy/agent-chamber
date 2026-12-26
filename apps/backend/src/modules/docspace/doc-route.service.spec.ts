@@ -207,6 +207,71 @@ describe('DocRouteService', () => {
   // ─── findPaged（v1.55 分页模式）─────────────────────────────
 
   describe('findPaged', () => {
+    it('信封四态逐字段等价（B0801 builder 收敛，改前手写实现的快照）', async () => {
+      // 期望值 = **收敛前手写字面量的逐字段快照**（不是按 builder 公式反推——
+      // 否则实现写错时断言会跟着错）。四态覆盖 total=0 / 首页 / 末页 / 越界页。
+      const cases = [
+        {
+          total: 0,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 0,
+            hasNext: false,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 1,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: true,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 3,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 3,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+        {
+          total: 45,
+          page: 9,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 9,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+      ];
+
+      for (const c of cases) {
+        (routeRepo.createQueryBuilder as jest.Mock).mockReturnValue(createMockRouteQb([], c.total));
+        const result = await service.findPaged('space-1', {}, c.page, c.pageSize);
+        expect(result).toEqual({ items: [], ...c.envelope });
+      }
+    });
+
     it('returns standard PaginatedResponse envelope', async () => {
       const qb = createMockRouteQb([makeRoute()], 5);
       (routeRepo.createQueryBuilder as jest.Mock).mockReturnValue(qb);

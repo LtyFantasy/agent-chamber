@@ -393,20 +393,3 @@ export function validateExperienceChip(
   if (!existing.includes(value.toLowerCase()) && existing.length >= max) return 'too_many';
   return null;
 }
-
-/**
- * 派生分页派生量（后端列表信封只给 items/total/page/pageSize）
- *
- * @param total - 满足过滤条件的总条数
- * @param page - 当前页（1 起）
- * @param pageSize - 每页条数
- * @returns totalPages（至少 1）/ hasPrev / hasNext
- */
-export function experiencePagination(
-  total: number,
-  page: number,
-  pageSize: number,
-): { totalPages: number; hasPrev: boolean; hasNext: boolean } {
-  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
-  return { totalPages, hasPrev: page > 1, hasNext: page < totalPages };
-}

@@ -27,59 +27,7 @@
 import type { CustomTool, CustomToolContext, ToolCallResult } from '@agent-chamber/automcp';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
-
-// ---------------------------------------------------------------------------
-// 类型定义
-// ---------------------------------------------------------------------------
-
-interface DocSpaceListItem {
-  id: string;
-  name: string;
-  slug: string;
-  [key: string]: unknown;
-}
-
-// ---------------------------------------------------------------------------
-// 工具函数（照抄 delete-doc.ts 的 matchByLayers / resolutionFailureBody——仓内惯例）
-// ---------------------------------------------------------------------------
-
-function matchByLayers<T>(
-  needle: string,
-  candidates: T[],
-  keyFn: (c: T) => string,
-): { layer: number; matches: T[] } {
-  const lower = needle.toLowerCase();
-
-  const exact = candidates.filter((c) => keyFn(c).toLowerCase() === lower);
-  if (exact.length > 0) return { layer: 1, matches: exact };
-
-  const prefix = candidates.filter((c) => keyFn(c).toLowerCase().startsWith(lower));
-  if (prefix.length > 0) return { layer: 2, matches: prefix };
-
-  const substring = candidates.filter((c) => keyFn(c).toLowerCase().includes(lower));
-  return { layer: 3, matches: substring };
-}
-
-function resolutionFailureBody(err: unknown): Record<string, unknown> {
-  if (!(err instanceof Error)) {
-    return { message: String(err) };
-  }
-  const failure = err as Error & {
-    candidates?: unknown[];
-    options?: unknown[];
-    availableNames?: string[];
-    isAmbiguous?: boolean;
-    layer?: string;
-  };
-  return {
-    message: failure.message,
-    candidates: failure.candidates,
-    options: failure.options,
-    availableNames: failure.availableNames,
-    isAmbiguous: failure.isAmbiguous,
-    layer: failure.layer,
-  };
-}
+import { resolveSpaceId } from './_resolve-space';
 
 // ---------------------------------------------------------------------------
 // 工具定义
@@ -168,68 +116,9 @@ export const recheckDocLinkHealthTool: CustomTool = {
       if (docId) {
         resolvedDocId = docId;
       } else {
-        let spaces: DocSpaceListItem[];
-        try {
-          const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-            params: { pageSize: 100 }, // 后端上限 100；空间数超 100 时较老空间解析不到（已知取舍，空间量级远低于此）
-          });
-          spaces = resp.items ?? [];
-        } catch (err: unknown) {
-          return handlePlatformError(err, 'list_doc_spaces');
-        }
-
-        const { layer, matches } = matchByLayers(spaceName!, spaces, (s) => s.name);
-
-        if (matches.length === 0) {
-          const names = spaces.map((s) => s.name);
-          const err = Object.assign(
-            new Error(
-              `spaceName "${spaceName}" did not match any DocSpace. ` +
-                `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-            ),
-            { isAmbiguous: false, availableNames: names },
-          );
-          return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: true,
-                  failedStep: 'resolve_space',
-                  ...resolutionFailureBody(err),
-                }),
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        if (matches.length > 1) {
-          const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-          const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-          const err = Object.assign(
-            new Error(
-              `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-                `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-            ),
-            { candidates, layer: layerLabel, isAmbiguous: true },
-          );
-          return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({
-                  error: true,
-                  failedStep: 'resolve_space',
-                  ...resolutionFailureBody(err),
-                }),
-              },
-            ],
-            isError: true,
-          };
-        }
-
-        const spaceId = matches[0].id;
+        const resolution = await resolveSpaceId(client, spaceName);
+        if (!resolution.ok) return resolution.result;
+        const { spaceId } = resolution;
 
         try {
           const result = await client.request<{ items: Array<{ id: string }> }>(
@@ -272,71 +161,13 @@ export const recheckDocLinkHealthTool: CustomTool = {
     }
 
     // ── 空间级通道：仅 spaceName → POST /doc-spaces/:id/docs/link-health/recheck ──
-    let spaces: DocSpaceListItem[];
-    try {
-      const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-        params: { pageSize: 100 },
-      });
-      spaces = resp.items ?? [];
-    } catch (err: unknown) {
-      return handlePlatformError(err, 'list_doc_spaces');
-    }
-
-    const { layer, matches } = matchByLayers(spaceName!, spaces, (s) => s.name);
-
-    if (matches.length === 0) {
-      const names = spaces.map((s) => s.name);
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" did not match any DocSpace. ` +
-            `Available spaces: ${names.length > 0 ? names.join(', ') : '(none)'}`,
-        ),
-        { isAmbiguous: false, availableNames: names },
-      );
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({
-              error: true,
-              failedStep: 'resolve_space',
-              ...resolutionFailureBody(err),
-            }),
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    if (matches.length > 1) {
-      const candidates = matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug }));
-      const layerLabel = layer === 1 ? 'exact' : layer === 2 ? 'prefix' : 'substring';
-      const err = Object.assign(
-        new Error(
-          `spaceName "${spaceName}" matched ${matches.length} DocSpaces (${layerLabel}). ` +
-            `Please refine: ${candidates.map((c) => c.name).join(', ')}`,
-        ),
-        { candidates, layer: layerLabel, isAmbiguous: true },
-      );
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({
-              error: true,
-              failedStep: 'resolve_space',
-              ...resolutionFailureBody(err),
-            }),
-          },
-        ],
-        isError: true,
-      };
-    }
+    const resolution = await resolveSpaceId(client, spaceName);
+    if (!resolution.ok) return resolution.result;
 
     try {
       const result = await client.request<Record<string, unknown>>(
         'POST',
-        `/doc-spaces/${matches[0].id}/docs/link-health/recheck`,
+        `/doc-spaces/${resolution.spaceId}/docs/link-health/recheck`,
       );
       return {
         content: [{ type: 'text', text: JSON.stringify(result) }],

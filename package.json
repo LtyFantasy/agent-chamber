@@ -1,30 +1,35 @@
 {
   "name": "agent-chamber",
-  "version": "1.100.2-dev",
+  "version": "2.0.0",
   "private": true,
+  "packageManager": "pnpm@9.15.9",
   "description": "AI Agent Chamber协作平台 — 去中心化的Agent协作通信中间件",
   "scripts": {
-    "dev": "pnpm -r --parallel dev",
+    "dev": "pnpm --filter !@agent-chamber/web-next -r --parallel dev",
     "build": "pnpm -r --workspace-concurrency=1 build",
-    "lint": "pnpm -r --workspace-concurrency=1 lint",
+    "build:prod": "pnpm --filter @agent-chamber/shared --filter @agent-chamber/remote-protocol --filter @agent-chamber/roundtable-protocol --filter @agent-chamber/backend --filter @agent-chamber/automcp --filter @agent-chamber/platform-mcp --filter @agent-chamber/web-next -r --workspace-concurrency=1 build",
+    "lint": "pnpm -r --workspace-concurrency=1 lint && pnpm run lint:root",
+    "lint:root": "eslint scripts/ eslint-rules/ --ext .mjs,.cjs,.js,.ts",
+    "lint:fix": "pnpm -r --workspace-concurrency=1 lint:fix && pnpm run lint:fix:root",
+    "lint:fix:root": "eslint scripts/ eslint-rules/ --ext .mjs,.cjs,.js,.ts --fix",
     "test": "pnpm -r --workspace-concurrency=1 test",
     "test:e2e": "pnpm -r --workspace-concurrency=1 test:e2e",
-    "test:smoke": "pnpm --filter @agent-chamber/backend build && node scripts/test-judgment-proxy.cjs",
     "clean": "pnpm -r exec rm -rf dist node_modules .turbo",
     "typecheck": "pnpm -r --workspace-concurrency=1 typecheck",
     "start:dev": "./scripts/dev.sh all",
     "start:frontend": "./scripts/dev.sh frontend",
     "start:backend": "./scripts/dev.sh backend",
-    "skill:gen": "node scripts/gen-skill-tool-counts.mjs",
     "stop": "./scripts/stop.sh",
-    "prepare": "git config --local core.hooksPath .githooks || true"
+    "dev:next": "pnpm --filter @agent-chamber/shared --filter @agent-chamber/remote-protocol --filter @agent-chamber/roundtable-protocol -r --workspace-concurrency=1 build && pnpm --filter @agent-chamber/web-next dev"
   },
   "devDependencies": {
+    "eslint": "^8.57.0",
     "typescript": "^5.4.5",
-    "@types/node": "^20.12.0"
+    "@types/node": "^20.12.0",
+    "@typescript-eslint/parser": "^8.60.1"
   },
   "engines": {
-    "node": ">=20",
+    "node": ">=20.9.0",
     "pnpm": ">=9"
   },
   "pnpm": {

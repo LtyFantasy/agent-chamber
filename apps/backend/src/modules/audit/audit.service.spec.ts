@@ -324,6 +324,74 @@ describe('AuditService', () => {
       expect(result.hasNext).toBe(true);
       expect(result.hasPrev).toBe(true);
     });
+
+    /**
+     * B0601 M-b 四态验收（total=0 / page=1 / page=totalPages / page>totalPages）：
+     * 整封信封 toEqual（多一个键、少一个键、page 从 number 变 string 都会红）。
+     * 改前 = 手写 7 键字面量 + `scope`，改后 = buildPaginatedResponse + extras spread。
+     */
+    it.each([
+      {
+        name: 'total=0',
+        page: 1,
+        pageSize: 10,
+        total: 0,
+        totalPages: 0,
+        hasNext: false,
+        hasPrev: false,
+      },
+      {
+        name: 'page=1',
+        page: 1,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: true,
+        hasPrev: false,
+      },
+      {
+        name: 'page=totalPages',
+        page: 3,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+      {
+        name: 'page>totalPages',
+        page: 9,
+        pageSize: 10,
+        total: 25,
+        totalPages: 3,
+        hasNext: false,
+        hasPrev: true,
+      },
+    ])(
+      '四态：$name → 整封信封逐字段等价',
+      async ({ page, pageSize, total, totalPages, hasNext, hasPrev }) => {
+        const rows = total === 0 ? [] : [makeRow()];
+        mockRepo.findAndCount.mockResolvedValue([rows, total]);
+
+        const result = await service.findScoped({ page, pageSize }, agentActor);
+
+        // skip 与回显的 page/pageSize 同源（clamp 未介入这四个用例）
+        expect(mockRepo.findAndCount).toHaveBeenCalledWith(
+          expect.objectContaining({ skip: (page - 1) * pageSize, take: pageSize }),
+        );
+        expect(result).toEqual({
+          items: expect.any(Array),
+          total,
+          page,
+          pageSize,
+          totalPages,
+          hasNext,
+          hasPrev,
+          scope: ['agent-1'],
+        });
+        expect(result.items).toHaveLength(total === 0 ? 0 : 1);
+      },
+    );
   });
 
   describe('findScoped — actor 名解析与非 admin 剔除', () => {

@@ -3,13 +3,14 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念]
- *   - 经验库（Experience Base）REST 面：**14 端点**（条目 8：录入 / 列表检索 / 分面 / 详情 /
- *     反馈 / 编辑 / 质量终审 / 软删；成员 4：列表 / 授权 / 改角色 / 夺权；判断日志 1：列表；
- *     判定补跑 1：backfill）
+ *   - 经验库（Experience Base）REST 面：**15 端点**（条目 9：录入 / 列表检索 / 分面 / 详情 /
+ *     反馈 / 反馈撤销 / 编辑 / 质量终审 / 软删；成员 4：列表 / 授权 / 改角色 / 夺权；
+ *     判断日志 1：列表；判定补跑 1：backfill）
  *
  *     ⚠️ **口径修正（2026-10-14）**：本行原写"12 端点（条目 8 + 成员 4）"——**漏算了判断
  *     日志端点**（`GET /experiences/judgments`，第二期批 3 上线）。真实值当时是 13，加上
- *     本次的判定补跑端点后为 **14**。controller spec 的 `ALL_ENDPOINTS` 才是权威清单。
+ *     判定补跑端点后为 14；2026-11-22 反馈撤销（`DELETE /experiences/:id/feedback`）后为 **15**。
+ *     controller spec 的 `ALL_ENDPOINTS` 才是权威清单。
  *
  * [代码职责]
  *   - 路由声明 + **逐端点守卫布局** + 参数形态守卫（括号数组参数）+ 把 service 结果
@@ -89,6 +90,7 @@ import type {
   ExperienceDetail,
   ExperienceFacetsResponse,
   ExperienceFeedbackResponse,
+  ExperienceFeedbackWithdrawalResponse,
   ExperienceJudgmentsBackfillResponse,
   ExperienceJudgmentsResponse,
   ExperienceListResponse,
@@ -214,7 +216,8 @@ export class ExperienceController {
   @ApiResponse({
     status: 200,
     description:
-      'List envelope: items / total / page / pageSize (+ hint when empty), appliedFilters, availableDomains',
+      'List envelope (7 pagination keys): items / total / page / pageSize / totalPages / hasNext / hasPrev. ' +
+      'Extras: hint (only when total=0), appliedFilters, availableDomains',
   })
   @ApiResponse({
     status: 400,
@@ -580,13 +583,16 @@ export class ExperienceController {
       'pre-check is HIDDEN (`judgment: null` + `judgmentSuppressed: true`) so reviewers form their ' +
       'own verdict first; it becomes visible again once the entry is verified. ' +
       'Creator and verifier are also returned with display names (`createdByName`, ' +
-      '`verifiedByName`) — render the name; never fall back to a bare UUID.',
+      '`verifiedByName`) — render the name; never fall back to a bare UUID. ' +
+      '`viewerFeedbackOutcome` is YOUR current feedback on this entry (`helped` / `not_helpful`), ' +
+      'or null when you have none or withdrew it; the key is always present on a current server, ' +
+      'and a missing key means an older server (treat the capability as unknown).',
   })
   @ApiParam({ name: 'id', description: 'Experience UUID' })
   @ApiResponse({
     status: 200,
     description:
-      'Full entry (marks expired / suspect in place) + viewerCanReview / judgment / judgmentSuppressed + creator/verifier names',
+      'Full entry (marks expired / suspect in place) + viewerCanReview / judgment / judgmentSuppressed + viewerFeedbackOutcome + creator/verifier names',
   })
   @ApiResponse({
     status: 404,
@@ -614,7 +620,9 @@ export class ExperienceController {
       'it. One row per (entry, actor): sending a different outcome is a re-judgement (改判) that ' +
       'moves the counters by ±1 in the same transaction, so counters can never drift. ' +
       '`clientRequestId` is REQUIRED: same key + same outcome replays (`idempotentReplay: true`) ' +
-      'with no counter change; same key + different payload is 409/9002. Expired entries reject ' +
+      'with no counter change; same key + different payload is 409/9002. A key that was current on ' +
+      'a WITHDRAWN feedback also returns 409/9002 **even with the same payload** — a withdrawn key ' +
+      'cannot be replayed; reactivation requires a NEW clientRequestId. Expired entries reject ' +
       'feedback with 409.',
   })
   @ApiParam({ name: 'id', description: 'Experience UUID' })
@@ -627,7 +635,9 @@ export class ExperienceController {
   @ApiResponse({
     status: 409,
     description:
-      '9001 — the entry has expired (no retry) / 9002 — clientRequestId reused with a different payload (no retry)',
+      '9001 — the entry has expired (no retry) / 9002 — clientRequestId reused with a different ' +
+      'payload, or it belongs to a WITHDRAWN feedback (even same payload) — use a NEW key to ' +
+      'reactivate (no retry)',
   })
   async feedback(
     @Param('id', ParseUUIDPipe) id: string,
@@ -635,6 +645,45 @@ export class ExperienceController {
     @CurrentActor() actor: UnifiedActor,
   ): Promise<ExperienceFeedbackResponse> {
     return this.experienceService.recordFeedback(id, dto, actor);
+  }
+
+  /**
+   * 撤销当前调用者在该条目上的反馈（tombstone；无反馈/重复撤销都是 200 no-op）。
+   *
+   * 只撤自己的反馈；过期条目**允许**撤销（POST 对过期仍 409）。撤销不是删除：行保留、
+   * 幂等键历史保留；撤销期间该行持有的**最新 key** 的 POST 会 409/9002，重新反馈必须换
+   * 新 key（重激活后更早 key 回到普通改判语义）。
+   */
+  @Delete(':id/feedback')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtOrApiKeyGuard)
+  @ApiOperation({
+    summary: 'Withdraw your feedback on an experience',
+    description:
+      'Removes YOUR current feedback (helped / not_helpful) from this entry and decrements the ' +
+      'counters in the same transaction. Only the current actor’s feedback is touched. With no ' +
+      'current feedback — never reported, or already withdrawn — this is a 200 no-op with zero ' +
+      'counter change, so it is safe to retry. Withdrawal is a tombstone, not a row delete: the ' +
+      'idempotency key history stays, so while it stays withdrawn the key that was latest on that ' +
+      'feedback returns 409/9002 (even with the same payload) — to report again, send a NEW ' +
+      'clientRequestId (reactivation). After reactivation only the row’s latest key is protected; ' +
+      'older keys follow the normal re-judgement rules. ' +
+      'Expired entries ALLOW withdrawal (taking back your own verdict), while POST still rejects ' +
+      'them with 409. `outcome` is always null in the response; read `GET /experiences/:id` for ' +
+      '`viewerFeedbackOutcome` if you need the current state.',
+  })
+  @ApiParam({ name: 'id', description: 'Experience UUID' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Post-transaction counters (helpedCount / notHelpfulCount / distinctHelpedCount) with outcome=null',
+  })
+  @ApiResponse({ status: 404, description: '13000 — entry not found (or soft-deleted)' })
+  async withdrawFeedback(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentActor() actor: UnifiedActor,
+  ): Promise<ExperienceFeedbackWithdrawalResponse> {
+    return this.experienceService.withdrawFeedback(id, actor);
   }
 
   /**
@@ -653,7 +702,8 @@ export class ExperienceController {
       '**`suspect` is sticky**: editing the content does NOT clear a suspect verdict (that verdict is ' +
       'a reviewer governance action; only a reviewer can lift it via the bidirectional quality gate). ' +
       '`quality` itself is NOT patchable here (400 if sent); use PATCH /experiences/:id/quality ' +
-      '(human admin or space owner/reviewer).',
+      '(human admin or space owner/reviewer). The response is the full detail and includes your ' +
+      'current `viewerFeedbackOutcome` (same shape as GET /experiences/:id).',
   })
   @ApiParam({ name: 'id', description: 'Experience UUID' })
   @ApiResponse({ status: 200, description: 'Updated entry (full detail)' })

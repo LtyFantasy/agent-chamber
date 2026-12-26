@@ -58,7 +58,7 @@
  * 证明「代码调了哪几个方法」，证明不了「并发 20 条真的拿到 20 个不同且升序的 cursor」
  * （铁律 #23 的同款理由）。
  *
- * PG 不可达时整套降级跳过（与其它真 PG 套件一致）。
+ * PG 不可达时整支套件在收集期报 skipped（与其它真 PG 套件一致）。
  */
 import { BadRequestException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -72,15 +72,8 @@ import { AccessQueryService } from '../src/common/services/access-query.service'
 import { UnifiedActor } from '../src/common/types/actor.types';
 // **值导入**：自举路径直接复用真迁移类（单一事实源；手抄一份 SQL 迟早漂移）
 import { CreateEventsCursorSequence1792000000000 } from '../src/database/migrations/1792000000000-CreateEventsCursorSequence';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据（落进 payload，便于事后甄别） */
 const RUN = `evtcur-${Date.now().toString(36)}`;
@@ -92,10 +85,9 @@ const PROBE_RESOURCE_ID = '00000000-0000-4000-8000-0000000000e2';
 const ADMIN_ID = '00000000-0000-4000-8000-0000000000ad';
 const admin: UnifiedActor = { id: ADMIN_ID, type: ActorType.HUMAN, role: UserRole.ADMIN };
 
-describe('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
+describeDb('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
   let ds: DataSource;
   let service: EventService;
-  let dbAvailable = false;
   /** 序列是否由**本套件**补建（决定 afterAll 是否清理，见文件头 EVT-CUR-E2E-BOOTSTRAP） */
   let selfBootstrapped = false;
 
@@ -143,19 +135,13 @@ describe('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[events-cursor e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
 
     const tables = (await ds.query(
       `SELECT table_name FROM information_schema.tables
         WHERE table_schema='public' AND table_name IN ('events')`,
     )) as { table_name: string }[];
     expect(tables.map((t) => t.table_name)).toEqual(['events']);
-    dbAvailable = true;
 
     // 序列自举（见文件头 EVT-CUR-E2E-BOOTSTRAP）：缺失 ⇒ 跑真迁移；已存在 ⇒ 零写入
     const sequenceRows = (await ds.query(
@@ -177,7 +163,6 @@ describe('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
   }, 120000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // **仅当自建时**还原：给后续 `migration:run` 留一个干净的前置状态
     if (selfBootstrapped) {
       try {
@@ -191,7 +176,6 @@ describe('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
 
   // ─── ① 本卡病根：同毫秒并发不再丢事件 ───────────────────────────────
   it('① 并发 20 条 create → cursor 全 distinct，且从断点轮询回来严格升序', async () => {
-    if (!dbAvailable) return;
     const before = await maxCursor();
 
     const saved = await Promise.all(Array.from({ length: 20 }, (_unused, i) => createProbe(i)));
@@ -219,7 +203,6 @@ describe('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
 
   // ─── ② 'now' 的新语义 = 当前全局 MAX（不是墙钟） ───────────────────
   it("② cursor='now' 锚定全局 MAX；用 nextCursor 续拉必得其后新造的事件", async () => {
-    if (!dbAvailable) return;
     const before = await maxCursor();
 
     const res = await service.poll({ cursor: 'now' }, admin);
@@ -241,8 +224,6 @@ describe('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
 
   // ─── ③ 入参守卫（铁律 #21：格式错误不进 PG） ────────────────────────
   it("③ 非法 cursor → 400 VALIDATION_ERROR；'' 按缺省处理；无 cursor 的分页照常推进", async () => {
-    if (!dbAvailable) return;
-
     await expect(service.poll({ cursor: 'abc' }, admin)).rejects.toBeInstanceOf(
       BadRequestException,
     );
@@ -266,8 +247,6 @@ describe('事件游标 = DB 序列（B-52）— 真实 PG 集成', () => {
 
   // ─── ④ 迁移形态（序列名 / default / setval 已生效） ──────────────────
   it('④ events.cursor 的 default = nextval(seq_events_cursor)，序列存在且 setval 已生效', async () => {
-    if (!dbAvailable) return;
-
     const columns = (await ds.query(
       `SELECT column_default FROM information_schema.columns
         WHERE table_schema='public' AND table_name='events' AND column_name='cursor'`,

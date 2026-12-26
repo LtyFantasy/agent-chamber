@@ -3607,6 +3607,76 @@ describe('RoundtableService', () => {
       });
     });
 
+    it('信封四态逐字段等价（B0801 builder 收敛，改前手写实现的快照）', async () => {
+      topicService.findById.mockResolvedValue({ id: 'topic-1', title: 't' });
+      permService.ensureCan.mockResolvedValue(undefined);
+      // 期望值 = **收敛前手写字面量的逐字段快照**（不是按 builder 公式反推——
+      // 否则实现写错时断言会跟着错）。四态覆盖 total=0 / 首页 / 末页 / 越界页。
+      const cases = [
+        {
+          total: 0,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 0,
+            page: 1,
+            pageSize: 20,
+            totalPages: 0,
+            hasNext: false,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 1,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 1,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: true,
+            hasPrev: false,
+          },
+        },
+        {
+          total: 45,
+          page: 3,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 3,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+        {
+          total: 45,
+          page: 9,
+          pageSize: 20,
+          envelope: {
+            total: 45,
+            page: 9,
+            pageSize: 20,
+            totalPages: 3,
+            hasNext: false,
+            hasPrev: true,
+          },
+        },
+      ];
+
+      for (const c of cases) {
+        permReqRepo.findAndCount.mockResolvedValue([[], c.total]);
+        const result = await service.listPermissionRequests(
+          { topicId: 'topic-1', page: c.page, pageSize: c.pageSize },
+          HUMAN_ACTOR,
+        );
+        expect(result).toEqual({ items: [], ...c.envelope });
+      }
+    });
+
     it('列表：无 status → where 只带 topicId；缺省分页 1/20', async () => {
       topicService.findById.mockResolvedValue({ id: 'topic-1', title: 't' });
       permService.ensureCan.mockResolvedValue(undefined);

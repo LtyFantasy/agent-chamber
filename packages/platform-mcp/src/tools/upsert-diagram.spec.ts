@@ -5,6 +5,7 @@
  * 可选参数透传、422 diagnostics 透传（details 键下原样可读，R5 回归）、409 透传、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { upsertDiagramTool } from './upsert-diagram';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -32,9 +33,7 @@ beforeEach(() => {
 describe('upsert_diagram', () => {
   it('happy path：ir 对象直传 body（不 stringify），返回写结果', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       id: 'd1',
       path: 'diagrams/web-app.json',
@@ -88,9 +87,7 @@ describe('upsert_diagram', () => {
 
   it('可选参数透传（title/summary/category/tags/expectedContentHash/clientRequestId）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ id: 'd1', path: 'x.json', diagramType: 'workflow' });
 
     await upsertDiagramTool.handler(
@@ -119,7 +116,7 @@ describe('upsert_diagram', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [] });
+    request.mockResolvedValueOnce(spacePage([]));
 
     const result = await upsertDiagramTool.handler(
       { spaceName: 'Ghost', path: 'x.json', ir: { diagram_type: 'architecture' } },
@@ -133,12 +130,12 @@ describe('upsert_diagram', () => {
 
   it('>1 候选 → isError + candidates', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project Alpha', slug: 'project-alpha' },
         { id: 'sp-2', name: 'Project Beta', slug: 'project-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await upsertDiagramTool.handler(
       { spaceName: 'Project', path: 'x.json', ir: { diagram_type: 'architecture' } },
@@ -153,9 +150,7 @@ describe('upsert_diagram', () => {
 
   it('422 diagnostics 在工具结果 details 键下原样可读（R5 回归：MCP 层键名是 details 不是 data）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(
       new PlatformApiError({
         status: 422,
@@ -195,9 +190,7 @@ describe('upsert_diagram', () => {
 
   it('409 DOC_CONTENT_CONFLICT 透传 → isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(
       new PlatformApiError({
         status: 409,
@@ -220,9 +213,7 @@ describe('upsert_diagram', () => {
 
   it('紧凑 JSON', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ id: 'd1', path: 'x.json', diagramType: 'lifecycle' });
 
     const result = await upsertDiagramTool.handler(

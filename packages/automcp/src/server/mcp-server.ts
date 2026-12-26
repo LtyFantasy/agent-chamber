@@ -14,10 +14,14 @@
  *     决定生效凭据，也决定上报走哪条凭据、是否标 viaFallbackAuth
  *   - tools/call 入参白名单校验（`validateToolArguments`）——映射工具与 custom tool
  *     同一口径，未知键 fail-closed
+ *   - 未命中分支的**能力缺口路由**：worker 面被 profile 裁剪的已知工具返回
+ *     `TOOL_NOT_AVAILABLE_ON_SURFACE` + alternatives（索引见 server/surface-routing.ts）
  *
  * [权威文档]
  *   - 主文档: docs/api-definition.md §Usage Stats — 上报契约 + 统计口径专章
  *   - 补充: docs/architecture.md §automcp — MCP 通道在链路中的位置
+ *   - 补充: docs/integrations/automcp.md §5.2 — 内容格式、对象根包装与错误保真
+ *   - 补充: docs/integrations/automcp.md §9.1 — JSON-RPC 错误码与写入边界
  *
  * [关键不变量]
  *   - **上报在 `handleToolsCall` 整层包裹，四个出口恰好一次**（自动映射 / custom /
@@ -28,6 +32,10 @@
  *   - `viaFallbackAuth = clientAuth 缺失且存在服务端默认认证`：后端据此落
  *     actor_type='system'（共享 --api-key 时 distinctActors 失真，此标记是其过滤器）
  *   - 上报失败绝不影响工具响应（fail-open，实现见 usage-reporter）
+ *   - tools/call 的内容格式只由 Mcp-Content-Format 决定，缺省完整 text；协议版本
+ *     不代表应用消费能力。显式 structured 才启用对象根 SC，非对象 JSON 包 {result:value}
+ *   - handler 自填 SC 同样归一化；去重按包装前完整 JSON 深等价，不能丢独立内容
+ *   - isError 始终无损 text 化（含 SC-only），不得只删字段或把错误文字替换成占位
  *   - **tools/call 的 arguments 只接受 inputSchema.properties 声明的键**（fail-closed）：
  *     未知键 → isError 结果且**不发上游请求**；properties 缺失/为空即"无参工具"。
  *     理由——请求按 paramLocations 逐名装配，未声明键会被静默丢弃（"看似成功、
@@ -39,6 +47,8 @@
  *     additionalProperties:false 由 tool-mapper 产出；custom tool 由
  *     `registerCustomTools` **仅在作者未声明时**补 false（且构造新对象，不改写调用方的
  *     schema——同一模块可能被多个 server 实例挂载）
+ *   - **缺口索引绝不参与 tools/list**，且只对"确实注册在 full 面、本面确实缺席"的名字
+ *     生效（未知名字与 full 也排除的管理能力必须保持旧 `Tool not found` 文案）
  *
  * [关联代码]
  *   - server/tool-context.ts — ALS 上下文与头名常量的单一定义点
@@ -77,6 +87,16 @@ import type {
 import { HttpProxy } from '../proxy/http-proxy';
 import { INVALID_TOOL_NAME, normalizeToolName, runWithToolContext } from './tool-context';
 import { reportToolInvocation } from './usage-reporter';
+import {
+  buildUnavailableToolResult,
+  findUnavailableToolRoute,
+  type UnavailableToolIndex,
+} from './surface-routing';
+import {
+  negotiateProtocolVersion,
+  resolveToolResultMode,
+  type ToolResultMode,
+} from './protocol-version';
 
 /**
  * 未声明参数的去向（决定报错文案里"此前会怎样"的分支）
@@ -98,67 +118,185 @@ type ToolArgumentConsumer = 'upstream-request' | 'tool-handler';
  */
 const MAX_LISTED_UNKNOWN_ARGS = 10;
 
+/** 响应出错只中断当前未完成的传输，避免误伤已正常结束的 keep-alive 连接。 */
+function abortResponse(res: Response): void {
+  if (!res.destroyed && !res.closed && !res.writableEnded) {
+    res.destroy();
+  }
+}
+
+/** 工具执行期间客户端可能断开。已提交的部分响应只能中断，不能补写第二个信封。 */
+function canSendJson(res: Response): boolean {
+  return (
+    !res.headersSent &&
+    !res.writableEnded &&
+    !res.closed &&
+    !res.destroyed &&
+    res.writable &&
+    !res.socket?.destroyed
+  );
+}
+
 /**
- * 尝试把 text 解析为结构化内容
- *
- * 仅 object / array 算结构化内容；scalar（'123'、'"str"'、'true'、'null'）不算——
- * JSON.parse('123') 同样成功，但消费端无法从中提取字段，填充无意义。
- *
- * @param text - tool 响应的 text 内容
- * @returns 解析成功且为 object/array 时返回解析结果，否则 undefined
+ * 解析完整 JSON 值，包含数组、scalar 与 null；undefined 仅表示非 JSON。
+ * @param text - 原始文本（成功时仍保留原字节供 text 模式使用）
+ * @returns JSON 原值，解析失败时 undefined
  */
 function tryParseStructuredContent(text: string): unknown {
   try {
-    const parsed: unknown = JSON.parse(text);
-    if (parsed !== null && typeof parsed === 'object') {
-      return parsed;
-    }
-    return undefined;
+    return JSON.parse(text) as unknown;
   } catch {
-    // 非 JSON text（如 markdown 原文）→ 跳过
     return undefined;
   }
 }
 
 /**
- * 归一化 ToolCallResult（v1.66 新契约：JSON 响应只发 structuredContent，消灭双倍载荷）
- *
- * 四分支规则：
- * 1. handler 显式设置 structuredContent → 原样不动（逃生门，为将来 outputSchema 校验/定制预留）
- * 2. isError === true → 原样不动（错误信封双发保留：错误响应小，双发成本可忽略，
- *    且错误 text 的人类可读性对排障有价值）
- * 3. content 恰好为单 text 块且 text 为合法 JSON、解析为 object/array → 填充
- *    structuredContent，且 content 收敛为单条占位文本 `[{ type: 'text', text: '[structured]' }]`
- *    ——text 只作"这是结构化响应"的固定标记（MCP 2025-06-18 schema 中 content 为
- *    required，留占位块既合规又便于日志/抓包识别），数据唯一载荷在 structuredContent。
- *    无大小上限（R1）：服务端本就已完成 JSON 序列化，多 parse 一次成本可忽略；
- *    旧 1MB cap 会把大 JSON 响应退化为 text-only 沉默分叉，已删除。
- * 4. 其余（多块 content / 非 JSON / scalar JSON / 无 content）→ 原样不动
- *    （read_doc 的 markdown 原文等非结构化场景零影响）
- *
- * @param result - handler / proxy 返回的原始结果
- * @returns 归一化后的结果
+ * 将合法 JSON 数字 token 化为精确十进制比较键，不展开指数对应的幂。
+ * @param token - 已由 JSON 语法验证的数字，或 Number 的 JSON 序列化结果
+ * @returns 去掉系数前导/尾零并调整指数的比较键；全零直接归 0
  */
-function withStructuredContent(result: ToolCallResult): ToolCallResult {
-  if (result.structuredContent !== undefined || result.isError === true) {
-    return result;
+function decimalValueKey(token: string): string {
+  const [significand, exponent = '0'] = token.toLowerCase().split('e');
+  const negative = significand.startsWith('-');
+  const [integer, fraction = ''] = (negative ? significand.slice(1) : significand).split('.');
+  const digits = (integer + fraction).replace(/^0+/, '');
+  if (digits === '') return '0';
+  const coefficient = digits.replace(/0+$/, '');
+  /** BigInt 只计算指数偏移，不构造巨大十进制数；长度相对于输入是线性的。 */
+  const scale =
+    BigInt(exponent) - BigInt(fraction.length) + BigInt(digits.length - coefficient.length);
+  return `${negative ? '-' : ''}${coefficient}e${scale}`;
+}
+
+/**
+ * 判断 JSON.parse → JSON.stringify 能否保持每个数字 token 的精确十进制数值。
+ * JSON.parse 的 Number 舍入不能作为“等价”的证据；不确定时保留原 text。
+ * @param text - 已成功 JSON.parse 的原文；扫描只识别 string/number token，不另写 JSON parser
+ * @returns 数字都能精确往返时 true；舍入、上溢、下溢时 false
+ */
+function hasLosslessJsonNumbers(text: string): boolean {
+  /** 字符串整段先匹配并跳过，里面的数字、转义引号与反斜杠都不是数字 token。 */
+  const tokens = /"(?:\\.|[^"\\])*"|(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+  for (const match of text.matchAll(tokens)) {
+    const token = match[1];
+    if (token === undefined) continue;
+    const serialized = JSON.stringify(Number(token));
+    if (serialized === 'null') return false;
+    if (serialized === '0') {
+      /** 全零即使指数极大也无需解析指数；非零系数变成 0 则是有损下溢。 */
+      if (/[1-9]/.test(token.split(/[eE]/, 1)[0])) return false;
+      continue;
+    }
+    if (decimalValueKey(token) !== decimalValueKey(serialized)) return false;
+  }
+  return true;
+}
+
+/**
+ * 比较完整 JSON 值，忽略对象键序但保留数组顺序、类型与所有字段。
+ * 必须在非对象包装前比较，否则数组与原生 {result:数组} 会被误当同一业务值。
+ * @param left - 已解析的 JSON 值
+ * @param right - 已解析的 JSON 值
+ * @returns 两个完整值深等价时 true，不采用字段子集或文本包含匹配
+ */
+function jsonValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return (
+      Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => jsonValuesEqual(value, right[index]))
+    );
+  }
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const keys = Object.keys(leftRecord);
+  return (
+    keys.length === Object.keys(rightRecord).length &&
+    keys.every(
+      (key) =>
+        Object.prototype.hasOwnProperty.call(rightRecord, key) &&
+        jsonValuesEqual(leftRecord[key], rightRecord[key]),
+    )
+  );
+}
+
+/**
+ * structuredContent 的 wire 根必须是对象；原生对象（即使含 result 字段）保持根形状。
+ * @param value - 包装前的 JSON 原值
+ * @returns 对象原根，或统一的 {result:value} 包装
+ */
+function structuredObjectRoot(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : { result: value };
+}
+
+/**
+ * 按显式内容格式归一化所有工具结果，handler 自填 SC 也不能绕过统一合同。
+ *
+ * 默认/text 与所有错误恢复完整可读 text；显式 structured 仅移除已证明与原 SC 深等价
+ * 的 JSON 块。说明、不同 JSON 数据、原文本字节和其他块顺序不变。没有 SC 的多块
+ * 内容无法安全推断整体含义，因此不自动合并；单 JSON 没有大小阈值。数字无法精确
+ * 往返时同样保留原 text，不将舍入结果当作完整数据或深等价证明。
+ *
+ * @param result - handler / proxy 的原始结果；本函数不修改它
+ * @param mode - Mcp-Content-Format 已解析的模式，与协议版本无关
+ * @returns 无损归一化的新结果，或无需转换的原结果
+ */
+function withStructuredContent(result: ToolCallResult, mode: ToolResultMode): ToolCallResult {
+  const useText = mode === 'text' || result.isError === true;
+  if (result.structuredContent === undefined) {
+    if (useText || result.content.length !== 1) return result;
+    const parsed = tryParseStructuredContent(result.content[0].text);
+    if (parsed === undefined || !hasLosslessJsonNumbers(result.content[0].text)) return result;
+    return {
+      ...result,
+      content: [{ type: 'text', text: '[structured]' }],
+      structuredContent: structuredObjectRoot(parsed),
+    };
   }
 
-  // 仅恰好单 text 块时收敛；多块 content（如未来 text+image）原样不动，防静默吞块
-  const content = result.content;
-  if (content.length !== 1) {
-    return result;
+  /** 与实际 JSON wire 使用同一原值，再比较；不拿包装后的 SC 去匹配 text。 */
+  const structuredText = JSON.stringify(result.structuredContent);
+  const rawStructured: unknown = JSON.parse(structuredText);
+  const equivalent = result.content.map((block) => {
+    const parsed = tryParseStructuredContent(block.text);
+    return (
+      parsed !== undefined &&
+      hasLosslessJsonNumbers(block.text) &&
+      jsonValuesEqual(parsed, rawStructured)
+    );
+  });
+
+  if (useText) {
+    const { structuredContent: _structuredContent, ...plainResult } = result;
+    let restored = equivalent.some(Boolean);
+    const content: ToolCallResult['content'] = [];
+    for (const block of result.content) {
+      /** 只识别精确框架标记，不能吞掉包含该词的独立说明。 */
+      if (block.text === '[structured]') {
+        if (!restored) {
+          content.push({ ...block, text: structuredText });
+          restored = true;
+        }
+      } else {
+        content.push(block);
+      }
+    }
+    if (!restored) content.push({ type: 'text', text: structuredText });
+    return { ...plainResult, content };
   }
 
-  const parsed = tryParseStructuredContent(content[0].text);
-  if (parsed === undefined) {
-    return result;
-  }
-
+  const content = result.content.filter((_block, index) => !equivalent[index]);
   return {
     ...result,
-    content: [{ type: 'text', text: '[structured]' }],
-    structuredContent: parsed,
+    content: content.length > 0 ? content : [{ type: 'text', text: '[structured]' }],
+    structuredContent: structuredObjectRoot(rawStructured),
   };
 }
 
@@ -183,6 +321,13 @@ export class McpServer {
   private readonly surface: string;
   private toolMappings: ToolMapping[] = [];
   private customTools: CustomTool[] = [];
+  /**
+   * 「已知但本面不可用」的缺口索引（默认空 = 完全回旧文案）
+   *
+   * 由 serve 入口在本实例确认为 worker 面时注入；空索引下 tools/call 的未命中分支
+   * 与历史行为逐字一致（`Tool not found: X`）。本索引**不参与** tools/list。
+   */
+  private unavailableToolRoutes: UnavailableToolIndex = new Map();
   private fallbackAuth?: AuthConfig;
   private server?: ReturnType<Application['listen']>;
 
@@ -284,6 +429,22 @@ export class McpServer {
   }
 
   /**
+   * 注册「已知但本面不可用」的缺口索引（worker 面能力缺口路由）
+   *
+   * 只影响 tools/call 的**未命中分支**：命中索引的工具得到机器可读的
+   * `TOOL_NOT_AVAILABLE_ON_SURFACE` + alternatives；未命中仍回旧文案
+   * `Tool not found: X`。tools/list 永远是本面真实注册集合，缺口工具不会出现。
+   *
+   * 索引来源必须是真实事实源（见 surface-routing 的 [关键不变量]）——本方法只接收
+   * 装配结果，不做任何推导，避免把"手写映射"藏进 server 层。
+   *
+   * @param index - 归一化工具名 → 路由（装配失败时调用方传空 Map / 不调用）
+   */
+  registerUnavailableToolRoutes(index: UnavailableToolIndex): void {
+    this.unavailableToolRoutes = index;
+  }
+
+  /**
    * 设置 server 默认认证（fallbackAuth）
    *
    * 由 serve 入口在构造后立即注入，使 `/mcp`（无 custom tools）与 `/mcp-full` 两种
@@ -350,7 +511,10 @@ export class McpServer {
 
     // JSON-RPC endpoint
     this.app.post(this.basePath, (req: Request, res: Response) => {
-      void this.handleJsonRpc(req, res);
+      // Express 4 不接管异步拒绝；流的 error 事件也不会进入 Promise 的 catch。
+      const abort = () => abortResponse(res);
+      res.on('error', abort);
+      void this.handleJsonRpc(req, res).catch(abort);
     });
   }
 
@@ -377,7 +541,7 @@ export class McpServer {
     // 根据 method 分发
     switch (request.method) {
       case 'initialize': {
-        const result = this.handleInitialize();
+        const result = this.handleInitialize(request.params);
         this.sendResult(res, request.id, result);
         break;
       }
@@ -387,13 +551,15 @@ export class McpServer {
         break;
       }
       case 'tools/call': {
+        let result: ToolCallResult;
         try {
-          const result = await this.handleToolsCall(req, request.params);
-          this.sendResult(res, request.id, result);
+          result = await this.handleToolsCall(req, request.params);
         } catch (callError) {
           const message = callError instanceof Error ? callError.message : String(callError);
           this.sendError(res, request.id, -32603, `Internal error: ${message}`);
+          return;
         }
+        this.sendResult(res, request.id, result);
         break;
       }
       default: {
@@ -442,14 +608,18 @@ export class McpServer {
   }
 
   /**
-   * 处理 initialize 请求
+   * 处理 initialize 请求（按客户端请求协商协议版本）
+   *
+   * 规范语义：客户端请求的版本在本端支持列表内 → 原样回该版本；否则回本端最高版本。
+   * 协商只描述传输协议；应用内容格式由独立的 Mcp-Content-Format 显式选择。
+   *
+   * @param params - initialize 的 params（读 `protocolVersion`；缺失/畸形按不协商处理）
+   * @returns initialize result（protocolVersion 为协商结果）
    */
-  private handleInitialize(): InitializeResult {
+  private handleInitialize(params: Record<string, unknown> | undefined): InitializeResult {
     return {
-      // 2025-06-18：structuredContent 字段的引入版本（2024-11-05 无此字段）。
-      // 声明新版本后，支持 structuredContent 的 client 直接消费 result.structuredContent
-      // （JSON 响应下它是唯一数据载荷，text 收敛为 '[structured]' 占位）。
-      protocolVersion: '2025-06-18',
+      // 受支持版本原样回，否则回最高版本；不得据此推断 structuredContent 消费能力。
+      protocolVersion: negotiateProtocolVersion(params?.protocolVersion),
       capabilities: {
         tools: {
           listChanged: false,
@@ -478,9 +648,9 @@ export class McpServer {
   /**
    * 处理 tools/call 请求
    *
-   * 统一出口：所有路径（自动映射 / custom / tool-not-found / 两个 pre-name 出口）
-   * 都过 withStructuredContent 归一化——JSON 成功响应收敛为单载荷（structuredContent
-   * 唯一数据 + text 占位 '[structured]'），错误/非 JSON 响应原样不动。
+   * 统一出口：自动映射、custom、tool-not-found 与 pre-name 错误都经过归一化。
+   * Mcp-Content-Format 缺省完整 text，显式 structured 才选择对象根 SC；协议版本
+   * 独立协商。所有错误无损恢复 text，非 JSON / 无 SC 多块保留原样。
    *
    * 同时是 usage stats 的唯一采集点（D4b），一次调用做两件事：
    * 1. 用 ALS 把 `{toolName, surface}` 建立为本次调用的上下文——下游两个注入点
@@ -495,13 +665,15 @@ export class McpServer {
     params: Record<string, unknown> | undefined,
   ): Promise<ToolCallResult> {
     const toolName = this.resolveToolName(params);
+    /** 只在本层消费格式头；不把它传入 proxy / custom context 或后端。 */
+    const resultMode = resolveToolResultMode(req.header('Mcp-Content-Format'));
 
     return runWithToolContext({ toolName, surface: this.surface }, async () => {
       const startedAt = Date.now();
       let result: ToolCallResult;
 
       try {
-        result = withStructuredContent(await this.executeToolCall(req, params));
+        result = withStructuredContent(await this.executeToolCall(req, params), resultMode);
       } catch (error) {
         // executeToolCall 内部已把 handler 异常收敛为 isError 信封，正常不会走到这里；
         // 真抛了（如代理层意外错误）也要留一次失败计数再放行给 handleJsonRpc → -32603
@@ -651,7 +823,12 @@ export class McpServer {
       }
     }
 
-    // ── 3. 都未命中 ──
+    // ── 3. 都未命中：已知但本面降级 → 结构化替代通道；否则保持旧文案 ──
+    const unavailableRoute = findUnavailableToolRoute(this.unavailableToolRoutes, toolName);
+    if (unavailableRoute !== undefined) {
+      return buildUnavailableToolResult(unavailableRoute, this.surface);
+    }
+
     return {
       content: [{ type: 'text', text: `Tool not found: ${toolName}` }],
       isError: true,
@@ -836,12 +1013,22 @@ export class McpServer {
    * 发送 JSON-RPC 成功响应
    */
   private sendResult(res: Response, id: number | string | null, result: unknown): void {
+    if (!canSendJson(res)) {
+      abortResponse(res);
+      return;
+    }
     const response: JsonRpcResponse = {
       jsonrpc: '2.0',
       id,
       result,
     };
-    res.json(response);
+    try {
+      res.json(response);
+    } catch (error) {
+      // Express 在提交前序列化。仅此时仍可返回 -32603，其余交给路由中断传输。
+      if (!canSendJson(res)) throw error;
+      this.sendError(res, id, -32603, 'Internal error: failed to send result');
+    }
   }
 
   /**
@@ -854,6 +1041,10 @@ export class McpServer {
     message: string,
     data?: unknown,
   ): void {
+    if (!canSendJson(res)) {
+      abortResponse(res);
+      return;
+    }
     const response: JsonRpcResponse = {
       jsonrpc: '2.0',
       id,

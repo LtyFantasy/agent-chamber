@@ -10,6 +10,7 @@ import { MemoryProject } from '../src/database/entities/memory-project.entity';
 import { MemoryNomination } from '../src/database/entities/memory-nomination.entity';
 import { MemoryProjectService } from '../src/modules/memory/memory-project.service';
 import type { MemoryAccessService } from '../src/modules/memory/memory-access.service';
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
 
 /** 唯一本轮临时库名，避免与其他测试进程互相清理。 */
 const TEMP_DB_NAME = `mem_identity_${process.pid}_${Date.now().toString(36)}`;
@@ -17,10 +18,7 @@ const TEMP_DB_NAME = `mem_identity_${process.pid}_${Date.now().toString(36)}`;
 function options(database: string): DataSourceOptions {
   return {
     ...AppDataSource.options,
-    host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-    port: Number(process.env.TEST_DB_PORT ?? 8744),
-    username: process.env.TEST_DB_USERNAME ?? 'chamber',
-    password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
+    ...DB_CONFIG,
     database,
     logging: false,
     synchronize: false,
@@ -36,11 +34,7 @@ describe('Memory 当前引擎身份唯一约束（真实 PG / 独立临时库）
   jest.setTimeout(300_000);
 
   beforeAll(async () => {
-    admin = new DataSource({
-      ...options(process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres'),
-      entities: [],
-      migrations: [],
-    });
+    admin = new DataSource({ ...options(MAINTENANCE_DB_NAME), entities: [], migrations: [] });
     // 本套件是数据库约束的验收门：PG不可达明确失败，不能把未执行当通过。
     await admin.initialize();
     await admin.query(`CREATE DATABASE "${TEMP_DB_NAME}"`);
@@ -61,6 +55,38 @@ describe('Memory 当前引擎身份唯一约束（真实 PG / 独立临时库）
     await db.query(`TRUNCATE memory_formation_events, memory_recall_events,
       memory_engine_binding_claims, memory_nominations, memory_projects`);
   });
+
+  /** Migration identity matters: later additive migrations must also be undone through their real down guards. */
+  async function rewindBeforeIdentity(): Promise<Array<{ name: string; timestamp: string }>> {
+    expect(db.options.database).toBe(TEMP_DB_NAME);
+    const applied = (await db.query(
+      'SELECT name,timestamp FROM migrations ORDER BY timestamp,name',
+    )) as Array<{ name: string; timestamp: string }>;
+    const target = 'EnforceMemoryProjectEngineIdentity1792500000000';
+    expect(applied.some((migration) => migration.name === target)).toBe(true);
+    for (let step = 0; step < db.migrations.length; step += 1) {
+      await db.undoLastMigration();
+      const remaining = await db.query('SELECT name FROM migrations WHERE name=$1', [target]);
+      if (!remaining.length) {
+        expect(
+          await db.query(
+            "SELECT 1 FROM pg_indexes WHERE indexname='uq_memory_projects_engine_triple'",
+          ),
+        ).toEqual([]);
+        return applied;
+      }
+    }
+    throw new Error('Owned migration chain never reached the identity migration boundary');
+  }
+
+  /** Reapplying the real chain restores exact migration names/timestamps; sequence IDs may legitimately change. */
+  async function expectMigrationChain(
+    expected: Array<{ name: string; timestamp: string }>,
+  ): Promise<void> {
+    expect(await db.query('SELECT name,timestamp FROM migrations ORDER BY timestamp,name')).toEqual(
+      expected,
+    );
+  }
 
   /** 原生插入绕过应用层 claim，证明目标表约束本身生效。 */
   async function insert(
@@ -211,7 +237,7 @@ describe('Memory 当前引擎身份唯一约束（真实 PG / 独立临时库）
   });
 
   it('历史 active/archived 重复中止迁移，诊断 UUID 且事务无数据/索引/迁移账残留', async () => {
-    await db.undoLastMigration();
+    const applied = await rewindBeforeIdentity();
     const a = await insert('legacy-a');
     const b = await insert('legacy-b', { status: 'archived' });
     const before = await db.query('SELECT * FROM memory_projects ORDER BY id');
@@ -233,11 +259,12 @@ describe('Memory 当前引擎身份唯一约束（真实 PG / 独立临时库）
     ).toEqual([]);
     await db.getRepository(MemoryProject).delete(b.id);
     await db.runMigrations();
+    await expectMigrationChain(applied);
     await expect(insert('after-recovery')).rejects.toMatchObject(indexConflict);
   });
 
   it('大量历史重复仅列前20个 UUID 并明确截断；up/down/up 往返仍保持约束', async () => {
-    await db.undoLastMigration();
+    const applied = await rewindBeforeIdentity();
     const rows = [];
     for (let n = 0; n < 22; n += 1) rows.push(await insert(`many-${n}`));
     const error = await db.runMigrations().catch((err: unknown) => err);
@@ -249,8 +276,10 @@ describe('Memory 当前引擎身份唯一约束（真实 PG / 独立临时库）
     expect(message).toContain('truncated to 20 ids');
     await db.getRepository(MemoryProject).delete(rows.slice(1).map((row) => row.id));
     await db.runMigrations();
-    await db.undoLastMigration();
+    await expectMigrationChain(applied);
+    await rewindBeforeIdentity();
     await db.runMigrations();
+    await expectMigrationChain(applied);
     await expect(insert('roundtrip-conflict')).rejects.toMatchObject(indexConflict);
   });
 });

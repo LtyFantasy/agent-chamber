@@ -39,10 +39,7 @@ import type { CustomTool } from '../types';
  * @returns 过滤后的数组（保持原顺序）；未配置排除时原样返回
  * @throws 当排除表引用了模块中不存在的工具名时抛出 Error（含未知名与可用名，便于对账）
  */
-export function filterCustomTools(
-  tools: CustomTool[],
-  excludeNames?: string[],
-): CustomTool[] {
+export function filterCustomTools(tools: CustomTool[], excludeNames?: string[]): CustomTool[] {
   if (excludeNames === undefined || excludeNames.length === 0) {
     return tools;
   }

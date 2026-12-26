@@ -1,0 +1,147 @@
+{
+  "node": "1.118.0",
+  "revision": "bf95e02aa325292f29fa04dd24efe7fb502e1dc0",
+  "platforms": [
+    "windows-x64",
+    "linux-x64",
+    "macos-arm64"
+  ],
+  "host": [
+    "browser approval",
+    "QR",
+    "short code + local confirmation",
+    "renew",
+    "revoke",
+    "selected projects",
+    "auto discovery + exclusions",
+    "catalog before update",
+    "encrypted outbox",
+    "ACK / skip / reconnect",
+    "receipt barrier",
+    "stale deadline and unknown outcome",
+    "presence and topic proof",
+    "single instance",
+    "startup",
+    "signed update",
+    "rollback",
+    "uninstall"
+  ],
+  "common": [
+    "discover",
+    "directory",
+    "read offline",
+    "open and page",
+    "resume exact session",
+    "create",
+    "send",
+    "native activity",
+    "rename",
+    "subagents",
+    "topic reminder",
+    "stale runtime",
+    "disconnect",
+    "close"
+  ],
+  "families": {
+    "codex": {
+      "entry": [
+        "proxy",
+        "shared app-server",
+        "desktop bridge"
+      ],
+      "busy": "steer",
+      "create": [
+        "native",
+        "readOnly",
+        "workspaceWrite",
+        "dangerFullAccess"
+      ],
+      "native": [
+        "approve",
+        "stop",
+        "model",
+        "effort",
+        "access",
+        "context",
+        "compact",
+        "image",
+        "file",
+        "fetch",
+        "goal"
+      ]
+    },
+    "kimi": {
+      "entry": [
+        "kimi-desktop",
+        "kimi-web"
+      ],
+      "busy": "native",
+      "create": [
+        "native",
+        "manual",
+        "auto",
+        "yolo"
+      ],
+      "native": [
+        "approve",
+        "stop",
+        "model",
+        "effort",
+        "access",
+        "context",
+        "compact",
+        "image",
+        "file",
+        "fetch",
+        "goal"
+      ]
+    },
+    "deepseek-harness": {
+      "entry": [
+        "cordis"
+      ],
+      "busy": "native",
+      "create": [
+        "implicit"
+      ],
+      "native": [
+        "stop",
+        "model",
+        "effort",
+        "goal"
+      ],
+      "absent": [
+        "approve",
+        "fetch",
+        "access"
+      ]
+    },
+    "claude-code": {
+      "entry": [
+        "hook",
+        "inbox",
+        "sdk"
+      ],
+      "busy": "native",
+      "create": [
+        "native",
+        "manual",
+        "plan",
+        "acceptEdits"
+      ],
+      "native": [
+        "verified approval",
+        "context",
+        "SDK rename"
+      ],
+      "absent": [
+        "stop",
+        "model switch",
+        "goal",
+        "compact",
+        "access switch",
+        "fetch"
+      ]
+    }
+  }
+}

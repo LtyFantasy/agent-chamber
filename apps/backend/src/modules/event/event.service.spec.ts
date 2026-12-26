@@ -10,7 +10,7 @@ import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Repository, ObjectLiteral, SelectQueryBuilder, Brackets } from 'typeorm';
+import { Repository, ObjectLiteral, SelectQueryBuilder, Brackets, EntityManager } from 'typeorm';
 import { EventService } from './event.service';
 import { Event } from '../../database/entities/event.entity';
 import { EventType } from '@agent-chamber/shared';
@@ -21,6 +21,7 @@ import { UnifiedActor } from '../../common/types/actor.types';
 
 function createMockRepo<T extends ObjectLiteral>() {
   return {
+    manager: { exists: jest.fn().mockResolvedValue(false) },
     find: jest.fn(),
     findOne: jest.fn(),
     findOneBy: jest.fn(),
@@ -140,6 +141,9 @@ describe('EventService', () => {
       // 取值来自 QB 的 `MAX(event.cursor)`（不是 Date.now()）
       expect(queryBuilderChain.select).toHaveBeenCalledWith('MAX(event.cursor)', 'max');
       expect(queryBuilderChain.getRawOne).toHaveBeenCalledTimes(1);
+      expect(queryBuilderChain.getRawOne.mock.invocationCallOrder[0]).toBeLessThan(
+        queryBuilderChain.getMany.mock.invocationCallOrder[0],
+      );
     });
 
     it("空表（MAX 为 NULL）→ nextCursor = '0'（比任何真实 cursor 都小，语义正确）", async () => {
@@ -213,7 +217,7 @@ describe('EventService', () => {
       expect(queryBuilderChain.take).toHaveBeenCalledWith(100);
     });
 
-    it('should not apply visibility filter for admin actor', async () => {
+    it('applies the disabled kind filter even when admin bypasses the ACL', async () => {
       const adminActor: UnifiedActor = {
         id: 'admin-1',
         type: ActorType.HUMAN,
@@ -227,7 +231,9 @@ describe('EventService', () => {
       expect(mockAccessQuery.getAccessibleTopicIds).not.toHaveBeenCalled();
       expect(mockAccessQuery.getAccessibleBoardIds).not.toHaveBeenCalled();
       expect(mockAccessQuery.getAccessibleDocSpaceIds).not.toHaveBeenCalled();
-      expect(queryBuilderChain.andWhere).not.toHaveBeenCalled();
+      expect(queryBuilderChain.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining("hidden_topic.kind = 'roundtable'"),
+      );
       expect(result).toEqual({ events, nextCursor: '100' });
     });
 
@@ -239,7 +245,9 @@ describe('EventService', () => {
       await service.poll({}, mockActor);
 
       expect(queryBuilderChain.where).toHaveBeenCalledWith(expect.any(Brackets));
-      expect(queryBuilderChain.andWhere).not.toHaveBeenCalled();
+      expect(queryBuilderChain.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining("hidden_topic.kind = 'roundtable'"),
+      );
     });
 
     it.each([undefined, '200'])(
@@ -272,9 +280,10 @@ describe('EventService', () => {
           expect(queryBuilderChain.where.mock.calls).toEqual([
             ['event.cursor > :cursor', { cursor }],
           ]);
-        } else {
-          expect(queryBuilderChain.andWhere).not.toHaveBeenCalled();
         }
+        expect(queryBuilderChain.andWhere).toHaveBeenCalledWith(
+          expect.stringContaining("hidden_topic.kind = 'roundtable'"),
+        );
         expect(queryBuilderChain.take).toHaveBeenCalledWith(1);
       },
     );
@@ -330,11 +339,73 @@ describe('EventService', () => {
       expect(result.nextCursor).toBe('42');
       // 无 cursor ⇒ 走「仅可见性过滤」的 where(Brackets) 分支（未被 andWhere 追加游标条件）
       expect(queryBuilderChain.where).toHaveBeenCalledWith(expect.any(Brackets));
-      expect(queryBuilderChain.andWhere).not.toHaveBeenCalled();
+      expect(queryBuilderChain.andWhere).toHaveBeenCalledWith(
+        expect.stringContaining("hidden_topic.kind = 'roundtable'"),
+      );
+    });
+  });
+
+  describe('transactional event persistence', () => {
+    const dto = { eventType: EventType.SYSTEM, resourceType: 'check', resourceId: 'probe' };
+
+    it('refuses a detached or inactive manager before writing', async () => {
+      for (const queryRunner of [undefined, { isTransactionActive: false }]) {
+        const manager = { queryRunner, getRepository: jest.fn() } as unknown as EntityManager;
+        await expect(service.persist(manager, dto)).rejects.toThrow('active transaction');
+        expect(manager.getRepository).not.toHaveBeenCalled();
+        expect(mockRepo.save).not.toHaveBeenCalled();
+      }
+    });
+
+    it('defers both notifications and shares the persisted identity', async () => {
+      const saved = { ...dto, id: 'evt', cursor: '987' } as Event;
+      const repo = { create: jest.fn(() => dto), save: jest.fn().mockResolvedValue(saved) };
+      const manager = {
+        queryRunner: { isTransactionActive: true },
+        getRepository: jest.fn(() => repo),
+      } as unknown as EntityManager;
+      const row = await service.persist(manager, dto);
+      expect(manager.getRepository).toHaveBeenCalledWith(Event);
+      expect(mockRepo.save).not.toHaveBeenCalled();
+      expect(repo.save).toHaveBeenCalledWith(dto);
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+      expect(service['sseService'].emit).not.toHaveBeenCalled();
+
+      service.publish(row);
+      expect(mockEventEmitter.emit).toHaveBeenCalledWith('event.created', saved);
+      expect(service['sseService'].emit).toHaveBeenCalledWith(
+        expect.objectContaining({ id: row.id, cursor: row.cursor }),
+      );
     });
   });
 
   describe('create', () => {
+    it('rejects a disabled topic before message publication or SSE delivery', async () => {
+      (mockRepo.manager.exists as jest.Mock).mockResolvedValue(true);
+      await expect(
+        service.create({
+          eventType: EventType.NEW_MESSAGE,
+          resourceType: 'message',
+          resourceId: 'msg-1',
+          topicId: 'hidden',
+        }),
+      ).rejects.toMatchObject({ response: { code: ErrorCode.TOPIC_NOT_FOUND } });
+      expect(mockRepo.save).not.toHaveBeenCalled();
+      expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+      expect(service['sseService'].emit).not.toHaveBeenCalled();
+    });
+
+    it('keeps independent board events without broadcasting a disabled topic binding', async () => {
+      (mockRepo.manager.exists as jest.Mock).mockResolvedValue(true);
+      const dto = { eventType: EventType.SYSTEM, resourceType: 'board', resourceId: 'board-1' };
+      const row = { ...dto, id: 'evt-1' } as unknown as Event;
+      mockRepo.create.mockReturnValue(row);
+      mockRepo.save.mockResolvedValue(row);
+      await service.create({ ...dto, topicId: 'hidden' });
+      expect(mockRepo.create).toHaveBeenCalledWith(dto);
+      expect(mockEventEmitter.emit).toHaveBeenCalledWith('event.created', row);
+    });
+
     it('should create and save an event', async () => {
       const dto = {
         eventType: EventType.SYSTEM,
@@ -415,6 +486,7 @@ describe('EventService', () => {
 
       expect(sseEmit).toHaveBeenCalledWith(
         expect.objectContaining({
+          id: saved.id,
           type: EventType.NEW_MESSAGE,
           topicId: 'topic-1',
           boardId: 'board-1',

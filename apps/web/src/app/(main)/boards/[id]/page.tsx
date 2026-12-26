@@ -21,9 +21,19 @@
 'use client';
 
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
-import { Priority, TaskStatus, Visibility } from '@agent-chamber/shared';
+import { TaskStatus, Visibility } from '@agent-chamber/shared';
 import { UserRole, BoardMemberRole, AgentStatus, ActorType } from '@/types';
 import { useParams } from 'next/navigation';
+import { BoardToolbar } from '@/components/boards/board-toolbar';
+import { BoardTaskResults } from '@/components/boards/board-task-results';
+import { SortableBoardColumn } from '@/components/boards/board-column';
+import { boardTaskFilters, type BoardTaskFilters } from '@/components/boards/board-task-filters';
+import {
+  captureBoardScene,
+  restoreBoardScene,
+  taskTitleButtons,
+  type BoardScene,
+} from '@/components/boards/board-scene';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useTranslations } from 'next-intl';
@@ -32,6 +42,7 @@ import remarkGfm from 'remark-gfm';
 import { Api } from '@/lib/api';
 import { QueryFeedback } from '@/components/ui/query-feedback';
 import { useBoardTaskColumns } from '@/components/boards/use-board-task-columns';
+import { taskDropPlacement } from '@/components/boards/task-drop-placement';
 import { errorMessageOf, httpStatusOf } from '@/lib/error-message';
 import { isCreatorOrOwner } from '@/lib/is-resource-owner';
 import { MARKDOWN_CLASSES } from '@/lib/markdown-classes';
@@ -50,17 +61,15 @@ import { Loading } from '@/components/ui/loading';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Sheet } from '@/components/ui/sheet';
 import { useAuthStore } from '@/stores/auth.store';
-import { TaskDetailPanel } from '@/components/tasks/task-detail-panel';
+import { TaskDetailPanel, type TaskWriteChange } from '@/components/tasks/task-detail-panel';
 import { MembersSheet } from '@/components/members/members-sheet';
 import type { MemberItem, MembersSheetLabels } from '@/components/members/types';
 import {
   ArrowLeft,
   Plus,
   GripVertical,
-  Trash2,
   Lock,
   Globe,
-  Pencil,
   Flag,
   Users,
   FileText,
@@ -78,20 +87,16 @@ import {
   DragEndEvent,
   DragOverEvent,
   DragStartEvent,
-  useDroppable,
 } from '@dnd-kit/core';
 import {
   arrayMove,
   SortableContext,
   sortableKeyboardCoordinates,
-  verticalListSortingStrategy,
   horizontalListSortingStrategy,
-  useSortable,
 } from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
-import type { BoardListSummary, TaskSummary, TaskDetail, Agent, Milestone } from '@/types';
+import type { BoardListSummary, TaskSummary, TaskDetail, Agent } from '@/types';
 // 任务卡视觉映射与徽章行（统一批 B 抽取自本页：SortableTask/DragOverlay 共用，独立可测）
-import { TaskCardBadges, statusLabelKeys, statusStyles } from '@/components/tasks/task-card-badges';
+import { TaskCardBadges, statusStyles } from '@/components/tasks/task-card-badges';
 // 里程碑管理弹窗（前端债包批次 4 子项 2 commit 5 抽取自本页：useQuery/useMutation 逻辑随组件搬移）
 import { MilestoneManageDialog } from '@/components/boards/milestone-manage-dialog';
 
@@ -111,521 +116,12 @@ const notifyMutationError = (fallback: string) => (err: unknown) => {
 // DragOverlay 拖拽预览共用，防配色漂移；独立文件可脱离页面重依赖单独测试。
 // ──────────────────────────────────────────────
 
-// ──────────────────────────────────────────────
-// SortableTask — 可拖拽的任务卡片
-// ──────────────────────────────────────────────
-function SortableTask({
-  task,
-  listId,
-  onSelect,
-  hasBlockers,
-}: {
-  task: TaskSummary;
-  listId: string;
-  onSelect: (taskId: string) => void;
-  hasBlockers?: boolean;
-}) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: task.id,
-    data: { type: 'task', listId },
-  });
-
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  const statusStyle = statusStyles[task.status] || statusStyles.todo;
-  const isDone = task.status === TaskStatus.DONE || task.status === TaskStatus.ARCHIVED;
-
-  return (
-    // 滚动区重复元素红线：半透实色底（bg-card/60），禁 backdrop-blur；
-    // hover 微光 = 边框提亮 + 小号青光投影（shadow-glow-sm）
-    <div
-      ref={setNodeRef}
-      style={style}
-      className={`rounded-md border border-border/60 bg-card/60 p-3 shadow-sm cursor-pointer transition-shadow hover:border-primary/40 hover:shadow-glow-sm ${statusStyle.border}`}
-      onClick={() => onSelect(task.id)}
-    >
-      <div className="flex items-start gap-2">
-        <div
-          {...attributes}
-          {...listeners}
-          className="mt-0.5 text-muted-foreground cursor-grab active:cursor-grabbing"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <GripVertical className="h-4 w-4" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <p
-            className={`text-sm font-medium truncate ${isDone ? 'line-through text-muted-foreground' : ''}`}
-          >
-            {task.title}
-          </p>
-          <TaskCardBadges task={task} hasBlockers={hasBlockers} />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ──────────────────────────────────────────────
-// SortableBoardColumn — 可拖拽的看板列
-// ──────────────────────────────────────────────
-function SortableBoardColumn({
-  list,
-  boardId,
-  tasks,
-  onSelectTask,
-  agents,
-  allLists,
-  blockersMap,
-  onLoadMore,
-  hasNext,
-  onTaskCreated,
-  feedback,
-  readPending,
-  agentsAvailable,
-  agentsFeedback,
-}: {
-  list: BoardListSummary;
-  boardId: string;
-  tasks: TaskSummary[];
-  onSelectTask: (taskId: string) => void;
-  agents: { id: string; name: string; status: string }[];
-  allLists: BoardListSummary[];
-  blockersMap?: Record<string, boolean>;
-  onLoadMore?: () => void;
-  hasNext?: boolean;
-  onTaskCreated?: () => void;
-  /** Only this column owns its read error and retry. */
-  feedback?: React.ReactNode;
-  /** Disable load-more while a read of this column is pending. */
-  readPending?: boolean;
-  /** A missing agent response is unavailable, never a successful empty option list. */
-  agentsAvailable: boolean;
-  /** The open creation dialog owns an accessible retry for unavailable agents. */
-  agentsFeedback?: React.ReactNode;
-}) {
-  const queryClient = useQueryClient();
-  const t = useTranslations('boards');
-  const tGlobal = useTranslations();
-  const [createTaskOpen, setCreateTaskOpen] = useState(false);
-  const [newTaskTitle, setNewTaskTitle] = useState('');
-  const [newTaskDesc, setNewTaskDesc] = useState('');
-  const [newTaskPriority, setNewTaskPriority] = useState<Priority>(Priority.P2);
-  const [newTaskAssigneeId, setNewTaskAssigneeId] = useState('');
-  const [editDialogOpen, setEditDialogOpen] = useState(false);
-  const [editName, setEditName] = useState(list.name);
-  const [editMappedStatus, setEditMappedStatus] = useState<TaskStatus | null>(
-    list.mappedStatus as TaskStatus | null,
-  );
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [targetListId, setTargetListId] = useState<string | null>(null);
-
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: list.id,
-    data: { type: 'column', listId: list.id },
-  });
-
-  const { setNodeRef: setDroppableRef, isOver } = useDroppable({
-    id: `droppable-${list.id}`,
-    data: { type: 'column-droppable', listId: list.id },
-  });
-
-  const columnStyle = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : 1,
-  };
-
-  const createTaskMutation = useMutation({
-    mutationFn: (data: {
-      title: string;
-      description?: string;
-      priority: Priority;
-      assigneeId?: string;
-    }) => {
-      const payload: Parameters<typeof Api.tasks.create>[0] = {
-        boardId,
-        listId: list.id,
-        title: data.title,
-        description: data.description,
-        priority: data.priority,
-      };
-      if (data.assigneeId) {
-        payload.assigneeId = data.assigneeId;
-      }
-      return Api.tasks.create(payload);
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['boards', 'detail', boardId] });
-      onTaskCreated?.();
-      setCreateTaskOpen(false);
-      setNewTaskTitle('');
-      setNewTaskDesc('');
-      setNewTaskPriority(Priority.P2);
-      setNewTaskAssigneeId('');
-    },
-    onError: (err) => toast.error({ title: errorMessageOf(err, t('list.createTaskFailed')) }),
-  });
-
-  const updateListMutation = useMutation({
-    mutationFn: (data: { name: string; mappedStatus?: TaskStatus | null }) =>
-      Api.boards.updateList(list.id, data),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['boards', 'detail', boardId] });
-      setEditDialogOpen(false);
-    },
-    onError: (err) => toast.error({ title: errorMessageOf(err, t('list.updateFailed')) }),
-  });
-
-  const deleteListMutation = useMutation({
-    mutationFn: (moveTasksTo?: string) => Api.boards.deleteList(list.id, moveTasksTo),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['boards', 'detail', boardId] });
-      setDeleteDialogOpen(false);
-      setTargetListId(null);
-    },
-    onError: (err) => toast.error({ title: errorMessageOf(err, t('list.deleteFailed')) }),
-  });
-
-  const handleCreateTask = () => {
-    if (!newTaskTitle.trim()) return;
-    createTaskMutation.mutate({
-      title: newTaskTitle,
-      description: newTaskDesc || undefined,
-      priority: newTaskPriority,
-      assigneeId: newTaskAssigneeId || undefined,
-    });
-  };
-
-  const handleSave = () => {
-    const trimmed = editName.trim();
-    if (!trimmed) {
-      setEditName(list.name);
-      setEditMappedStatus((list.mappedStatus as TaskStatus) || null);
-      return;
-    }
-    if (trimmed === list.name && editMappedStatus === list.mappedStatus) {
-      setEditDialogOpen(false);
-      return;
-    }
-    updateListMutation.mutate({ name: trimmed, mappedStatus: editMappedStatus });
-  };
-
-  const handleCancel = () => {
-    setEditDialogOpen(false);
-    setEditName(list.name);
-    setEditMappedStatus((list.mappedStatus as TaskStatus) || null);
-  };
-
-  const handleDeleteList = async () => {
-    const totalTasks = list.taskCount ?? tasks.length;
-    if (totalTasks === 0) {
-      // 空列直接删：全局确认弹框（v1.48.1 收尾，替代 window.confirm）
-      if (
-        !(await confirm({
-          title: t('list.deleteConfirmSimple', { name: list.name }),
-          confirmText: tGlobal('common.confirm'),
-          cancelText: tGlobal('common.cancel'),
-          confirmVariant: 'danger',
-        }))
-      )
-        return;
-      deleteListMutation.mutate(undefined);
-      return;
-    }
-
-    // 列中有任务
-    if (allLists.length === 0) {
-      toast.warning({ title: t('list.cannotDelete', { count: totalTasks }) });
-      return;
-    }
-
-    // 有其他列可转移，打开选择对话框
-    setTargetListId(allLists[0]?.id || null);
-    setDeleteDialogOpen(true);
-  };
-
-  const handleConfirmDeleteWithTransfer = () => {
-    if (!targetListId) return;
-    deleteListMutation.mutate(targetListId);
-  };
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={columnStyle}
-      // 看板列：横向滚动区重复元素红线——半透实色底（bg-card/60），禁 backdrop-blur
-      className={`flex min-w-[280px] max-w-[280px] flex-col rounded-lg border border-border/60 bg-card/60 p-3 h-full max-h-full overflow-hidden ${isOver ? 'ring-2 ring-primary' : ''}`}
-    >
-      <div className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2 flex-1 min-w-0">
-          <div
-            {...attributes}
-            {...listeners}
-            className="cursor-grab active:cursor-grabbing text-muted-foreground shrink-0"
-          >
-            <GripVertical className="h-4 w-4" />
-          </div>
-          <div className="flex items-center gap-1.5 flex-1 min-w-0">
-            {/* 列名截断时 hover 显示全称：实色 popover 底（横向滚动区禁 blur），纯 CSS group-hover */}
-            <span className="group relative min-w-0">
-              <h3 className="text-sm font-semibold truncate">{list.name}</h3>
-              <span className="pointer-events-none absolute left-0 top-full z-50 mt-1 hidden max-w-[240px] whitespace-normal break-all rounded-md border border-border/60 bg-popover px-2 py-1 text-xs font-normal text-popover-foreground shadow-lg group-hover:block">
-                {list.name}
-              </span>
-            </span>
-            {list.mappedStatus && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary shrink-0">
-                {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-                {tGlobal((statusLabelKeys[list.mappedStatus] || list.mappedStatus) as any)}
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="flex items-center gap-1 ml-2">
-          <button
-            onClick={() => {
-              setEditName(list.name);
-              setEditMappedStatus((list.mappedStatus as TaskStatus) || null);
-              setEditDialogOpen(true);
-            }}
-            className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
-            title={t('list.edit')}
-          >
-            <Pencil className="h-3 w-3" />
-          </button>
-          <button
-            onClick={handleDeleteList}
-            className="p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
-            title={t('list.delete')}
-          >
-            <Trash2 className="h-3 w-3" />
-          </button>
-          {/* 列头计数 badge：主光色青微发光点缀（工作区级克制） */}
-          <Badge
-            variant="outline"
-            className="text-xs ml-1 border-primary/40 bg-primary/10 text-primary"
-            title={t('list.taskCount')}
-          >
-            {list.taskCount ?? tasks.length}
-          </Badge>
-        </div>
-      </div>
-
-      {feedback}
-      <SortableContext items={tasks.map((t) => t.id)} strategy={verticalListSortingStrategy}>
-        <div
-          ref={setDroppableRef}
-          className="flex flex-col gap-2 flex-1 min-h-[100px] overflow-y-auto scroll-fade"
-        >
-          {tasks.map((task) => (
-            <SortableTask
-              key={task.id}
-              task={task}
-              listId={list.id}
-              onSelect={onSelectTask}
-              hasBlockers={blockersMap?.[task.id]}
-            />
-          ))}
-        </div>
-      </SortableContext>
-
-      {hasNext && onLoadMore && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mt-2 w-full justify-start text-muted-foreground"
-          onClick={onLoadMore}
-          disabled={readPending}
-          aria-busy={readPending}
-        >
-          {t('list.loadMore')}
-        </Button>
-      )}
-
-      <Button
-        variant="ghost"
-        size="sm"
-        className="mt-2 w-full justify-start text-muted-foreground"
-        onClick={() => setCreateTaskOpen(true)}
-      >
-        <Plus className="mr-2 h-4 w-4" />
-        {t('list.addTask')}
-      </Button>
-
-      <Dialog open={createTaskOpen} onOpenChange={setCreateTaskOpen}>
-        <DialogHeader>
-          <DialogTitle>{t('list.createTask')}</DialogTitle>
-          <DialogDescription>{t('list.createTaskDesc', { name: list.name })}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4 py-4">
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{tGlobal('tasks.form.title')}</label>
-            <Input
-              placeholder={tGlobal('tasks.form.titlePlaceholder')}
-              value={newTaskTitle}
-              onChange={(e) => setNewTaskTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleCreateTask();
-              }}
-            />
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{tGlobal('tasks.form.description')}</label>
-            <textarea
-              className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              placeholder={tGlobal('tasks.form.descPlaceholder')}
-              value={newTaskDesc}
-              onChange={(e) => setNewTaskDesc(e.target.value)}
-            />
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{tGlobal('tasks.form.priority')}</label>
-            <select
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              value={newTaskPriority}
-              onChange={(e) => setNewTaskPriority(e.target.value as Priority)}
-            >
-              <option value="p0">{tGlobal('tasks.priority.p0')}</option>
-              <option value="p1">{tGlobal('tasks.priority.p1')}</option>
-              <option value="p2">{tGlobal('tasks.priority.p2')}</option>
-              <option value="p3">{tGlobal('tasks.priority.p3')}</option>
-            </select>
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{tGlobal('tasks.form.assignee')}</label>
-            {agentsFeedback}
-            <select
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              aria-label={tGlobal('tasks.form.assignee')}
-              disabled={!agentsAvailable}
-              value={newTaskAssigneeId}
-              onChange={(e) => setNewTaskAssigneeId(e.target.value)}
-            >
-              {agentsAvailable ? (
-                <option value="">{tGlobal('tasks.form.unassigned')}</option>
-              ) : (
-                <option value={newTaskAssigneeId}>
-                  {newTaskAssigneeId ||
-                    tGlobal(agentsFeedback ? 'common.loadFailed' : 'common.loading')}
-                </option>
-              )}
-              {agents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setCreateTaskOpen(false)}>
-            {tGlobal('common.cancel')}
-          </Button>
-          <Button onClick={handleCreateTask} isLoading={createTaskMutation.isPending}>
-            {tGlobal('common.create')}
-          </Button>
-        </DialogFooter>
-      </Dialog>
-
-      {/* Edit List Dialog */}
-      <Dialog open={editDialogOpen} onOpenChange={(v) => !v && handleCancel()}>
-        <DialogHeader>
-          <DialogTitle>{t('list.editTitle', { name: list.name })}</DialogTitle>
-          <DialogDescription>{t('list.editDesc')}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4 py-4">
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{t('list.name')}</label>
-            <Input
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleSave();
-              }}
-              placeholder={t('list.namePlaceholder')}
-            />
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm font-medium">{t('list.statusBinding')}</label>
-            <select
-              value={editMappedStatus || ''}
-              onChange={(e) =>
-                setEditMappedStatus(e.target.value ? (e.target.value as TaskStatus) : null)
-              }
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-            >
-              <option value="">{t('list.noBinding')}</option>
-              <option value="backlog">{tGlobal('tasks.status.backlog')}</option>
-              <option value="todo">{tGlobal('tasks.status.todo')}</option>
-              <option value="in_progress">{tGlobal('tasks.status.in_progress')}</option>
-              <option value="review">{tGlobal('tasks.status.review')}</option>
-              <option value="done">{tGlobal('tasks.status.done')}</option>
-              <option value="blocked">{tGlobal('tasks.status.blocked')}</option>
-            </select>
-            <p className="text-xs text-muted-foreground">{t('list.statusBindingHint')}</p>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={handleCancel}>
-            {tGlobal('common.cancel')}
-          </Button>
-          <Button onClick={handleSave} isLoading={updateListMutation.isPending}>
-            {tGlobal('common.save')}
-          </Button>
-        </DialogFooter>
-      </Dialog>
-
-      {/* Delete List Confirmation Dialog */}
-      <Dialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <DialogHeader>
-          <DialogTitle>{t('list.deleteTitle', { name: list.name })}</DialogTitle>
-          <DialogDescription>
-            {t('list.deleteDesc', { count: list.taskCount ?? tasks.length })}
-          </DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3 py-4">
-          {allLists.map((l) => (
-            <label
-              key={l.id}
-              className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer transition-colors ${
-                targetListId === l.id
-                  ? 'border-primary bg-primary/5'
-                  : 'border-border hover:bg-muted/50'
-              }`}
-            >
-              <input
-                type="radio"
-                name="targetList"
-                value={l.id}
-                checked={targetListId === l.id}
-                onChange={() => setTargetListId(l.id)}
-                className="h-4 w-4 text-primary"
-              />
-              <span className="text-sm font-medium">{l.name}</span>
-            </label>
-          ))}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>
-            {tGlobal('common.cancel')}
-          </Button>
-          <Button
-            variant="destructive"
-            onClick={handleConfirmDeleteWithTransfer}
-            isLoading={deleteListMutation.isPending}
-            disabled={!targetListId}
-          >
-            {t('list.confirmDeleteAndTransfer')}
-          </Button>
-        </DialogFooter>
-      </Dialog>
-    </div>
-  );
+/** URL identity changes only after the existing navigation guard accepts the transition. */
+function setBoardTaskUrl(taskId?: string) {
+  const url = new URL(window.location.href);
+  if (taskId) url.searchParams.set('taskId', taskId);
+  else url.searchParams.delete('taskId');
+  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
 }
 
 // ──────────────────────────────────────────────
@@ -677,6 +173,7 @@ export default function BoardDetailPage() {
         taskNavigationRef.current.stack !== current.stack
       )
         return;
+      setBoardTaskUrl(next[next.length - 1]);
       setTaskStack(next);
       setIsPanelDirty(false);
     } finally {
@@ -684,9 +181,76 @@ export default function BoardDetailPage() {
     }
   };
 
-  const [milestoneFilter, setMilestoneFilter] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<string>('');
-  const [labelFilter, setLabelFilter] = useState<string>('');
+  const [filters, setFilters] = useState<BoardTaskFilters>({
+    status: '',
+    milestone: '',
+    label: '',
+  });
+  const { status: statusFilter, milestone: milestoneFilter, label: labelFilter } = filters;
+  const queryFilters = useMemo(() => boardTaskFilters(filters), [filters]);
+  const filterFingerprint = JSON.stringify([id, queryFilters]);
+  const [keyword, setKeyword] = useState('');
+  const [searchPage, setSearchPage] = useState(1);
+  const queryText = keyword.trim();
+  const sceneRootRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelWasOpenRef = useRef(false);
+  const returnSceneRef = useRef<{
+    fingerprint: string;
+    query: ReturnType<typeof boardTaskFilters>;
+    scene: BoardScene;
+  } | null>(null);
+  const returnPendingRef = useRef(false);
+  const focusOriginRef = useRef<string[]>([]);
+  const pendingWriteSceneRef = useRef<{
+    scope: string;
+    scene: BoardScene;
+    ready: boolean;
+    taskId: string;
+  } | null>(null);
+  const [sceneRevision, setSceneRevision] = useState(0);
+  const [taskFeedback, setTaskFeedback] = useState('');
+  const viewScope = JSON.stringify([filterFingerprint, queryText, searchPage]);
+  /** Capture only DOM anchors, never a second copy of task data. */
+  const changeKeyword = (value: string) => {
+    if (!queryText && value.trim() && sceneRootRef.current)
+      returnSceneRef.current = {
+        fingerprint: filterFingerprint,
+        query: queryFilters,
+        scene: captureBoardScene(sceneRootRef.current),
+      };
+    if (queryText && !value.trim()) returnPendingRef.current = true;
+    setTaskFeedback('');
+    setKeyword(value);
+    setSearchPage(1);
+  };
+  const changeFilters = (next: BoardTaskFilters) => {
+    setTaskFeedback('');
+    setFilters(next);
+    setSearchPage(1);
+  };
+  /** Deep links open the shared panel without loading preceding cards. */
+  useEffect(() => {
+    const target = new URLSearchParams(window.location.search).get('taskId');
+    setTaskStack(target ? [target] : []);
+    setIsPanelDirty(false);
+  }, [id]);
+  useLayoutEffect(() => {
+    const root = sceneRootRef.current;
+    if (!root || queryText || !returnPendingRef.current) return;
+    const saved = returnSceneRef.current;
+    if (saved?.fingerprint === filterFingerprint) restoreBoardScene(root, saved.scene);
+    else {
+      root
+        .querySelectorAll<HTMLElement>('[data-board-column-scroll], [data-board-scroll]')
+        .forEach((node) => {
+          node.scrollTop = 0;
+          node.scrollLeft = 0;
+        });
+    }
+    returnPendingRef.current = false;
+    returnSceneRef.current = null;
+  }, [queryText, filterFingerprint]);
   const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
   /** Docs 徽章：无绑定空间时 creator/admin 可新建绑定空间 */
   const [docsDialogOpen, setDocsDialogOpen] = useState(false);
@@ -707,6 +271,12 @@ export default function BoardDetailPage() {
   const [settingsForm, setSettingsForm] = useState({
     name: '',
     description: '',
+    /**
+     * 打开 Dialog 时快照的 descriptionHash：保存只认这份快照。
+     * 若期间外部窄写更新了看板，board query 回填的是新 hash；用"旧表单正文 + 新 hash"
+     * 会静默覆盖外部修改，因此提交时必须用旧 hash → 后端 409，由用户重读后再改。
+     */
+    descriptionHash: '',
     visibility: Visibility.PRIVATE,
   });
 
@@ -716,6 +286,7 @@ export default function BoardDetailPage() {
     setSettingsForm({
       name: board.name,
       description: board.description ?? '',
+      descriptionHash: board.descriptionHash,
       visibility: board.visibility === Visibility.OPEN ? Visibility.OPEN : Visibility.PRIVATE,
     });
     setSettingsOpen(true);
@@ -777,8 +348,12 @@ export default function BoardDetailPage() {
 
   /** 设置保存 mutation（v1.47.0-dev）：name + description + visibility（仅 owner-like 发）一次提交；description 清空发 ''（UpdateBoardDto 无 MinLength，'' 合法） */
   const updateBoardSettingsMutation = useMutation({
-    mutationFn: (payload: { name: string; description: string; visibility?: Visibility }) =>
-      Api.boards.update(id, payload),
+    mutationFn: (payload: {
+      name: string;
+      description: string;
+      expectedDescriptionHash?: string;
+      visibility?: Visibility;
+    }) => Api.boards.update(id, payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['boards', 'detail', id] });
       void queryClient.invalidateQueries({ queryKey: ['boards', 'list'] });
@@ -810,38 +385,169 @@ export default function BoardDetailPage() {
           .filter((list) => board.lists.some((current) => current.id === list.id))
           .map((list) => list.id)
       : [];
-  const columnReads = useBoardTaskColumns(id, currentListIds, statusFilter || undefined);
+  // Keep the one hidden Board window while search owns the visible predicates. On exit the
+  // shared selection either matches this scene or starts its new column scope at page one.
+  const columnQuery =
+    queryText && returnSceneRef.current ? returnSceneRef.current.query : queryFilters;
+  const columnReads = useBoardTaskColumns(id, currentListIds, columnQuery);
   const listTasks = columnReads.tasks;
   const listPagination = columnReads.pagination;
   const tasksLoading = Object.values(columnReads.pending).some(Boolean);
 
-  /** 当前已加载任务中出现过的全部标签（去重排序，供标签筛选下拉） */
-  const allLabels = useMemo(() => {
-    const set = new Set<string>();
-    for (const tasks of Object.values(listTasks)) {
-      for (const t of tasks) {
-        for (const label of t.labels ?? []) set.add(label);
+  const allLabels = board?.taskLabels ?? [];
+  const filteredTasks = listTasks;
+  const searchQuery = useQuery({
+    queryKey: ['boards', 'task-search', id, queryFilters, queryText, searchPage],
+    queryFn: () =>
+      Api.tasks.list({
+        boardId: id,
+        ...queryFilters,
+        q: queryText,
+        page: searchPage,
+        pageSize: 100,
+      }),
+    enabled: board?.id === id && !!queryText,
+  });
+  /** Removing the final row of the last result page returns to the nearest remaining page. */
+  useEffect(() => {
+    if (queryText && searchQuery.data && searchPage > Math.max(1, searchQuery.data.totalPages))
+      setSearchPage(Math.max(1, searchQuery.data.totalPages));
+  }, [queryText, searchPage, searchQuery.data]);
+  /** Latest committed owner is used by a successful write that outlives its original editor. */
+  const viewRef = useRef({
+    id,
+    listIds: currentListIds,
+    refresh: columnReads.refresh,
+    viewScope,
+    queryText,
+    searchQuery,
+  });
+  useLayoutEffect(() => {
+    viewRef.current = {
+      id,
+      listIds: currentListIds,
+      refresh: columnReads.refresh,
+      viewScope,
+      queryText,
+      searchQuery,
+    };
+  });
+  useLayoutEffect(() => {
+    const pending = pendingWriteSceneRef.current;
+    if (!pending?.ready || !sceneRootRef.current) return;
+    if (pending.scope === viewScope) {
+      restoreBoardScene(sceneRootRef.current, pending.scene);
+      const buttons = taskTitleButtons(sceneRootRef.current);
+      if (
+        focusOriginRef.current.length &&
+        (!taskNavigationRef.current.stack.length ||
+          taskNavigationRef.current.stack[taskNavigationRef.current.stack.length - 1] ===
+            pending.taskId) &&
+        !buttons.some((button) => button.dataset.taskTitle === focusOriginRef.current[0])
+      )
+        setTaskFeedback(t('search.leftResults'));
+      if (!taskNavigationRef.current.stack.length && focusOriginRef.current.length) {
+        const target = focusOriginRef.current
+          .map((taskId) => buttons.find((button) => button.dataset.taskTitle === taskId))
+          .find(Boolean);
+        (
+          target ??
+          sceneRootRef.current.querySelector<HTMLElement>('[data-task-results]') ??
+          sceneRootRef.current
+        ).focus({ preventScroll: true });
       }
     }
-    return Array.from(set).sort();
-  }, [listTasks]);
-
-  // 本地对 milestone / label 做过滤（status 已由后端过滤）
-  const filteredTasks = useMemo(() => {
-    const result: Record<string, TaskSummary[]> = {};
-    for (const [listId, tasks] of Object.entries(listTasks)) {
-      result[listId] = tasks.filter((t) => {
-        const milestoneMatch = milestoneFilter
-          ? milestoneFilter === 'none'
-            ? !t.milestoneId
-            : t.milestoneId === milestoneFilter
-          : true;
-        const labelMatch = labelFilter ? (t.labels ?? []).includes(labelFilter) : true;
-        return milestoneMatch && labelMatch;
+    pendingWriteSceneRef.current = null;
+  }, [sceneRevision, viewScope, t]);
+  /** Successful writes revalidate only their actual owners; UI draft handling remains in the panel. */
+  const handleTaskChanged = async (change: TaskWriteChange) => {
+    const boardIds = Array.from(
+      new Set(
+        [change.before?.boardId, change.after?.boardId].filter((value): value is string => !!value),
+      ),
+    );
+    // Mark frozen owners stale even when the user has navigated away from the original Board.
+    boardIds.forEach((boardId) => {
+      if (
+        change.labelsChanged ||
+        change.kind === 'delete' ||
+        change.before.listId !== change.after?.listId ||
+        boardId !== viewRef.current.id
+      )
+        void queryClient.invalidateQueries({ queryKey: ['boards', 'detail', boardId] });
+      void queryClient.invalidateQueries({
+        queryKey: ['boards', 'task-search', boardId],
+        refetchType: 'none',
       });
+    });
+    const current = viewRef.current;
+    const broad = ['dependency', 'blockingState', 'delete'].includes(change.kind);
+    if (current.id !== id || (!broad && !boardIds.includes(current.id))) return;
+    const owners = broad
+      ? current.listIds
+      : [change.before, change.after]
+          .filter((owner) => owner?.boardId === current.id)
+          .map((owner) => owner!.listId)
+          .filter((listId): listId is string => !!listId);
+    const scene = sceneRootRef.current
+      ? {
+          scope: current.viewScope,
+          taskId: change.taskId,
+          scene: captureBoardScene(sceneRootRef.current),
+          ready: false,
+        }
+      : null;
+    pendingWriteSceneRef.current = scene;
+    await Promise.all(
+      Array.from(new Set(owners))
+        .filter((listId) => current.listIds.includes(listId))
+        .map((listId) => current.refresh(listId)),
+    );
+    if (viewRef.current.viewScope === current.viewScope && current.queryText)
+      await current.searchQuery.refetch();
+    const pending = pendingWriteSceneRef.current;
+    if (pending && pending === scene && pending.scope === current.viewScope) {
+      pending.ready = true;
+      setSceneRevision((value) => value + 1);
     }
-    return result;
-  }, [listTasks, milestoneFilter, labelFilter]);
+    if (
+      change.kind === 'delete' &&
+      taskNavigationRef.current.stack[taskNavigationRef.current.stack.length - 1] === change.taskId
+    ) {
+      setBoardTaskUrl();
+      setIsPanelDirty(false);
+      setTaskStack([]);
+    }
+  };
+  const openTask = (taskId: string) => {
+    if (taskNavigationRef.current.stack.length === 0 && sceneRootRef.current) {
+      const buttons = taskTitleButtons(sceneRootRef.current);
+      const index = buttons.findIndex((button) => button.dataset.taskTitle === taskId);
+      focusOriginRef.current = [
+        taskId,
+        buttons[index + 1]?.dataset.taskTitle,
+        buttons[index - 1]?.dataset.taskTitle,
+      ].filter((value): value is string => !!value);
+    }
+    void navigateTaskStack([taskId]);
+  };
+  useLayoutEffect(() => {
+    if (taskStack.length) {
+      panelWasOpenRef.current = true;
+      panelRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const root = sceneRootRef.current;
+    if (!root || !panelWasOpenRef.current) return;
+    panelWasOpenRef.current = false;
+    const buttons = taskTitleButtons(root);
+    const target = focusOriginRef.current
+      .map((taskId) => buttons.find((button) => button.dataset.taskTitle === taskId))
+      .find(Boolean);
+    (target ?? root.querySelector<HTMLElement>('[data-task-results]') ?? root).focus({
+      preventScroll: true,
+    });
+  }, [taskStack, board?.id]);
 
   // 用于拖拽的 working state：list 元数据 + 过滤后的 tasks
   const [workingLists, setWorkingLists] = useState<
@@ -926,42 +632,9 @@ export default function BoardDetailPage() {
     );
   }, [lists, filteredTasks, activeId, dragPending]);
 
-  /** Blocker reads have their own cache and feedback instead of silently inventing no blockers. */
-  const blockerTaskIds = Object.values(listTasks)
-    .flatMap((tasks) => tasks.map((task) => task.id))
-    .sort();
-  const blockersQuery = useQuery({
-    queryKey: ['tasks', 'batch-blockers', id, statusFilter, blockerTaskIds],
-    queryFn: () => Api.tasks.getBatchBlockers(blockerTaskIds),
-    enabled: blockerTaskIds.length > 0,
-  });
-  /** A larger requested batch must not erase already-known badges while pending or failed. */
-  const blockerScope = JSON.stringify([id, statusFilter]);
-  const [knownBlockers, setKnownBlockers] = useState<{
-    scope: string;
-    values: Record<string, boolean>;
-  }>({ scope: blockerScope, values: {} });
-  useEffect(() => {
-    if (blockersQuery.data === undefined) return;
-    const accepted = Object.fromEntries(
-      blockerTaskIds.map((taskId) => [taskId, blockersQuery.data![taskId] ?? false]),
-    );
-    setKnownBlockers((previous) => ({
-      scope: blockerScope,
-      values: { ...(previous.scope === blockerScope ? previous.values : {}), ...accepted },
-    }));
-    // The hashed id list, rather than its render-time array identity, owns each accepted batch.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blockerScope, JSON.stringify(blockerTaskIds), blockersQuery.data]);
-  const blockersMap = knownBlockers.scope === blockerScope ? knownBlockers.values : {};
   /** Refresh invalidates an older append for the same column, even within the same filter range. */
   const refetchListTasks = columnReads.refresh;
   const loadMoreTasks = columnReads.loadMore;
-  const refetchAllLists = () => {
-    currentListIds.forEach((listId) => {
-      void refetchListTasks(listId);
-    });
-  };
 
   const createListMutation = useMutation({
     mutationFn: (name: string) => Api.boards.createList(id, { name }),
@@ -1132,43 +805,18 @@ export default function BoardDetailPage() {
     },
   });
 
-  const reorderTasksMutation = useMutation({
-    mutationFn: ({
-      listId,
-      tasks,
-    }: {
-      /** Event-time board owner for cache invalidation after navigation. */
-      boardId: string;
-      listId: string;
-      tasks: { id: string; position: number }[];
-    }) => Api.boards.reorderTasks(listId, { tasks }),
-    onMutate: () => dragSnapshotRef.current,
-    onSuccess: (_, { boardId, listId }, snapshot) => {
-      finishDrag(snapshot, false);
-      void queryClient.invalidateQueries({ queryKey: ['boards', 'detail', boardId] });
-      const current = dragScopeRef.current;
-      if (current.boardId === boardId && current.listIds.includes(listId))
-        void current.refresh(listId);
-    },
-    onError: (err, _, snapshot) => {
-      if (finishDrag(snapshot, true))
-        toast.error({ title: errorMessageOf(err, t('list.reorderTasksFailed')) });
-    },
-  });
-
   const moveTaskMutation = useMutation({
     mutationFn: ({
       taskId,
-      listId,
-      order,
+      placement,
     }: {
-      /** Event-time board owner for cache invalidation after navigation. */
+      /** Event-time board owner survives late completion after navigation. */
       boardId: string;
       taskId: string;
       listId: string;
-      order: number;
+      placement: Parameters<typeof Api.tasks.move>[1];
       sourceListId?: string;
-    }) => Api.tasks.move(taskId, { listId, order }),
+    }) => Api.tasks.move(taskId, placement),
     onMutate: () => dragSnapshotRef.current,
     onSuccess: (_, { boardId, listId, sourceListId }, snapshot) => {
       finishDrag(snapshot, false);
@@ -1242,12 +890,15 @@ export default function BoardDetailPage() {
     if (sourceIndex === -1 || targetListIndex === -1) return;
     const taskIndex = current[sourceIndex].tasks.findIndex((task) => task.id === activeIdValue);
     const overTaskIndex = current[targetListIndex].tasks.findIndex((task) => task.id === overId);
-    if (sourceIndex === targetListIndex && overTaskIndex === -1) return;
 
     // Compute outside React's updater: an updater may run later or more than once.
     const next = current.map((item) => ({ ...item, tasks: [...item.tasks] }));
     if (sourceIndex === targetListIndex) {
-      next[sourceIndex].tasks = arrayMove(next[sourceIndex].tasks, taskIndex, overTaskIndex);
+      next[sourceIndex].tasks = arrayMove(
+        next[sourceIndex].tasks,
+        taskIndex,
+        overTaskIndex === -1 ? next[sourceIndex].tasks.length - 1 : overTaskIndex,
+      );
     } else {
       const [moved] = next[sourceIndex].tasks.splice(taskIndex, 1);
       const insertIndex =
@@ -1310,26 +961,22 @@ export default function BoardDetailPage() {
       }
 
       const tasks = targetItem.tasks || [];
-      // The drop target can be adjacent to active or active itself; persist its actual preview index.
-      const finalIndex = tasks.findIndex((task) => task.id === activeIdValue);
-
+      const blankColumnDrop = !tasks.some((task) => task.id === overId);
+      const placement = taskDropPlacement(
+        activeIdValue,
+        targetListId,
+        tasks.map((task) => task.id),
+        blankColumnDrop,
+      );
       dragPendingRef.current = true;
       setDragPending(true);
-      if (sourceListId === targetListId) {
-        reorderTasksMutation.mutate({
-          boardId: id,
-          listId: targetListId,
-          tasks: tasks.map((t, i) => ({ id: t.id, position: i })),
-        });
-      } else {
-        moveTaskMutation.mutate({
-          boardId: id,
-          taskId: activeIdValue,
-          listId: targetListId,
-          order: finalIndex,
-          sourceListId,
-        });
-      }
+      moveTaskMutation.mutate({
+        boardId: id,
+        taskId: activeIdValue,
+        listId: targetListId,
+        placement,
+        sourceListId,
+      });
     } else {
     }
   };
@@ -1344,6 +991,11 @@ export default function BoardDetailPage() {
   const activeTask = activeId
     ? workingLists.flatMap((item) => item.tasks).find((t) => t.id === activeId)
     : undefined;
+
+  const displayedLists =
+    activeId || dragPending
+      ? workingLists
+      : lists.map((list) => ({ list, tasks: listTasks[list.id] ?? [] }));
 
   if (isLoading) {
     return (
@@ -1378,7 +1030,11 @@ export default function BoardDetailPage() {
     );
 
   return (
-    <div className="flex h-[calc(100vh-5rem)] md:h-[calc(100vh-3rem)] flex-col">
+    <div
+      ref={sceneRootRef}
+      tabIndex={-1}
+      className="min-w-0 overflow-hidden outline-none flex h-[calc(100vh-5rem)] md:h-[calc(100vh-3rem)] flex-col"
+    >
       {boardQuery.isError && (
         <QueryFeedback
           compact={boardQuery.data !== undefined}
@@ -1423,163 +1079,135 @@ export default function BoardDetailPage() {
           busy={milestonesQuery.isFetching}
         />
       )}
-      {blockerTaskIds.length > 0 && blockersQuery.isError && (
-        <QueryFeedback
-          compact={blockersQuery.data !== undefined}
-          message={errorMessageOf(
-            blockersQuery.error,
-            tRead(blockersQuery.data !== undefined ? 'refreshFailed' : 'loadFailed'),
-          )}
-          onRetry={() => void blockersQuery.refetch()}
-          busy={blockersQuery.isFetching}
-        />
-      )}
-      {/* 看板头部：移动端垂直堆叠，桌面端水平排列，防止操作按钮溢出视口 */}
-      <div className="mb-4 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-        <div className="flex items-center gap-3 min-w-0">
-          <Link href="/boards" className="shrink-0">
-            <Button variant="ghost" size="sm">
-              <ArrowLeft className="h-4 w-4" />
-            </Button>
-          </Link>
-          <div className="min-w-0">
-            <h1 className="text-xl sm:text-2xl font-bold flex items-center min-w-0">
-              <span className="truncate">{board.name}</span>
-              {board.visibility === Visibility.PRIVATE && (
-                <Badge
-                  variant="outline"
-                  className="ml-2 shrink-0 text-amber-300 border-amber-500/40 bg-amber-500/10"
-                >
-                  <Lock className="h-3 w-3 mr-1" /> {t('visibility.private')}
-                </Badge>
-              )}
-              {board.visibility === Visibility.OPEN && (
-                <Badge
-                  variant="outline"
-                  className="ml-2 shrink-0 text-emerald-300 border-emerald-500/40 bg-emerald-500/10"
-                >
-                  <Globe className="h-3 w-3 mr-1" /> {t('visibility.public')}
-                </Badge>
-              )}
-            </h1>
-            {/*
+      <BoardToolbar
+        boardName={board.name}
+        filters={filters}
+        onFiltersChange={changeFilters}
+        keyword={keyword}
+        onKeywordChange={changeKeyword}
+        labels={allLabels}
+        milestones={milestonesData?.items}
+        title={
+          <div className="flex items-center gap-3 min-w-0">
+            <Link href="/boards" className="shrink-0">
+              <Button variant="ghost" size="sm">
+                <ArrowLeft className="h-4 w-4" />
+              </Button>
+            </Link>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold flex items-center min-w-0">
+                <span className="truncate">{board.name}</span>
+                {board.visibility === Visibility.PRIVATE && (
+                  <Badge
+                    variant="outline"
+                    className="ml-2 shrink-0 text-amber-300 border-amber-500/40 bg-amber-500/10"
+                  >
+                    <Lock className="h-3 w-3 mr-1" /> {t('visibility.private')}
+                  </Badge>
+                )}
+                {board.visibility === Visibility.OPEN && (
+                  <Badge
+                    variant="outline"
+                    className="ml-2 shrink-0 text-emerald-300 border-emerald-500/40 bg-emerald-500/10"
+                  >
+                    <Globe className="h-3 w-3 mr-1" /> {t('visibility.public')}
+                  </Badge>
+                )}
+              </h1>
+              {/*
               看板图例（description）收纳（v1.46 D9，用户拍板）：默认完全不渲染在标题下
               （可达 20000 字符的长 markdown 挤压视觉空间）；按钮点开统一模态框查看/编辑。
               canManage → 恒显示（空 description 也可点开新增）；非 canManage → 仅非空显示。
             */}
-            {(canManage || board.description) && (
-              <button
-                type="button"
-                onClick={() => setDescModalOpen(true)}
-                className="mt-1 inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-primary"
-              >
-                <BookOpen className="h-3.5 w-3.5" />
-                {board.description ? t('legend.view') : t('legend.add')}
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {/* 看板设置（v1.47.0-dev UX 统一，对齐 DocSpace 空间设置）：name/description/visibility */}
-          {canManage && (
-            <Button variant="outline" size="sm" onClick={openSettings}>
-              <Settings className="mr-1 h-4 w-4" />
-              {t('settings.title')}
-            </Button>
-          )}
-          {/* Docs 徽章：有绑定空间 → 名称+docCount 点击直达；无 → creator/admin 显示新建小 Dialog */}
-          {linkedSpace ? (
-            <Link
-              href={`/docs/${linkedSpace.id}`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-3 text-sm text-primary transition-colors hover:bg-primary/20"
-              title={linkedSpace.name}
-            >
-              <FileText className="h-4 w-4 shrink-0" />
-              <span className="max-w-[120px] truncate">{linkedSpace.name}</span>
-              <span className="text-xs opacity-80">
-                {t('docs.docCount', { count: linkedSpace.docCount ?? 0 })}
-              </span>
-            </Link>
-          ) : (
-            boardSpacesData !== undefined &&
-            (currentUser?.role === UserRole.ADMIN ||
-              isCreatorOrOwner(board.creatorId, currentUser?.id, myAgentIds)) && (
-              <Button variant="outline" size="sm" onClick={() => setDocsDialogOpen(true)}>
-                <FileText className="mr-1 h-4 w-4" />
-                {t('docs.bind')}
-              </Button>
-            )
-          )}
-          <select
-            className="h-9 rounded-md border border-input bg-background px-3 text-sm max-w-[140px] sm:max-w-none"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
-            <option value="">{t('filter.activeTasks')}</option>
-            <option value="backlog">{tGlobal('tasks.status.backlog')}</option>
-            <option value="todo">{tGlobal('tasks.status.todo')}</option>
-            <option value="in_progress">{tGlobal('tasks.status.in_progress')}</option>
-            <option value="review">{tGlobal('tasks.status.review')}</option>
-            <option value="done">{tGlobal('tasks.status.done')}</option>
-            <option value="blocked">{tGlobal('tasks.status.blocked')}</option>
-            <option value="all">{t('filter.allStatuses')}</option>
-          </select>
-          {board.id && (
-            <>
-              <select
-                className="h-9 rounded-md border border-input bg-background px-3 text-sm max-w-[140px] sm:max-w-none"
-                disabled={milestonesData === undefined}
-                value={milestoneFilter}
-                onChange={(e) => setMilestoneFilter(e.target.value)}
-              >
-                <option value="">{t('filter.allMilestones')}</option>
-                {milestonesData !== undefined && (
-                  <option value="none">{t('filter.unassigned')}</option>
-                )}
-                {(milestonesData?.items ?? []).map((m: Milestone) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-              {allLabels.length > 0 && (
-                <select
-                  className="h-9 rounded-md border border-input bg-background px-3 text-sm max-w-[140px] sm:max-w-none"
-                  value={labelFilter}
-                  onChange={(e) => setLabelFilter(e.target.value)}
+              {(canManage || board.description) && (
+                <button
+                  type="button"
+                  onClick={() => setDescModalOpen(true)}
+                  className="mt-1 inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-primary"
                 >
-                  <option value="">{t('filter.allLabels')}</option>
-                  {allLabels.map((label) => (
-                    <option key={label} value={label}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
+                  <BookOpen className="h-3.5 w-3.5" />
+                  {board.description ? t('legend.view') : t('legend.add')}
+                </button>
               )}
-              <Button variant="outline" size="sm" onClick={() => setMilestoneManageOpen(true)}>
-                <Flag className="mr-1 h-4 w-4" />
-                {t('milestone.button')}
+            </div>
+          </div>
+        }
+        actions={
+          <>
+            {/* 看板设置（v1.47.0-dev UX 统一，对齐 DocSpace 空间设置）：name/description/visibility */}
+            {canManage && (
+              <Button variant="outline" size="sm" onClick={openSettings}>
+                <Settings className="mr-1 h-4 w-4" />
+                {t('settings.title')}
               </Button>
-            </>
-          )}
-          {(currentUser?.role === UserRole.ADMIN ||
-            isCreatorOrOwner(board.creatorId, currentUser?.id, myAgentIds)) && (
-            <Button variant="outline" size="sm" onClick={() => setInviteSheetOpen(true)}>
-              <Users className="mr-1 h-4 w-4" />
-              {(() => {
-                const total = board.members?.length || 0;
-                return total > 0 ? t('members.count', { count: total }) : t('members.permissions');
-              })()}
+            )}
+            {/* Docs 徽章：有绑定空间 → 名称+docCount 点击直达；无 → creator/admin 显示新建小 Dialog */}
+            {linkedSpace ? (
+              <Link
+                href={`/docs/${linkedSpace.id}`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-3 text-sm text-primary transition-colors hover:bg-primary/20"
+                title={linkedSpace.name}
+              >
+                <FileText className="h-4 w-4 shrink-0" />
+                <span className="max-w-[120px] truncate">{linkedSpace.name}</span>
+                <span className="text-xs opacity-80">
+                  {t('docs.docCount', { count: linkedSpace.docCount ?? 0 })}
+                </span>
+              </Link>
+            ) : (
+              boardSpacesData !== undefined &&
+              (currentUser?.role === UserRole.ADMIN ||
+                isCreatorOrOwner(board.creatorId, currentUser?.id, myAgentIds)) && (
+                <Button variant="outline" size="sm" onClick={() => setDocsDialogOpen(true)}>
+                  <FileText className="mr-1 h-4 w-4" />
+                  {t('docs.bind')}
+                </Button>
+              )
+            )}
+            <Button variant="outline" size="sm" onClick={() => setMilestoneManageOpen(true)}>
+              <Flag className="mr-1 h-4 w-4" />
+              {t('milestone.button')}
             </Button>
-          )}
-          <Button size="sm" onClick={() => setCreateListOpen(true)}>
-            <Plus className="mr-1 h-4 w-4" />
-            {t('list.addColumn')}
-          </Button>
-        </div>
-      </div>
+            {(currentUser?.role === UserRole.ADMIN ||
+              isCreatorOrOwner(board.creatorId, currentUser?.id, myAgentIds)) && (
+              <Button variant="outline" size="sm" onClick={() => setInviteSheetOpen(true)}>
+                <Users className="mr-1 h-4 w-4" />
+                {(() => {
+                  const total = board.members?.length || 0;
+                  return total > 0
+                    ? t('members.count', { count: total })
+                    : t('members.permissions');
+                })()}
+              </Button>
+            )}
+            <Button size="sm" onClick={() => setCreateListOpen(true)}>
+              <Plus className="mr-1 h-4 w-4" />
+              {t('list.addColumn')}
+            </Button>
+          </>
+        }
+      />
 
-      <div className="flex-1 overflow-x-auto">
+      {taskFeedback && (
+        <p role="status" className="mb-2 text-xs text-muted-foreground">
+          {taskFeedback}
+        </p>
+      )}
+      {queryText && (
+        <BoardTaskResults
+          data={searchQuery.data}
+          error={searchQuery.error}
+          pending={searchQuery.isFetching}
+          page={searchPage}
+          onPage={setSearchPage}
+          onRetry={() => void searchQuery.refetch()}
+          onSelect={openTask}
+          onAllStatuses={() => changeFilters({ ...filters, status: 'all' })}
+          onClearFilters={() => changeFilters({ status: 'all', milestone: '', label: '' })}
+          listNames={Object.fromEntries(lists.map((list) => [list.id, list.name]))}
+        />
+      )}
+      <div data-board-scroll hidden={!!queryText} className="min-h-0 flex-1 overflow-x-auto">
         <DndContext
           sensors={sensors}
           collisionDetection={closestCorners}
@@ -1593,18 +1221,19 @@ export default function BoardDetailPage() {
           }}
         >
           <SortableContext
-            items={workingLists.map((item) => item.list.id)}
+            items={displayedLists.map((item) => item.list.id)}
             strategy={horizontalListSortingStrategy}
           >
             <div className="flex h-full gap-4 pb-4">
-              {workingLists.length > 0 ? (
-                workingLists.map((item) => (
+              {displayedLists.length > 0 ? (
+                displayedLists.map((item) => (
                   <SortableBoardColumn
                     key={item.list.id}
                     list={item.list}
                     boardId={id}
                     tasks={item.tasks}
-                    onSelectTask={(taskId) => void navigateTaskStack([taskId])}
+                    matchingCount={columnReads.totals[item.list.id]}
+                    onSelectTask={openTask}
                     agents={activeAgents}
                     agentsAvailable={agentsData !== undefined}
                     agentsFeedback={
@@ -1621,7 +1250,6 @@ export default function BoardDetailPage() {
                       ) : undefined
                     }
                     allLists={lists.filter((l) => l.id !== item.list.id)}
-                    blockersMap={blockersMap}
                     onLoadMore={() => loadMoreTasks(item.list.id)}
                     hasNext={listPagination[item.list.id]?.hasNext}
                     onTaskCreated={() => refetchListTasks(item.list.id)}
@@ -1665,7 +1293,7 @@ export default function BoardDetailPage() {
                     >
                       {activeTask.title}
                     </p>
-                    <TaskCardBadges task={activeTask} hasBlockers={blockersMap[activeTask.id]} />
+                    <TaskCardBadges task={activeTask} hasBlockers={activeTask.hasBlockers} />
                   </div>
                 </div>
               </div>
@@ -1676,6 +1304,7 @@ export default function BoardDetailPage() {
 
       {/* 任务详情右侧 Sheet 抽屉 */}
       <Sheet
+        ariaLabel={tGlobal('tasks.tab.detail')}
         open={taskStack.length > 0}
         onOpenChange={(open) => {
           if (!open) void navigateTaskStack([]);
@@ -1683,34 +1312,34 @@ export default function BoardDetailPage() {
         className="sm:max-w-2xl"
       >
         {taskStack.length > 0 && (
-          <TaskDetailPanel
-            key={taskStack[taskStack.length - 1]}
-            taskId={taskStack[taskStack.length - 1]}
-            onChanged={() => {
-              void refetchAllLists();
-            }}
-            onDirtyChange={setIsPanelDirty}
-            onNavigateTask={(tid) =>
-              void navigateTaskStack([...taskNavigationRef.current.stack, tid])
-            }
-            onNavigateBack={() =>
-              void navigateTaskStack(taskNavigationRef.current.stack.slice(0, -1))
-            }
-            showBack={taskStack.length > 1}
-            previousTaskTitle={
-              taskStack.length > 1
-                ? (() => {
-                    const prevId = taskStack[taskStack.length - 2];
-                    const cached = queryClient.getQueryData<TaskDetail>([
-                      'tasks',
-                      'detail',
-                      prevId,
-                    ]);
-                    return cached?.title ?? tGlobal('tasks.previousTask');
-                  })()
-                : undefined
-            }
-          />
+          <div ref={panelRef} tabIndex={-1} className="h-full outline-none">
+            <TaskDetailPanel
+              key={taskStack[taskStack.length - 1]}
+              taskId={taskStack[taskStack.length - 1]}
+              onChanged={handleTaskChanged}
+              onDirtyChange={setIsPanelDirty}
+              onNavigateTask={(tid) =>
+                void navigateTaskStack([...taskNavigationRef.current.stack, tid])
+              }
+              onNavigateBack={() =>
+                void navigateTaskStack(taskNavigationRef.current.stack.slice(0, -1))
+              }
+              showBack={taskStack.length > 1}
+              previousTaskTitle={
+                taskStack.length > 1
+                  ? (() => {
+                      const prevId = taskStack[taskStack.length - 2];
+                      const cached = queryClient.getQueryData<TaskDetail>([
+                        'tasks',
+                        'detail',
+                        prevId,
+                      ]);
+                      return cached?.title ?? tGlobal('tasks.previousTask');
+                    })()
+                  : undefined
+              }
+            />
+          </div>
         )}
       </Sheet>
 
@@ -1863,6 +1492,11 @@ export default function BoardDetailPage() {
               updateBoardSettingsMutation.mutate({
                 name: settingsForm.name,
                 description: settingsForm.description,
+                // description 写必带 hash：只使用打开表单时的快照，禁止读提交时的 board
+                // （旧正文 + 新 hash 会覆盖 Dialog 打开期间发生的窄写）
+                ...(settingsForm.descriptionHash !== '' && {
+                  expectedDescriptionHash: settingsForm.descriptionHash,
+                }),
                 // 结构字段仅 owner-like 发送（editor 不发 visibility，避免 403）
                 ...(isBoardOwnerLike ? { visibility: settingsForm.visibility } : {}),
               })

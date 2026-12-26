@@ -47,6 +47,7 @@
  *   - **二期（多用户路由）**: 线上 `docs/api-definition.md` §20.3（双层判据 / 逐类别判据 /
  *     deliveryEligible 谓词 / 自回声例外）/ §20 头（配置分层）；播种语义见 skill
  *     `notifications/feishu-setup.md` §4
+ *   - 消息格式与详情链接: `docs/integrations/feishu-setup.md` §6。任务和文档须按当前父资源定位。
  *
  * [关键不变量]
  *   - **每个 `void` promise 必须自带 `.catch`**（本文件最硬的一条）：Nest 的 `@OnEvent` loader
@@ -274,6 +275,7 @@ import {
   ParticipantStatus,
   ResourceType,
   TaskStatus,
+  TopicKind,
   UserRole,
 } from '@agent-chamber/shared';
 import { ActorProfileService } from '../../common/services/actor-profile.service';
@@ -2612,15 +2614,19 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
     recipient: string,
   ): Promise<RenderedNotification | null> {
     const payload = (event.payload ?? {}) as Record<string, unknown>;
-    const link = this.buildLink(category, event);
 
     switch (category) {
       case NOTIFY_CATEGORY.TASK_DONE:
       case NOTIFY_CATEGORY.TASK_CREATED:
       case NOTIFY_CATEGORY.TASK_UPDATED:
       case NOTIFY_CATEGORY.TASK_ASSIGNED: {
-        const task = await this.taskRepo.findOne({ where: { id: event.resourceId } });
+        // 与路由检查一致。任务可能已移动，事件中的 boardId 也可能缺失。
+        const task = await this.taskRepo.findOne({
+          where: { id: event.resourceId },
+          relations: { list: true },
+        });
         if (!task) return null;
+        const boardId = task.list?.boardId;
         const title = truncateText(task.title, TITLE_MAX_LENGTH);
         const prefix =
           category === NOTIFY_CATEGORY.TASK_DONE
@@ -2640,7 +2646,8 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
         //    连接池。开销订正：本分支每投递新增 **≤4 次往返** —— 看板名 1 次单行查询
         //    （`boardId` 缺键时为 0 次）+ `ActorProfileService.resolveProfiles` 内部**固定 3 条**
         //    批量查询（actors 主查 / agents 补查 / users 条件补查）；相对投递本身的网络开销可忽略。
-        const boardName = await this.resolveBoardName(event.boardId);
+        // 保留事件未携带看板时的零查询降级，移动后不再引用旧板名称。
+        const boardName = await this.resolveBoardName(event.boardId ? boardId : null);
         const actorName = await this.resolveActorName(event.actorId);
         const assigneeSuffix =
           category === NOTIFY_CATEGORY.TASK_ASSIGNED
@@ -2654,7 +2661,11 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
           // 归属信息是**消息本体** ⇒ 用 200 的宽度（见 NOTIFICATION_BODY_MAX_LENGTH 的取舍）；
           // 100 会把"哪个项目 / 哪张看板 / 谁做的"截掉，那正是本类通知要回答的问题。
           body: truncateText(summary, NOTIFICATION_BODY_MAX_LENGTH),
-          link,
+          link: boardId
+            ? this.buildLink(
+                `/boards/${encodeURIComponent(boardId)}?taskId=${encodeURIComponent(event.resourceId)}`,
+              )
+            : null,
           recipient,
         };
       }
@@ -2664,7 +2675,7 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
           this.topicRepo.findOne({ where: { id: event.topicId } }),
           this.messageRepo.findOne({ where: { id: event.resourceId } }),
         ]);
-        if (!topic || !message) return null;
+        if (!topic || topic.kind === TopicKind.ROUNDTABLE || !message) return null;
         const topicTitle = truncateText(topic.title, TITLE_MAX_LENGTH);
         // 出境字段：话题名 + **发言人显示名** + 消息摘要（截断 100 字符）——与 config 的出境
         // 声明逐字对齐。发言人是 v2 新增归属：多 agent 场景下"谁说的"与"说了什么"同等重要。
@@ -2684,7 +2695,7 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
           // 100 字符上限**作用于整条正文**（含发言人名）——它是出境面的宽度契约
           // （见文件头 [关键不变量]），不是"给摘要留 100 再随便加前缀"。
           body: truncateText(`${senderName}：${excerpt}`, NOTIFICATION_SUMMARY_MAX_LENGTH),
-          link,
+          link: this.buildLink(`/topics/${encodeURIComponent(event.topicId)}`),
           recipient,
         };
       }
@@ -2714,7 +2725,8 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
             `空间「${spaceName}」 · ${deletedTitle}`,
             NOTIFICATION_BODY_MAX_LENGTH,
           ),
-          link,
+          // 文档和空间可能一起被删除，保留归属与标题，不发送失效的详情链接。
+          link: null,
           recipient,
         };
       }
@@ -2739,7 +2751,11 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
           title: truncateText(`${prefix} ${path}`, TITLE_MAX_LENGTH),
           // 同 task：空间名 + 文档标题是**消息本体** ⇒ 200
           body: truncateText(`空间「${spaceName}」 · ${doc.title}`, NOTIFICATION_BODY_MAX_LENGTH),
-          link,
+          link: doc.spaceId
+            ? this.buildLink(
+                `/docs/${encodeURIComponent(doc.spaceId)}/${encodeURIComponent(doc.id)}`,
+              )
+            : null,
           recipient,
         };
       }
@@ -2811,32 +2827,10 @@ export class NotifyOrchestrator implements OnModuleInit, OnModuleDestroy, OnAppl
     return space?.name ?? ATTRIBUTION_FALLBACK;
   }
 
-  /**
-   * 深链拼接（**单源**：所有链接都由 `NOTIFY_WEB_BASE_URL` + 资源路径构成）。
-   *
-   * 路径形态与直发端点的同源白名单一致（`^/(tasks|topics|docs|boards|experiences)/`，见 plan §7.1）。
-   * 未配基址 ⇒ null（不伪造相对链接——手机点不开相对链接，那是"最后一厘米"失效）。
-   */
-  private buildLink(category: NotifyCategory, event: Event): string | null {
+  /** 各类资源在渲染时提供完整的站内路径。未配置 Web 基址时只发正文。 */
+  private buildLink(path: string): string | null {
     const base = this.settings.webBaseUrl;
-    if (!base) return null;
-    switch (category) {
-      case NOTIFY_CATEGORY.TASK_DONE:
-      case NOTIFY_CATEGORY.TASK_CREATED:
-      case NOTIFY_CATEGORY.TASK_UPDATED:
-      case NOTIFY_CATEGORY.TASK_ASSIGNED:
-        return `${base}/tasks/${event.resourceId}`;
-      case NOTIFY_CATEGORY.TOPIC:
-        return event.topicId ? `${base}/topics/${event.topicId}` : null;
-      case NOTIFY_CATEGORY.DOC_CREATED:
-      case NOTIFY_CATEGORY.DOC_UPDATED:
-      case NOTIFY_CATEGORY.DOC_DELETED:
-      case NOTIFY_CATEGORY.DOC_MOVED:
-        // 删除类别同样用 resourceId（= docId）：行虽已软删，深链仍指向同一 id
-        return `${base}/docs/${event.resourceId}`;
-      default:
-        return null;
-    }
+    return base ? `${base}${path}` : null;
   }
 
   // ─────────────────────────────── 投递 ───────────────────────────────

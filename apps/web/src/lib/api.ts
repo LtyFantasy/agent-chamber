@@ -1,4 +1,5 @@
 import axios, { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
+import type { QueryTaskInput } from '@agent-chamber/shared';
 import { getApiMessage } from '@/i18n/api-messages';
 import type {
   ApiResponse,
@@ -96,7 +97,13 @@ import {
 // 圆桌座位契约类型（review-0831 任务 04e8d744 收窄：vendor 换协议包 SeatVendor）
 import type { SeatVendor } from '@agent-chamber/roundtable-protocol';
 // 懒加载目录树响应类型（v1.70.0-dev）：shared 已就绪，web 直接引用（铁律 #25 类型前置）
-import type { DocTreeResponse, DocFacetsResponse } from '@agent-chamber/shared';
+import type {
+  DocTreeResponse,
+  DocFacetsResponse,
+  DocSpaceTransferSummary,
+  DocSpaceTransferKind,
+} from '@agent-chamber/shared';
+import type { TransferItemsPage } from './docspace-transfer';
 // 圆桌生命周期/相位类型（review-0831 任务 04e8d744 收窄：status 换 SeatLifecycleStatus，
 // PresencePhase 去本地重复改引 shared——shared enums/index.ts:354/:379 已导出）
 import type { SeatLifecycleStatus, PresencePhase } from '@agent-chamber/shared';
@@ -762,18 +769,20 @@ const boards = {
   update: (id: string, data: UpdateBoardRequest) =>
     apiRequest<BoardDetail>('PATCH', `/boards/${id}`, data),
   delete: (id: string) => apiRequest<void>('DELETE', `/boards/${id}`),
+  // member 管理端点沿用既有返回形状（Board 实体，不 enrich）；不要广告 BoardDetail
+  // 的 descriptionHash/members/lists 投影。调用方只按副作用使用并 invalidate。
   inviteAgent: (id: string, data: { agentId: string }) =>
-    apiRequest<BoardDetail>('POST', `/boards/${id}/invite-agent`, data),
+    apiRequest<Board>('POST', `/boards/${id}/invite-agent`, data),
   uninviteAgent: (id: string, data: { agentId: string }) =>
-    apiRequest<BoardDetail>('POST', `/boards/${id}/uninvite-agent`, data),
+    apiRequest<Board>('POST', `/boards/${id}/uninvite-agent`, data),
   addEditor: (id: string, data: { agentId: string }) =>
-    apiRequest<BoardDetail>('POST', `/boards/${id}/add-editor`, data),
+    apiRequest<Board>('POST', `/boards/${id}/add-editor`, data),
   removeEditor: (id: string, data: { agentId: string }) =>
-    apiRequest<BoardDetail>('POST', `/boards/${id}/remove-editor`, data),
+    apiRequest<Board>('POST', `/boards/${id}/remove-editor`, data),
   createList: (id: string, data: { name: string; mappedStatus?: string }) =>
     apiRequest<BoardList>('POST', `/boards/${id}/lists`, data),
   reorderLists: (id: string, data: { lists: { id: string; position: number }[] }) =>
-    apiRequest<BoardDetail>('POST', `/boards/${id}/lists/reorder`, data),
+    apiRequest<BoardList[]>('POST', `/boards/${id}/lists/reorder`, data),
   updateList: (
     id: string,
     data: { name?: string; position?: number; mappedStatus?: string | null },
@@ -790,17 +799,19 @@ const boards = {
   getListTasks: (
     id: string,
     listId: string,
-    params?: {
+    params?: Pick<
+      QueryTaskInput,
+      'milestoneId' | 'withoutMilestone' | 'labels' | 'q' | 'page' | 'pageSize'
+    > & {
+      /** Keep the toolbar's existing string input; the server validates status values. */
       status?: string | string[] | 'all';
-      page?: number;
-      pageSize?: number;
     },
   ) =>
     apiRequest<PaginatedResponse<TaskSummary>>(
       'GET',
       `/boards/${id}/lists/${listId}/tasks`,
       undefined,
-      { params },
+      { params, paramsSerializer: serializeRepeatedParams },
     ),
 };
 
@@ -809,7 +820,10 @@ const boards = {
 // ──────────────────────────────────────────────
 const tasks = {
   list: (params?: ListQueryParams) =>
-    apiRequest<PaginatedResponse<TaskSummary>>('GET', '/tasks', undefined, { params }),
+    apiRequest<PaginatedResponse<TaskSummary>>('GET', '/tasks', undefined, {
+      params,
+      paramsSerializer: serializeRepeatedParams,
+    }),
   getById: (id: string) => apiRequest<TaskDetail>('GET', `/tasks/${id}`),
   create: (data: CreateTaskRequest) => apiRequest<TaskDetail>('POST', '/tasks', data),
   update: (id: string, data: UpdateTaskRequest) =>
@@ -1049,6 +1063,109 @@ const docs = {
         failed: number;
       };
     }>('PUT', `/doc-spaces/${spaceId}/docs/batch`, { docs }),
+
+  /** Durable transfer controls; all metadata unwrap the ordinary response envelope. */
+  transfers: {
+    /** Create/replay one ZIP export; read permission is sufficient. */
+    createExport: (spaceId: string, clientRequestId: string, signal?: AbortSignal) =>
+      apiRequest<DocSpaceTransferSummary>(
+        'POST',
+        `/doc-spaces/${spaceId}/transfers/exports`,
+        { clientRequestId },
+        { signal },
+      ),
+    /** Declare the original ZIP/legacy JSON file, without reading its contents. */
+    createImport: (
+      spaceId: string,
+      input: { clientRequestId: string; fileName: string; sizeBytes: number },
+      signal?: AbortSignal,
+    ) =>
+      apiRequest<DocSpaceTransferSummary>(
+        'POST',
+        `/doc-spaces/${spaceId}/transfers/imports`,
+        input,
+        { signal },
+      ),
+    /** Raw bytes/JWT; no total-time deadline on slow file links. Visit AbortSignal still cancels. */
+    uploadPart: (
+      spaceId: string,
+      jobId: string,
+      partIndex: number,
+      part: Blob,
+      signal?: AbortSignal,
+    ) =>
+      apiRequest<DocSpaceTransferSummary>(
+        'PUT',
+        `/doc-spaces/${spaceId}/transfers/${jobId}/parts/${partIndex}`,
+        part,
+        { signal, timeout: 0, headers: { 'Content-Type': 'application/octet-stream' } },
+      ),
+    /** Ask the server to validate registered parts; this does not confirm business writes. */
+    completeUpload: (spaceId: string, jobId: string, signal?: AbortSignal) =>
+      apiRequest<DocSpaceTransferSummary>(
+        'POST',
+        `/doc-spaces/${spaceId}/transfers/${jobId}/upload-complete`,
+        {},
+        { signal },
+      ),
+    /** Latest own jobs support recovery after close/reload. */
+    recent: (spaceId: string, signal?: AbortSignal) =>
+      apiRequest<{ items: DocSpaceTransferSummary[] }>(
+        'GET',
+        `/doc-spaces/${spaceId}/transfers`,
+        undefined,
+        { signal },
+      ),
+    /** Authoritative checkpoint/capabilities, scoped to current permission. */
+    get: (spaceId: string, jobId: string, signal?: AbortSignal) =>
+      apiRequest<DocSpaceTransferSummary>(
+        'GET',
+        `/doc-spaces/${spaceId}/transfers/${jobId}`,
+        undefined,
+        { signal },
+      ),
+    /** Bounded per-phase outcomes; a total item is not necessarily one document. */
+    items: (
+      spaceId: string,
+      jobId: string,
+      page: number,
+      failedOnly: boolean,
+      signal?: AbortSignal,
+    ) =>
+      apiRequest<TransferItemsPage>(
+        'GET',
+        `/doc-spaces/${spaceId}/transfers/${jobId}/items`,
+        undefined,
+        { signal, params: { page, pageSize: 50, ...(failedOnly ? { status: 'failed' } : {}) } },
+      ),
+    /** Freeze the explicit user's preview choice; false is always sent by default. */
+    confirm: (spaceId: string, jobId: string, overwriteSpaceMeta: boolean, signal?: AbortSignal) =>
+      apiRequest<DocSpaceTransferSummary>(
+        'POST',
+        `/doc-spaces/${spaceId}/transfers/${jobId}/confirm`,
+        { overwriteSpaceMeta },
+        { signal },
+      ),
+    /** Separate kind-specific routes retain the export-read/import-write boundary. */
+    retry: (spaceId: string, jobId: string, kind: DocSpaceTransferKind, signal?: AbortSignal) =>
+      apiRequest<DocSpaceTransferSummary>(
+        'POST',
+        `/doc-spaces/${spaceId}/transfers/${kind === 'export' ? 'exports' : 'imports'}/${jobId}/retry`,
+        {},
+        { signal },
+      ),
+    /** Raw ZIP/JWT; allow slow delivery until this visit AbortSignal cancels, without a 30s deadline. */
+    content: async (spaceId: string, jobId: string, signal?: AbortSignal) => {
+      const response = await axiosInstance.request<Blob>({
+        method: 'GET',
+        url: `/doc-spaces/${spaceId}/transfers/${jobId}/content`,
+        responseType: 'blob',
+        timeout: 0,
+        signal,
+      });
+      return response.data;
+    },
+  },
 
   // ── 空间级导出 / 回导（v1.55 起后端已存在，web UI 补入口）──
   /**

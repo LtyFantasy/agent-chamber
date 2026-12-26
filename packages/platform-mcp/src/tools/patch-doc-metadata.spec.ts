@@ -7,6 +7,7 @@
  * PATCH HTTP 失败、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { patchDocMetadataTool } from './patch-doc-metadata';
 import { PlatformApiClient } from '../platform-client';
@@ -62,9 +63,7 @@ describe('patch_doc_metadata', () => {
 
   it('happy path（spaceName + path 双通道定位 + title patch）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -253,9 +252,9 @@ describe('patch_doc_metadata', () => {
 
   it('spaceName 零命中 → resolve_space 失败体（availableNames 透出）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'Real Space', slug: 'real-space' }],
-    });
+    request.mockResolvedValueOnce(
+      spacePage([{ id: 'sp-1', name: 'Real Space', slug: 'real-space' }]),
+    );
 
     const result = await patchDocMetadataTool.handler(
       { spaceName: '幽灵空间', path: 'a.md', expectedContentHash: HASH },
@@ -270,12 +269,12 @@ describe('patch_doc_metadata', () => {
 
   it('spaceName 多命中 → resolve_space 歧义体（candidates 透出）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Docs A', slug: 'docs-a' },
         { id: 'sp-2', name: 'Docs B', slug: 'docs-b' },
-      ],
-    });
+      ]),
+    );
 
     const result = await patchDocMetadataTool.handler(
       { spaceName: 'Docs', path: 'a.md', expectedContentHash: HASH },
@@ -291,9 +290,7 @@ describe('patch_doc_metadata', () => {
 
   it('path 定位零命中 → locate 失败体', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await patchDocMetadataTool.handler(

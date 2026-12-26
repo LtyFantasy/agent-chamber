@@ -22,6 +22,7 @@
 import { Transform, Type } from 'class-transformer';
 import { IsBoolean, IsInt, IsOptional, Max, Min } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { BOARD_DIGEST_MAX_SECTION_LIMIT } from '@agent-chamber/shared';
 
 /**
  * GET /boards/:id/digest 查询参数 DTO（v1.41 Board Digest）
@@ -39,11 +40,11 @@ export class BoardDigestQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  @Max(50)
+  @Max(BOARD_DIGEST_MAX_SECTION_LIMIT)
   @ApiPropertyOptional({
     description: 'Max nextUp items (default 10; 0 = empty)',
     minimum: 0,
-    maximum: 50,
+    maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
     example: 10,
   })
   openLimit?: number;
@@ -53,11 +54,11 @@ export class BoardDigestQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  @Max(50)
+  @Max(BOARD_DIGEST_MAX_SECTION_LIMIT)
   @ApiPropertyOptional({
     description: 'Max recentDone items (default 5; 0 = empty)',
     minimum: 0,
-    maximum: 50,
+    maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
     example: 5,
   })
   doneLimit?: number;
@@ -67,11 +68,11 @@ export class BoardDigestQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  @Max(50)
+  @Max(BOARD_DIGEST_MAX_SECTION_LIMIT)
   @ApiPropertyOptional({
     description: 'Max risks items (default 10; 0 = empty)',
     minimum: 0,
-    maximum: 50,
+    maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
     example: 10,
   })
   riskLimit?: number;
@@ -81,11 +82,11 @@ export class BoardDigestQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  @Max(50)
+  @Max(BOARD_DIGEST_MAX_SECTION_LIMIT)
   @ApiPropertyOptional({
     description: 'Max docs.recentlyUpdated items (default 5; 0 = empty)',
     minimum: 0,
-    maximum: 50,
+    maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
     example: 5,
   })
   docsLimit?: number;
@@ -95,11 +96,11 @@ export class BoardDigestQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  @Max(50)
+  @Max(BOARD_DIGEST_MAX_SECTION_LIMIT)
   @ApiPropertyOptional({
     description: 'Max versions.history items (default 5; 0 = empty)',
     minimum: 0,
-    maximum: 50,
+    maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
     example: 5,
   })
   versionLimit?: number;

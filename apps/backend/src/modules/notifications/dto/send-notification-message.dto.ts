@@ -147,10 +147,12 @@ export class SendNotificationMessageDto {
   @ApiPropertyOptional({
     description:
       'Optional deep link to put into the message, as a PLATFORM-RELATIVE path — allowed ' +
-      `prefixes: ${NOTIFY_DIRECT_LINK_PREFIXES.join(', ')} (e.g. /tasks/<uuid>). Absolute URLs ` +
+      `prefixes: ${NOTIFY_DIRECT_LINK_PREFIXES.join(', ')}. Use /boards/<boardId>?taskId=<taskId> ` +
+      'or /docs/<spaceId>/<docId> for details. Absolute URLs ' +
       'are rejected with 400: the server prepends NOTIFY_WEB_BASE_URL so the Owner taps straight ' +
       'back into the platform (you do not know the web base URL of this deployment).',
-    example: '/tasks/8f14e45f-ceea-467a-9e2f-1b2c3d4e5f60',
+    example:
+      '/boards/550e8400-e29b-41d4-a716-446655440000?taskId=8f14e45f-ceea-467a-9e2f-1b2c3d4e5f60',
   })
   link?: string;
 }

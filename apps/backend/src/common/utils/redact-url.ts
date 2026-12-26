@@ -56,6 +56,10 @@ export function redactUrl(rawUrl: string | undefined | null): string {
   const queryStart = rawUrl.indexOf('?');
   if (queryStart === -1) return rawUrl;
 
+  // 会话目录筛选含本机绝对路径。整体省略查询串，覆盖编码的参数名和重复值。
+  const path = rawUrl.slice(0, queryStart);
+  if (/\/agent-presence\/sessions\/?$/i.test(path)) return path + '?' + REDACTED;
+
   // fragment 从 query 中切出后原样保留（其内部不做 query 语义解析）
   const hashStart = rawUrl.indexOf('#', queryStart);
   const queryEnd = hashStart === -1 ? rawUrl.length : hashStart;

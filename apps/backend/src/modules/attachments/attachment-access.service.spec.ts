@@ -11,7 +11,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
-import { ActorType, ErrorCode, UserRole } from '@agent-chamber/shared';
+import { ActorType, ErrorCode, TopicKind, UserRole } from '@agent-chamber/shared';
 import { AttachmentAccessService } from './attachment-access.service';
 import { Attachment } from '../../database/entities/attachment.entity';
 import { Topic } from '../../database/entities/topic.entity';
@@ -73,6 +73,12 @@ describe('AttachmentAccessService', () => {
   describe('topic 绑定', () => {
     const att = makeAttachment({ topicId: 'topic-1' });
     const topic = { id: 'topic-1', creatorId: 'creator-1', settings: {}, status: 'active' };
+
+    it('圆桌附件即使管理员访问也返回 404', async () => {
+      topicRepo.findOne.mockResolvedValue({ ...topic, kind: TopicKind.ROUNDTABLE });
+      await expectNotFound(service.assertCanRead(att, { ...outsider, role: UserRole.ADMIN }));
+      expect(permService.can).not.toHaveBeenCalled();
+    });
 
     it('Policy 放行（OPEN 局外人可读）→ 通过', async () => {
       topicRepo.findOne.mockResolvedValue(topic);

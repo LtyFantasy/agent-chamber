@@ -54,16 +54,9 @@ import type {
   CreateMemoryProjectDto,
   UpdateMemoryProjectDto,
 } from '../src/modules/memory/dto/project.dto';
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
+import { describeDb } from './require-db.guard';
 
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
-
-const MAINTENANCE_DB = process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres';
 const TEMP_DB_NAME = `claims_tmp_${process.pid}_${Date.now().toString(36)}`;
 
 const ACTOR_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -114,10 +107,9 @@ function tripleKey(engine: string, workspace: string, actor: string, credential:
   return [engine, workspace, actor, credential].join('|');
 }
 
-describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释放（真实 PG）', () => {
+describeDb('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释放（真实 PG）', () => {
   let adminDs: DataSource;
   let db: DataSource;
-  let dbAvailable = false;
   let tempDbCreated = false;
   let service: MemoryProjectService;
 
@@ -181,18 +173,13 @@ describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释�
     adminDs = new DataSource(
       cloneDataSourceOptions({
         name: 'claims-admin',
-        database: MAINTENANCE_DB,
+        database: MAINTENANCE_DB_NAME,
         entities: [],
         migrations: [],
       }),
     );
 
-    try {
-      await adminDs.initialize();
-    } catch (err) {
-      console.warn(`[memory-claims e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await adminDs.initialize();
 
     try {
       await adminDs.query(`CREATE DATABASE "${TEMP_DB_NAME}"`);
@@ -232,8 +219,6 @@ describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释�
       null,
       null,
     );
-
-    dbAvailable = true;
   });
 
   afterAll(async () => {
@@ -249,7 +234,6 @@ describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释�
   // ══════════════════════════════════════════════════════════════════
 
   it('① 回填按 active > archived > soft-deleted（同档 created_at/id 升序），重跑不改写', async () => {
-    if (!dbAvailable) return;
     await resetMemoryTables();
 
     // 三元组 T1：active 最晚 / archived 较早 / soft-deleted 最早 ⇒ winner = active
@@ -510,7 +494,6 @@ describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释�
   // ══════════════════════════════════════════════════════════════════
 
   it('② 同项目 PATCH/回旧三元组成功且 claim 不增；清空/归档/软删/硬删都不释放', async () => {
-    if (!dbAvailable) return;
     await resetMemoryTables();
 
     const t1 = { ws: 'ws-r1', actor: 'actor-r1', cred: 'cred-r1' };
@@ -641,7 +624,6 @@ describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释�
   // ══════════════════════════════════════════════════════════════════
 
   it('③ 无 claim 旧项目的旧三元组仍永久占用；历史重复败者可改绑逃生', async () => {
-    if (!dbAvailable) return;
     await resetMemoryTables();
 
     // 模拟 rollout 前旧项目：项目行有完整三元组，但 claim 表没有行
@@ -751,7 +733,6 @@ describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释�
   // ══════════════════════════════════════════════════════════════════
 
   it('④ PATCH A 到 B 的三元组 ⇒ 409，A 行仍为旧三元组、claims 不增', async () => {
-    if (!dbAvailable) return;
     await resetMemoryTables();
 
     const t1 = { ws: 'ws-f5-a', actor: 'actor-f5-a', cred: 'cred-f5-a' };
@@ -812,7 +793,6 @@ describe('Memory 引擎身份永久占用 — 回填 / 幂等 / 并发 / 不释�
   // ══════════════════════════════════════════════════════════════════
 
   it('⑤ 两个并发创建同三元组 ⇒ 败者 409，projects/claims 各 1 行', async () => {
-    if (!dbAvailable) return;
     await resetMemoryTables();
 
     const triple = {

@@ -29,7 +29,7 @@
  */
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { Board } from '../../database/entities/board.entity';
 import { BoardMember } from '../../database/entities/board-member.entity';
 import { UnifiedActor } from '../types/actor.types';
@@ -72,17 +72,24 @@ export class BoardPolicy {
   // 规则同步：AccessQueryService.computeAccessibleBoardIds — 修改 read 权限条件时必须同步更新 access-query.service.ts
   // 规则同步（Notifications 二期剖面族）：AccessQueryService.resolveBoardAccess / buildAccessProfile
   //   ——同一份 read 谓词的"按资源剖面"形态（通知双层判据），改 read 条件同样必须同步它
-  async can(actor: UnifiedActor | null, board: Board, action: ResourceAction): Promise<boolean> {
+  async can(
+    actor: UnifiedActor | null,
+    board: Board,
+    action: ResourceAction,
+    manager?: EntityManager,
+  ): Promise<boolean> {
     if (actor?.role === UserRole.ADMIN) return true;
 
     const visibility = await this.effectiveVisibility(board);
-    // actor ID 全局唯一，创建者判断只需比较 ID
+    // actor ID 全部唯一，创建者判断只需比较 ID
     const isCreator = actor !== null && board.creatorId === actor.id;
 
     // 检查 board_members 行：行存在即有权限（read=任意 role，write=editor）
+    // manager 可选：行锁事务内复核时必须复用同一 EntityManager（撤权窗口要求）。
+    const memberRepo = manager ? manager.getRepository(BoardMember) : this.memberRepo;
     let memberRole: string | null = null;
     if (actor !== null) {
-      const member = await this.memberRepo.findOne({
+      const member = await memberRepo.findOne({
         where: { boardId: board.id, actorId: actor.id },
       });
       memberRole = member?.role ?? null;
@@ -96,15 +103,21 @@ export class BoardPolicy {
         // 短路：OPEN / 直接 creator / member 命中 → 不查 owner 代理
         if (visibility === Visibility.OPEN || isCreator || isMember) return true;
         if (!isOwnerProxyCandidate(actor)) return false;
-        return this.ownerProxy.isOwnerProxy(board.creatorId, actor);
+        return manager
+          ? this.ownerProxy.isOwnerProxy(board.creatorId, actor, manager)
+          : this.ownerProxy.isOwnerProxy(board.creatorId, actor);
       case 'write':
         if (isCreator || isEditor) return true;
         if (!isOwnerProxyCandidate(actor)) return false;
-        return this.ownerProxy.isOwnerProxy(board.creatorId, actor);
+        return manager
+          ? this.ownerProxy.isOwnerProxy(board.creatorId, actor, manager)
+          : this.ownerProxy.isOwnerProxy(board.creatorId, actor);
       case 'delete':
         if (isCreator) return true;
         if (!isOwnerProxyCandidate(actor)) return false;
-        return this.ownerProxy.isOwnerProxy(board.creatorId, actor);
+        return manager
+          ? this.ownerProxy.isOwnerProxy(board.creatorId, actor, manager)
+          : this.ownerProxy.isOwnerProxy(board.creatorId, actor);
       default:
         return false;
     }

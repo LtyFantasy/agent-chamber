@@ -3,7 +3,7 @@
  * AGENT-HOOK | 修改本文件前必读
  * =============================================================================
  * [设计文档]
- *   - 主文档: docs/architecture.md §3.2.1 (Dashboard)
+ *   - 主文档: docs/architecture.md §3.2.17 (Dashboard)
  *   - 补充: docs/api-definition.md §10. Dashboard
  *
  * [踩坑索引] D5(权限盲区)
@@ -21,12 +21,13 @@
  *   □ 修复 Bug 见 change-checklists.md §8
  * =============================================================================
  */
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { DashboardService } from './dashboard.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { MessageTrendQueryDto } from './message-trend-query.dto';
 import { UserRole } from '@agent-chamber/shared';
 
 @ApiTags('Dashboard')
@@ -47,6 +48,19 @@ export class DashboardController {
   @ApiResponse({ status: 403, description: 'Insufficient permissions; admin role required' })
   async stats() {
     return this.dashboardService.stats();
+  }
+
+  @Get('message-trend')
+  @ApiOperation({ summary: 'Count human and agent topic messages in UTC time buckets' })
+  @ApiResponse({
+    status: 200,
+    description: 'Dense UTC series and unique topics with both sender kinds',
+  })
+  @ApiResponse({ status: 400, description: 'Invalid window or offset' })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 403, description: 'Admin role required' })
+  messageTrend(@Query() query: MessageTrendQueryDto) {
+    return this.dashboardService.messageTrend(query.window ?? '7d', query.offset ?? 0);
   }
 
   @Get('agent-activity')

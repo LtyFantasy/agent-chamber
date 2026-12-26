@@ -10,6 +10,7 @@
  *   写响应不是完整 GET；提交后输入按字段保留；旧 task 的副作用不可作用于新 task。
  *   辅助查询失败不可伪造空值；独立页只由面板显示缓存刷新提示。
  *   操作失败使用领域 fallback 提示一次，并保留输入/选择及已有依赖/关联供再次操作。
+ *   成功写事实按提交归属回调；alive 仅保护当前编辑器，活动查询保持页签门。
  * [关联代码] app/(main)/tasks/[id]/page.tsx；app/(main)/boards/[id]/page.tsx。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -26,7 +27,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import { AgentStatus, ActivityAction } from '@/types';
+import { AgentStatus, ActivityAction, TaskStatus } from '@/types';
 import { Api } from '@/lib/api';
 import { QueryFeedback } from '@/components/ui/query-feedback';
 import {
@@ -78,12 +79,37 @@ import { confirm, toast } from '@/lib/notify';
 /** Only a completed explicit read permits the next confirmed Save during recovery. */
 const REVIEW_READY = 'review';
 
+/** Original persisted ownership, frozen before an asynchronous write. */
+export interface TaskWriteOwner {
+  /** Topic-only tasks have no Board. */
+  boardId: string | null;
+  /** Never a visible-array position. */
+  listId: string | null;
+}
+/** Successful facts route Board revalidation independently from current editor UI. */
+export interface TaskWriteChange {
+  /** Dependencies and terminal states may affect other cards. */
+  kind: 'fields' | 'position' | 'blockingState' | 'dependency' | 'delete';
+  /** Original submitted task identity. */
+  taskId: string;
+  /** Ownership at submission. */
+  before: TaskWriteOwner;
+  /** Successful ownership; deletion has none. */
+  after: TaskWriteOwner | null;
+  /** Refresh label candidates only when labels changed. */
+  labelsChanged?: boolean;
+}
+/** Project routing fields without assuming PATCH returned a full GET projection. */
+function taskWriteOwner(task?: Pick<TaskDetail, 'boardId' | 'listId'>): TaskWriteOwner {
+  return { boardId: task?.boardId ?? null, listId: task?.listId ?? null };
+}
+
 /** 组件 Props */
 export interface TaskDetailPanelProps {
   /** 要展示的任务 ID */
   taskId: string;
   /** 保存/删除/依赖变更成功后回调（看板传入显式刷新；独立页不传） */
-  onChanged?: () => void;
+  onChanged?: (change: TaskWriteChange) => void | Promise<void>;
   /** 抽屉内导航：点依赖链接压栈。独立页不传则回退 <Link> 整页跳转 */
   onNavigateTask?: (taskId: string) => void;
   /** 导航栈上一级任务标题（从 react-query 缓存读，零成本） */
@@ -286,6 +312,12 @@ function TaskDetailContent({
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
+  /** Cached relation summaries can reference another task; mark them stale without opening hidden tabs. */
+  const invalidateCachedRelations = () => {
+    for (const name of ['dependencies', 'blockers'])
+      void queryClient.invalidateQueries({ queryKey: ['tasks', name], refetchType: 'none' });
+  };
+
   // ── Mutations ────────────────────────────────────
 
   /** Freeze the event's identity, baseline and submitted inputs for all async continuations. */
@@ -294,6 +326,9 @@ function TaskDetailContent({
     baseline: TaskEditValues;
     submitted: TaskEditValues;
     patch: UpdateTaskRequest;
+    /** Routing snapshot and original consumer belong to this submission. */
+    before: TaskWriteOwner;
+    notify?: TaskDetailPanelProps['onChanged'];
   };
   const updateMutation = useMutation({
     mutationFn: async (submission: Submission) => {
@@ -324,8 +359,37 @@ function TaskDetailContent({
         setAccepted({ values, token });
         setDraft(mergeDraftFields(draftRef.current, submission.submitted, values));
         publishRecovery(token ? null : { kind: 'savedNeedsRead' });
-        onChanged?.();
       }
+      const before = submission.before;
+      const after = matchingResponse
+        ? {
+            boardId: saved.boardId === undefined ? before.boardId : saved.boardId,
+            listId: saved.listId === undefined ? before.listId : saved.listId,
+          }
+        : before;
+      const terminal = (status: string) =>
+        status === TaskStatus.DONE || status === TaskStatus.ARCHIVED;
+      const blockingState =
+        submission.baseline.status !==
+          (matchingResponse ? saved.status : submission.submitted.status) &&
+        (terminal(submission.baseline.status) ||
+          terminal(matchingResponse ? saved.status : submission.submitted.status));
+      if (blockingState) invalidateCachedRelations();
+      await submission.notify?.({
+        kind: blockingState
+          ? 'blockingState'
+          : before.listId !== after.listId
+            ? 'position'
+            : 'fields',
+        taskId: submission.taskId,
+        before,
+        after,
+        labelsChanged: submission.patch.labels !== undefined,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['tasks', 'activities', submission.taskId],
+        exact: true,
+      });
       // A successful old-task write still invalidates A, even after its editor has unmounted for B.
       void queryClient.invalidateQueries({ queryKey, exact: true });
     },
@@ -368,51 +432,83 @@ function TaskDetailContent({
     }
   };
 
-  /** 删除任务 */
+  /** Freeze every non-form target too; only current editors receive local input feedback. */
+  const writeContext = () => ({ taskId, before: taskWriteOwner(task), notify: onChanged });
+  type WriteContext = ReturnType<typeof writeContext>;
+  /** A deleted task has no after-owner. */
   const deleteMutation = useMutation({
-    mutationFn: () => Api.tasks.delete(taskId),
-    onSuccess: () => {
-      onChanged?.();
+    mutationFn: (context: WriteContext) => Api.tasks.delete(context.taskId),
+    onSuccess: (_saved, context) => {
+      invalidateCachedRelations();
+      void context.notify?.({
+        kind: 'delete',
+        taskId: context.taskId,
+        before: context.before,
+        after: null,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['tasks', 'detail', context.taskId],
+        exact: true,
+      });
     },
-    onError: (err) => toast.error({ title: errorMessageOf(err, t('deleteFailed')) }),
+    onError: (err) => {
+      if (aliveRef.current) toast.error({ title: errorMessageOf(err, t('deleteFailed')) });
+    },
   });
-
-  /** 添加评论 */
+  /** Existing comments already create commented Activity; do not fetch hidden tabs. */
   const [commentText, setCommentText] = useState('');
   const addCommentMutation = useMutation({
-    mutationFn: (content: string) => Api.tasks.addComment(taskId, { content }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', 'comments', taskId] });
-      setCommentText('');
+    mutationFn: (submission: { taskId: string; content: string }) =>
+      Api.tasks.addComment(submission.taskId, { content: submission.content }),
+    onSuccess: (_saved, submission) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['tasks', 'comments', submission.taskId],
+        exact: true,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['tasks', 'activities', submission.taskId],
+        exact: true,
+      });
+      if (aliveRef.current)
+        setCommentText((current) => (current === submission.content ? '' : current));
     },
-    onError: (err) => toast.error({ title: errorMessageOf(err, t('comment.addFailed')) }),
+    onError: (err) => {
+      if (aliveRef.current) toast.error({ title: errorMessageOf(err, t('comment.addFailed')) });
+    },
   });
-
-  /** 添加依赖（U5：搜索选择器替代裸 UUID 输入） */
+  /** Dependency selection stays local to the keyed editor. */
   const [depPick, setDepPick] = useState<TaskPick | null>(null);
   const [newDepType, setNewDepType] = useState<'blocks' | 'relates_to' | 'duplicates'>('blocks');
+  const dependencySucceeded = (context: WriteContext) => {
+    invalidateCachedRelations();
+    for (const name of ['dependencies', 'blockers', 'activities'])
+      void queryClient.invalidateQueries({
+        queryKey: ['tasks', name, context.taskId],
+        exact: true,
+      });
+    void context.notify?.({
+      kind: 'dependency',
+      taskId: context.taskId,
+      before: context.before,
+      after: context.before,
+    });
+  };
   const addDependencyMutation = useMutation({
-    mutationFn: (data: { dependsOnTaskId: string; type?: string }) =>
-      Api.tasks.addDependency(taskId, data),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', 'dependencies', taskId] });
-      void queryClient.invalidateQueries({ queryKey: ['tasks', 'blockers', taskId] });
-      onChanged?.();
-    },
+    mutationFn: (context: WriteContext & { data: { dependsOnTaskId: string; type?: string } }) =>
+      Api.tasks.addDependency(context.taskId, context.data),
+    onSuccess: (_saved, context) => dependencySucceeded(context),
     onError: (err: unknown) => {
-      toast.error({ title: errorMessageOf(err, t('dependency.addFailed')) });
+      if (aliveRef.current) toast.error({ title: errorMessageOf(err, t('dependency.addFailed')) });
     },
   });
-
-  /** 移除依赖 */
   const removeDependencyMutation = useMutation({
-    mutationFn: (depId: string) => Api.tasks.removeDependency(taskId, depId),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['tasks', 'dependencies', taskId] });
-      void queryClient.invalidateQueries({ queryKey: ['tasks', 'blockers', taskId] });
-      onChanged?.();
+    mutationFn: (context: WriteContext & { depId: string }) =>
+      Api.tasks.removeDependency(context.taskId, context.depId),
+    onSuccess: (_saved, context) => dependencySucceeded(context),
+    onError: (err) => {
+      if (aliveRef.current)
+        toast.error({ title: errorMessageOf(err, t('dependency.removeFailed')) });
     },
-    onError: (err) => toast.error({ title: errorMessageOf(err, t('dependency.removeFailed')) }),
   });
 
   /** 关联文档：添加（幂等） */
@@ -475,7 +571,14 @@ function TaskDetailContent({
     }
     writePendingRef.current = true;
     setWriteBusy(true);
-    updateMutation.mutate({ taskId, baseline: baseline.values, submitted, patch });
+    updateMutation.mutate({
+      taskId,
+      baseline: baseline.values,
+      submitted,
+      patch,
+      before: taskWriteOwner(task),
+      notify: onChanged,
+    });
   };
 
   /** Field labels and explicit empty values make the narrow server-value disclosure actionable. */
@@ -525,7 +628,7 @@ function TaskDetailContent({
   /** 发送评论 */
   const handleAddComment = () => {
     if (!commentText.trim()) return;
-    addCommentMutation.mutate(commentText);
+    addCommentMutation.mutate({ taskId, content: commentText });
   };
 
   // ── 加载态 ──────────────────────────────────────
@@ -907,7 +1010,7 @@ function TaskDetailContent({
                 {task.boardId && !onNavigateTask && (
                   <div className="pt-2 border-t border-border/50">
                     <Link
-                      href={`/boards/${task.boardId}`}
+                      href={`/boards/${task.boardId}?taskId=${task.id}`}
                       className="text-sm text-primary hover:underline"
                     >
                       {t('viewInBoard')}
@@ -1029,7 +1132,9 @@ function TaskDetailContent({
                         </Link>
                       )}
                       <button
-                        onClick={() => removeDependencyMutation.mutate(dep.id)}
+                        onClick={() =>
+                          removeDependencyMutation.mutate({ ...writeContext(), depId: dep.id })
+                        }
                         className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive transition-opacity ml-2"
                         title={t('dependency.remove')}
                         aria-label={t('dependency.remove')}
@@ -1065,7 +1170,9 @@ function TaskDetailContent({
                         </Link>
                       )}
                       <button
-                        onClick={() => removeDependencyMutation.mutate(dep.id)}
+                        onClick={() =>
+                          removeDependencyMutation.mutate({ ...writeContext(), depId: dep.id })
+                        }
                         className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive transition-opacity ml-2"
                         title={t('dependency.remove')}
                         aria-label={t('dependency.remove')}
@@ -1103,7 +1210,7 @@ function TaskDetailContent({
                 onClick={() => {
                   if (!depPick) return;
                   addDependencyMutation.mutate(
-                    { dependsOnTaskId: depPick.id, type: newDepType },
+                    { ...writeContext(), data: { dependsOnTaskId: depPick.id, type: newDepType } },
                     {
                       onSuccess: () => {
                         setDepPick(null);
@@ -1268,7 +1375,7 @@ function TaskDetailContent({
                   confirmVariant: 'danger',
                 });
                 if (!ok) return;
-                deleteMutation.mutate();
+                deleteMutation.mutate(writeContext());
               } finally {
                 deleteConfirmPendingRef.current = false;
               }

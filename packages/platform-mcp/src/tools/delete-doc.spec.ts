@@ -5,6 +5,7 @@
  * 缺参数校验、delete HTTP 失败、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { deleteDocTool } from './delete-doc';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -32,9 +33,7 @@ beforeEach(() => {
 describe('delete_doc', () => {
   it('happy path（spaceName + path）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });
@@ -84,7 +83,7 @@ describe('delete_doc', () => {
 
   it('0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [] });
+    request.mockResolvedValueOnce(spacePage([]));
 
     const result = await deleteDocTool.handler({ spaceName: 'Ghost', path: 'x.md' }, ctx());
 
@@ -95,12 +94,12 @@ describe('delete_doc', () => {
 
   it('>1 候选 → isError + candidates', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project Alpha', slug: 'project-alpha' },
         { id: 'sp-2', name: 'Project Beta', slug: 'project-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await deleteDocTool.handler({ spaceName: 'Project', path: 'x.md' }, ctx());
 
@@ -112,9 +111,7 @@ describe('delete_doc', () => {
 
   it('path 定位失败（文档不存在）→ isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ items: [] });
 
     const result = await deleteDocTool.handler(
@@ -129,9 +126,7 @@ describe('delete_doc', () => {
 
   it('delete HTTP 失败 → isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       items: [{ id: 'd1' }],
     });

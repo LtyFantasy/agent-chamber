@@ -44,7 +44,7 @@
 /**
  * DocSpace 存量治理（3 期）—— 真实 PG 集成套件
  *
- * DB 目标 = 本地开发库 chamber-postgres（env 可覆盖）。PG 不可达时整套降级跳过。
+ * DB 目标 = 本地开发库 chamber-postgres（env 可覆盖）。PG 不可达时整支套件在收集期报 skipped。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -79,15 +79,8 @@ import type { ActorProfileService } from '../src/common/services/actor-profile.s
 import type { OwnerProxyService } from '../src/common/services/owner-proxy.service';
 import type { DiagramRendererService } from '../src/modules/docspace/diagram-renderer.service';
 import type { UnifiedActor } from '../src/common/types/actor.types';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实数据互相污染 */
 const RUN = `gov-${Date.now().toString(36)}`;
@@ -116,14 +109,13 @@ async function expectErrorCode(
   }
 }
 
-describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
+describeDb('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
   let ds: DataSource;
   let docService: DocService;
   let docSpaceService: DocSpaceService;
   let docRenameService: DocRenameService;
   let docSearchService: DocSearchService;
   let hintDedup: HintDedupService;
-  let dbAvailable = false;
 
   /** rename 矩阵空间（词表未声明——覆盖 P1「无条件生成 alias」） */
   let spaceId: string;
@@ -198,17 +190,13 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[docspace-governance e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
-    const eventStub = { create: jest.fn(async () => ({})) } as unknown as EventService;
+    const eventStub = {
+      create: jest.fn(async () => ({})),
+      persist: jest.fn(async () => ({})),
+      publish: jest.fn(),
+    } as unknown as EventService;
     const auditService = new AuditService(
       ds.getRepository(AuditLog),
       {} as OwnerProxyService,
@@ -295,7 +283,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
   }, 60000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (createdSpaceIds.length > 0) {
       const ids = createdSpaceIds;
       // 硬删兜底（顺序：doc 侧引用 → 分类 → 空间；audit/idempotency 行按 entityId 清）
@@ -330,7 +317,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     let dIngest: Doc;
 
     beforeAll(async () => {
-      if (!dbAvailable) return;
       dNpc = await makeDoc(spaceId, `world/npc-${RUN}.md`, ['npc']);
       dUpper = await makeDoc(spaceId, `world/upper-${RUN}.md`, ['NPC']);
       dOld = await makeDoc(spaceId, `world/old-${RUN}.md`, ['NPC', 'npc-old']);
@@ -340,7 +326,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('dryRun：完整预演视图 + 零副作用（库行/settings/审计/幂等表零变化）', async () => {
-      if (!dbAvailable) return;
       const before = await Promise.all([dNpc, dUpper, dOld, dIngest].map((d) => docOf(d.id)));
       const auditBefore = await countAuditRows(spaceId, AuditAction.RENAME_DOC_TAGS);
       const idemBefore = await ds.getRepository(IdempotencyRecord).count();
@@ -379,7 +364,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('execute：改写 tags + 词表键创建 + 保留 docId/contentHash + updated_at 不 bump', async () => {
-      if (!dbAvailable) return;
       const before = await Promise.all([dNpc, dUpper, dOld, dIngest].map((d) => docOf(d.id)));
 
       const result = await docRenameService.renameTags(
@@ -411,7 +395,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('幂等重入：同一 rename 再跑一遍零变化（词表不重复、tags 不变）', async () => {
-      if (!dbAvailable) return;
       const result = await docRenameService.renameTags(
         spaceId,
         { from: ['NPC', 'npc-old'], to: 'npc' },
@@ -431,7 +414,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('审计：一条汇总行，oldData 含 per-doc 前快照（可恢复性载荷）', async () => {
-      if (!dbAvailable) return;
       // 取**最早**一条（= 首次 execute；之后的「幂等重入」会再写一条 affectedCount=0 的行）
       const rows = await ds.getRepository(AuditLog).find({
         where: { entityId: spaceId, action: AuditAction.RENAME_DOC_TAGS } as never,
@@ -451,7 +433,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('409 DOC_BATCH_CONFLICT：dryRun → 并发改文档 → execute(带 token) → abort-all 零副作用', async () => {
-      if (!dbAvailable) return;
       const docX = await makeDoc(spaceId, `world/conflict-a-${RUN}.md`, ['ctag-a']);
       const docY = await makeDoc(spaceId, `world/conflict-b-${RUN}.md`, ['ctag-b']);
 
@@ -484,7 +465,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('幂等 replay：同 key 重放返回首次快照 + idempotentReplay（零二次写入）', async () => {
-      if (!dbAvailable) return;
       const docI = await makeDoc(spaceId, `world/idem-${RUN}.md`, ['itag-a']);
 
       const first = await docRenameService.renameTags(
@@ -507,7 +487,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('422：from 全部字节等价于 to（无可替换值）；404：空间不存在', async () => {
-      if (!dbAvailable) return;
       await expectErrorCode(
         docRenameService.renameTags(spaceId, { from: ['npc'], to: 'npc' }, testActor),
         ErrorCode.VALIDATION_ERROR,
@@ -523,7 +502,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('422：to 为空串 / 纯空白（评审 B1）——零副作用，绝不写空 tag', async () => {
-      if (!dbAvailable) return;
       const auditBefore = await countAuditRows(spaceId, AuditAction.RENAME_DOC_TAGS);
 
       for (const bad of ['', '   ', '\t']) {
@@ -543,7 +521,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('token 命中即放行：dryRun 后零变更 → execute(同 token) 成功且计数/token 一致（评审 M3）', async () => {
-      if (!dbAvailable) return;
       const docT = await makeDoc(spaceId, `world/token-${RUN}.md`, ['ttag-a']);
 
       const dry = await docRenameService.renameTags(
@@ -567,7 +544,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('并发同 key 双写：仅一次生效，且只落一条审计（评审 M4：重放出口不写审计）', async () => {
-      if (!dbAvailable) return;
       const docC = await makeDoc(spaceId, `world/conc-${RUN}.md`, ['ctag-conc']);
       const key = `conc-${RUN}`;
       const auditBefore = await countAuditRows(spaceId, AuditAction.RENAME_DOC_TAGS);
@@ -601,7 +577,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('别名上限（minor-1）：累积超 20 → 截尾部 + 回报 truncatedAliases + PATCH 仍可用', async () => {
-      if (!dbAvailable) return;
       const capDoc = await makeDoc(capSpaceId, `cap/doc-${RUN}.md`, [
         'cap-new-1',
         'cap-new-2',
@@ -650,7 +625,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     let routeId: string;
 
     beforeAll(async () => {
-      if (!dbAvailable) return;
       const source = await docSpaceService.createCategory(
         mergeSpaceId,
         { name: 'Source Cat', slug: 'gov-source-slug' },
@@ -689,7 +663,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('dryRun：受影响文档 + 软引用影响面，零副作用', async () => {
-      if (!dbAvailable) return;
       const result = await docRenameService.mergeCategory(
         sourceId,
         { targetId, dryRun: true },
@@ -710,7 +683,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('execute：重指向 + routes.category 改写 + excludeCategories 修正 + source 软删', async () => {
-      if (!dbAvailable) return;
       const result = await docRenameService.mergeCategory(sourceId, { targetId }, testActor);
 
       expect(result.dryRun).toBe(false);
@@ -742,7 +714,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('422：target === source / target 已软删；404：source/target 不存在', async () => {
-      if (!dbAvailable) return;
       const liveSource = await docSpaceService.createCategory(
         mergeSpaceId,
         { name: 'Live Source', slug: `gov-live-${RUN}`.slice(0, 128) },
@@ -775,7 +746,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('并发 merge 与 remove 同分类：无死锁（40P01）、无未知 500，终态合法（评审 M2）', async () => {
-      if (!dbAvailable) return;
       const concSource = await docSpaceService.createCategory(
         mergeSpaceId,
         { name: 'Conc Source', slug: `gov-conc-src-${RUN}`.slice(0, 128) },
@@ -833,7 +803,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     let orphanTop: Doc;
 
     beforeAll(async () => {
-      if (!dbAvailable) return;
       routedPrimary = await makeDoc(orphanSpaceId, `world/primary-${RUN}.md`, []);
       routedSecondary = await makeDoc(orphanSpaceId, `world/secondary-${RUN}.md`, []);
       orphanLeaf = await makeDoc(orphanSpaceId, `world/leaf-${RUN}.md`, []);
@@ -855,7 +824,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('覆盖口径 = primary ∪ secondary；默认应用 overviewFilter 排除', async () => {
-      if (!dbAvailable) return;
       const settings = (await spaceOf(orphanSpaceId)).settings;
       const result = await docService.findOrphans(orphanSpaceId, settings, {});
 
@@ -869,7 +837,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('includeExcluded=true → 全量 orphan（含被默认排除者）', async () => {
-      if (!dbAvailable) return;
       const settings = (await spaceOf(orphanSpaceId)).settings;
       const result = await docService.findOrphans(orphanSpaceId, settings, {
         includeExcluded: true,
@@ -880,7 +847,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('pathPrefix + byTopDir + 分页：结构性分组与页间稳定', async () => {
-      if (!dbAvailable) return;
       const settings = (await spaceOf(orphanSpaceId)).settings;
 
       const worldOnly = await docService.findOrphans(orphanSpaceId, settings, {
@@ -916,21 +882,18 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     let aOld: Doc;
 
     beforeAll(async () => {
-      if (!dbAvailable) return;
       aNpc = await makeDoc(readSpaceId, `read/a-${RUN}.md`, ['npc']);
       aUpper = await makeDoc(readSpaceId, `read/b-${RUN}.md`, ['NPC']);
       aOld = await makeDoc(readSpaceId, `read/c-${RUN}.md`, ['npc-old']);
     });
 
     it('rename 前：精确匹配（旧值查询命中的集合是展开语义的子集）', async () => {
-      if (!dbAvailable) return;
       const settings = (await spaceOf(readSpaceId)).settings;
       const exact = await docService.findAll(readSpaceId, { tag: 'npc' }, settings);
       expect(exact.items.map((i) => i.id)).toEqual([aNpc.id]);
     });
 
     it('rename 后：旧值/新值查询都命中（per-space 搜索 + 列表都经集合展开）', async () => {
-      if (!dbAvailable) return;
       await docRenameService.renameTags(
         readSpaceId,
         { from: ['NPC', 'npc-old'], to: 'npc' },
@@ -962,7 +925,6 @@ describe('DocSpace 存量治理（3 期）— 真实 PG 集成', () => {
     });
 
     it('全局搜索（不传 hintContext）不扩展：旧值查询零命中（零跨空间泄漏）', async () => {
-      if (!dbAvailable) return;
       const global = await docSearchService.search(
         [readSpaceId],
         { q: MARKER, tag: 'NPC', limit: 20 },

@@ -43,7 +43,7 @@ describe('ToolMapper', () => {
 
       expect(mapping.tool.name).toBe('create_topic');
       expect(mapping.tool.description).toBe(
-        '[POST] /topics — 创建话题\n\n创建一个新的话题讨论空间。\n认证：此操作需要 API Key 或 Bearer Token。\nTags: Topics'
+        '[POST] /topics — 创建话题\n\n创建一个新的话题讨论空间。\n认证：此操作需要 API Key 或 Bearer Token。\nTags: Topics',
       );
       expect(mapping.tool.inputSchema.type).toBe('object');
       expect(mapping.tool.inputSchema.properties).toEqual({});
@@ -115,6 +115,19 @@ describe('ToolMapper', () => {
       expect(mapping.paramLocations.email).toEqual({ in: 'body', name: 'email' });
     });
 
+    it('keeps a declared body property as an ordinary field', () => {
+      const op = makeOperation({
+        requestBody: {
+          required: true,
+          contentType: 'application/json',
+          schema: { type: 'object', properties: { body: { type: 'string' } } },
+        },
+      });
+      const mapping = mapper.mapOperation(op);
+      expect(mapping.paramLocations.body).toEqual({ in: 'body', name: 'body' });
+      expect(mapping.tool.inputSchema.properties!.body).toEqual({ type: 'string' });
+    });
+
     it('should wrap primitive body schema in a "body" property', () => {
       const op = makeOperation({
         operationId: 'echoString',
@@ -130,7 +143,7 @@ describe('ToolMapper', () => {
 
       expect(schema.properties!.body).toEqual({ type: 'string' });
       expect(schema.required).toContain('body');
-      expect(mapping.paramLocations.body).toEqual({ in: 'body', name: 'body' });
+      expect(mapping.paramLocations.body).toEqual({ in: 'body', name: 'body', wholeBody: true });
     });
 
     it('should wrap array body schema in a "body" property', () => {
@@ -152,7 +165,7 @@ describe('ToolMapper', () => {
       expect(schema.properties!.body).toBeDefined();
       expect(schema.properties!.body.type).toBe('array');
       expect(schema.required).toBeUndefined();
-      expect(mapping.paramLocations.body).toEqual({ in: 'body', name: 'body' });
+      expect(mapping.paramLocations.body).toEqual({ in: 'body', name: 'body', wholeBody: true });
     });
 
     it('should handle empty body object (no properties) as wrapped body', () => {
@@ -170,7 +183,7 @@ describe('ToolMapper', () => {
 
       // type: 'object' 但没有 properties，按 primitive 处理 → 包装为 body
       expect(schema.properties!.body).toEqual({ type: 'object' });
-      expect(mapping.paramLocations.body).toEqual({ in: 'body', name: 'body' });
+      expect(mapping.paramLocations.body).toEqual({ in: 'body', name: 'body', wholeBody: true });
     });
   });
 
@@ -602,7 +615,7 @@ describe('ToolMapper — usage 两读面 inputSchema（alpha.19）', () => {
     query: Array<{
       name: string;
       schema: JSONSchema & { minimum?: number; maximum?: number; maxLength?: number };
-    }>
+    }>,
   ): ParsedOperation {
     return {
       operationId,
@@ -633,7 +646,7 @@ describe('ToolMapper — usage 两读面 inputSchema（alpha.19）', () => {
         { name: 'model', schema: { type: 'string' } },
         { name: 'since', schema: { type: 'string' } },
         { name: 'until', schema: { type: 'string' } },
-      ])
+      ]),
     );
 
     expect(mapping.tool.name).toBe('memory_controller_get_usage_summary');
@@ -641,16 +654,18 @@ describe('ToolMapper — usage 两读面 inputSchema（alpha.19）', () => {
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['id', 'model', 'operation', 'providerOperation', 'since', 'until'].sort()
+      ['id', 'model', 'operation', 'providerOperation', 'since', 'until'].sort(),
     );
     for (const forbidden of ['scope', 'workspaceId', 'actorId', 'body', 'limit', 'cursor']) {
       expect(Object.keys(schema.properties ?? {})).not.toContain(forbidden);
     }
     expect(schema.required).toEqual(['id']);
-    expect((schema.properties as unknown as Record<string, Record<string, unknown>>).operation.type).toBe(
-      'string'
-    );
-    expect((schema.properties as unknown as Record<string, Record<string, unknown>>).since.type).toBe('string');
+    expect(
+      (schema.properties as unknown as Record<string, Record<string, unknown>>).operation.type,
+    ).toBe('string');
+    expect(
+      (schema.properties as unknown as Record<string, Record<string, unknown>>).since.type,
+    ).toBe('string');
   });
 
   it('trace：额外 limit（integer 1–200）与 cursor（string），仍无 scope/身份/body', () => {
@@ -663,14 +678,14 @@ describe('ToolMapper — usage 两读面 inputSchema（alpha.19）', () => {
         { name: 'until', schema: { type: 'string' } },
         { name: 'limit', schema: { type: 'integer', minimum: 1, maximum: 200 } },
         { name: 'cursor', schema: { type: 'string', maxLength: 4096 } },
-      ])
+      ]),
     );
 
     expect(mapping.tool.name).toBe('memory_controller_get_usage_trace');
     const schema = mapping.tool.inputSchema;
     expect(schema.additionalProperties).toBe(false);
     expect(Object.keys(schema.properties ?? {}).sort()).toEqual(
-      ['cursor', 'id', 'limit', 'model', 'operation', 'providerOperation', 'since', 'until'].sort()
+      ['cursor', 'id', 'limit', 'model', 'operation', 'providerOperation', 'since', 'until'].sort(),
     );
     const properties = schema.properties as unknown as Record<string, Record<string, unknown>>;
     expect(properties.limit).toMatchObject({ type: 'integer', minimum: 1, maximum: 200 });

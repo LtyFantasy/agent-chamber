@@ -181,7 +181,7 @@ describe('UsageStatsBufferService', () => {
       const inFlight = service.flush();
       service.recordHttpCall(httpCall({ route: '/api/v1/second' }));
 
-      const shutdown = service.onApplicationShutdown();
+      const shutdown = service.beforeApplicationShutdown();
       release([]);
       await inFlight;
       await shutdown;
@@ -200,7 +200,7 @@ describe('UsageStatsBufferService', () => {
       try {
         hangService.recordHttpCall(httpCall());
         let settled = false;
-        const shutdown = hangService.onApplicationShutdown().then(() => {
+        const shutdown = hangService.beforeApplicationShutdown().then(() => {
           settled = true;
         });
 

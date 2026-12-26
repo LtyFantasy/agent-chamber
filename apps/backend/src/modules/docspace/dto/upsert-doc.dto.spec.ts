@@ -17,6 +17,27 @@ describe('UpsertDocDto', () => {
     return dto;
   };
 
+  it.each([{ writeMode: 'create' }, { writeMode: 'content', expectedContentHash: 'current' }])(
+    '接受一致的写入前提 %j',
+    async (fields) => {
+      expect(await validate(Object.assign(makeValidDto(), fields))).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    { writeMode: null },
+    { writeMode: 'overwrite' },
+    { writeMode: 'create', expectedContentHash: 'old' },
+    { writeMode: 'create', forceRechunk: true },
+    { writeMode: 'content' },
+    { writeMode: 'content', expectedContentHash: ' ' },
+    { writeMode: 'content', expectedContentHash: 'old', summary: 'new' },
+    { writeMode: 'content', expectedContentHash: 'old', tags: [] },
+  ])('拒绝不兼容的写入条件 %j', async (fields) => {
+    const errors = await validate(Object.assign(makeValidDto(), fields));
+    expect(errors.map((e) => e.property)).toContain('writeMode');
+  });
+
   it('accepts a valid category and tags', async () => {
     const dto = makeValidDto();
     dto.category = 'guides';
@@ -79,6 +100,8 @@ describe('UpsertDocDto', () => {
     (dto as unknown as { forceRechunk: unknown }).forceRechunk = 'yes';
 
     const errors = await validate(dto);
-    expect(errors.some((e) => e.property === 'forceRechunk' && e.constraints?.isBoolean)).toBe(true);
+    expect(errors.some((e) => e.property === 'forceRechunk' && e.constraints?.isBoolean)).toBe(
+      true,
+    );
   });
 });

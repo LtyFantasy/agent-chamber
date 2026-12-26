@@ -1,3 +1,4 @@
+import { Topic } from '../../database/entities/topic.entity';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { EventService } from './event.service';
@@ -9,7 +10,7 @@ import { Agent } from '../../database/entities/agent.entity';
 import { SseModule } from '../sse/sse.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Event, User, ApiKey, Agent]), SseModule],
+  imports: [TypeOrmModule.forFeature([Event, User, ApiKey, Agent, Topic]), SseModule],
   providers: [EventService],
   controllers: [EventController],
   exports: [EventService],

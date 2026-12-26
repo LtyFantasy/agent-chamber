@@ -1,8 +1,5 @@
 /**
- * sidebar.test.tsx — 侧边栏全局圆桌审批角标测试（M3 阶段 2）+ 版本角标测试
- *
- * 覆盖：pending 计数 > 0 → 话题导航项上角标出现（数字正确）；= 0 → 不显示；
- * 超大计数 → 99+ 封顶；未登录（无 user）→ 不发 pending-count 请求；
+ * 侧边栏不再读取或展示圆桌审批。
  * 版本角标：/health 返回 version+commit → logo 下方显示；请求失败 → 静默不渲染。
  * 文案断言用 en.json 快照。
  */
@@ -135,26 +132,12 @@ describe('Sidebar 圆桌审批全局角标', () => {
     });
   });
 
-  it('计数 > 0：话题导航项显示数字角标', async () => {
-    renderSidebar();
-
-    const badge = await screen.findByTestId('nav-pending-count');
-    expect(badge).toHaveTextContent('3');
-  });
-
-  it('计数 = 0：不显示角标', async () => {
-    mockCount.mockResolvedValue({ count: 0 });
+  it('登录后也不轮询审批，不展示历史待办角标', async () => {
     const { container } = renderSidebar();
 
     await screen.findByText('Topics');
+    expect(mockCount).not.toHaveBeenCalled();
     expect(container.querySelector('[data-testid="nav-pending-count"]')).toBeNull();
-  });
-
-  it('超大计数：99+ 封顶', async () => {
-    mockCount.mockResolvedValue({ count: 150 });
-    renderSidebar();
-
-    expect(await screen.findByTestId('nav-pending-count')).toHaveTextContent('99+');
   });
 
   it('未登录（无 user）：不发 pending-count 请求', async () => {

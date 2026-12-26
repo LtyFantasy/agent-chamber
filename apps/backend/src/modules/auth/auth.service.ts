@@ -1,8 +1,12 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
+ * [功能概念] 用户登录、刷新与登出
+ * [代码职责] 校验用户状态，签发令牌并独立记录每个可撤销的会话。
+ * [关键不变量] 每次签发的刷新令牌均有独立 ID，历史令牌仍按签名与落库记录校验。
+ *   响应秒数和刷新记录到期点由本次签发的令牌决定，不能另按本地日历推算。
+ * [权威文档]
  *   - 主文档: docs/architecture.md §3.2.1 (Account / Auth / Agent)
  *   - 补充: docs/api-definition.md §3. Auth
  *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（login/logout/register，
@@ -266,15 +270,21 @@ export class AuthService {
       expiresIn: this.configService.get('jwt.expiresIn') || '2h',
     });
 
+    // iat 只有秒级精度。同秒注册、并发登录和轮换也必须各自占用独立的 token_hash。
     const refreshToken = this.jwtService.sign(payload, {
+      jwtid: crypto.randomUUID(),
       secret: this.configService.get('jwt.refreshSecret'),
       expiresIn: this.configService.get('jwt.refreshExpiresIn') || '7d',
     });
 
+    // 只读取本次本机签发的 JWT。外部传入的令牌仍须在 refresh 中验签。
+    const access = this.jwtService.decode<{ iat: number; exp: number }>(accessToken);
+    const refresh = this.jwtService.decode<{ iat: number; exp: number }>(refreshToken);
+    if (access.exp <= access.iat || refresh.exp <= refresh.iat) {
+      throw new Error('JWT_EXPIRES_IN and JWT_REFRESH_EXPIRES_IN must be at least one second');
+    }
     const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
-    const expiresInDays = 7;
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + expiresInDays);
+    const expiresAt = new Date(refresh.exp * 1000);
 
     await this.refreshTokenRepo.save(
       this.refreshTokenRepo.create({
@@ -288,7 +298,7 @@ export class AuthService {
       accessToken,
       refreshToken,
       tokenType: 'Bearer',
-      expiresIn: 7200,
+      expiresIn: access.exp - access.iat,
       user: {
         id: user.id,
         email: user.email,

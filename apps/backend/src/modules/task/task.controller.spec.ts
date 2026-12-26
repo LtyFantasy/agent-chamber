@@ -1,5 +1,8 @@
+import { Topic } from '../../database/entities/topic.entity';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
-import { ForbiddenException, BadRequestException } from '@nestjs/common';
+import { ForbiddenException, BadRequestException, NotFoundException } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { TaskController } from './task.controller';
 import { TaskService } from './task.service';
 import { TaskDependencyService } from './task-dependency.service';
@@ -16,6 +19,7 @@ import {
 import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
 
 describe('TaskController', () => {
+  let module: TestingModule;
   let controller: TaskController;
   let service: typeof mockService;
   let permService: typeof mockPermService;
@@ -69,9 +73,10 @@ describe('TaskController', () => {
   const mockAuditService = { log: jest.fn().mockResolvedValue(undefined) };
 
   beforeEach(async () => {
-    const module: TestingModule = await Test.createTestingModule({
+    module = await Test.createTestingModule({
       controllers: [TaskController],
       providers: [
+        { provide: getRepositoryToken(Topic), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: TaskService, useValue: mockService },
         { provide: TaskDependencyService, useValue: mockDepService },
         { provide: MilestoneService, useValue: mockMilestoneService },
@@ -140,7 +145,7 @@ describe('TaskController', () => {
       expect(await controller.create(dto, mockActor)).toBe(result);
       expect(service.resolveCreateBoard).toHaveBeenCalledWith(dto);
       expect(permService.ensureCan).toHaveBeenCalledWith(board, mockActor, 'write');
-      expect(service.create).toHaveBeenCalledWith(dto, mockActor.id, mockActor.type);
+      expect(service.create).toHaveBeenCalledWith(dto, mockActor.id, mockActor.type, mockActor);
     });
 
     it('should propagate ForbiddenException when actor lacks board write (B-58)', async () => {
@@ -177,7 +182,12 @@ describe('TaskController', () => {
       expect(permService.ensureCan).toHaveBeenCalledTimes(2);
       expect(permService.ensureCan).toHaveBeenCalledWith({ id: 'board-1' }, mockActor, 'write');
       expect(permService.ensureCan).toHaveBeenCalledWith({ id: 'board-2' }, mockActor, 'write');
-      expect(service.batchCreate).toHaveBeenCalledWith(dto, mockActor.id, mockActor.type);
+      expect(service.batchCreate).toHaveBeenCalledWith(
+        dto,
+        mockActor.id,
+        mockActor.type,
+        mockActor,
+      );
     });
   });
 
@@ -193,16 +203,62 @@ describe('TaskController', () => {
   });
 
   describe('findOne', () => {
-    it('should ensure read permission and return task', async () => {
-      const task = { id: 'task-1', title: 'Test Task' };
-      const result = { id: 'task-1', title: 'Test Task', dependencies: [] };
-      service.findById.mockResolvedValue(task);
-      service.findOne.mockResolvedValue(result);
+    it.each([undefined, false])(
+      'returns the unchanged detail for %p',
+      async (includePermission) => {
+        const task = { id: 'task-1', title: 'Test Task' };
+        const result = { id: 'task-1', title: 'Test Task', dependencies: [] };
+        service.findById.mockResolvedValue(task);
+        service.findOne.mockResolvedValue(result);
 
-      expect(await controller.findOne('task-1', mockActor)).toBe(result);
-      expect(service.findById).toHaveBeenCalledWith('task-1');
-      expect(permService.ensureCan).toHaveBeenCalledWith(task, mockActor, 'read');
-      expect(service.findOne).toHaveBeenCalledWith('task-1');
+        expect(await controller.findOne('task-1', mockActor, includePermission)).toBe(result);
+        expect(service.findById).toHaveBeenCalledWith('task-1');
+        expect(permService.ensureCan).toHaveBeenCalledWith(task, mockActor, 'read');
+        expect(service.findOne).toHaveBeenCalledWith('task-1');
+        expect(permService.can).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([true, false])('includes the write decision %p when requested', async (canEdit) => {
+      const task = { id: 'task-1' };
+      const detail = { id: 'task-1', description: 'Details' };
+      service.findById.mockResolvedValue(task);
+      service.findOne.mockResolvedValue(detail);
+      permService.can.mockResolvedValueOnce(canEdit);
+
+      expect(await controller.findOne('task-1', mockActor, true)).toEqual({ ...detail, canEdit });
+      expect(permService.can).toHaveBeenCalledWith(task, mockActor, 'write');
+      expect(detail).not.toHaveProperty('canEdit');
+    });
+
+    it('stops before projecting details or write permission when the task is unreadable', async () => {
+      service.findById.mockResolvedValue({ id: 'task-1' });
+      const unreadable = new NotFoundException();
+      permService.ensureCan.mockRejectedValueOnce(unreadable);
+
+      await expect(controller.findOne('task-1', mockActor, true)).rejects.toBe(unreadable);
+      expect(service.findOne).not.toHaveBeenCalled();
+      expect(permService.can).not.toHaveBeenCalled();
+    });
+
+    it('describes optional detail permission and a nullable PATCH due date in Swagger', async () => {
+      const app = module.createNestApplication();
+      try {
+        const doc = SwaggerModule.createDocument(app, new DocumentBuilder().build());
+        expect(doc.paths['/tasks/{id}']?.get?.parameters).toContainEqual(
+          expect.objectContaining({
+            name: 'includeEditPermission',
+            in: 'query',
+            required: false,
+            schema: { type: 'boolean', default: false },
+          }),
+        );
+        expect(doc.components?.schemas?.UpdateTaskDto).toMatchObject({
+          properties: { dueDate: { type: 'string', nullable: true } },
+        });
+      } finally {
+        await app.close();
+      }
     });
   });
 

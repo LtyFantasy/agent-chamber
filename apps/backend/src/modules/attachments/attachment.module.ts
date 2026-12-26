@@ -47,7 +47,7 @@ import { AttachmentController } from './attachment.controller';
 import { AttachmentPublicController } from './attachment-public.controller';
 import { AttachmentService } from './attachment.service';
 import { AttachmentSignedUrlService } from './attachment-signed-url.service';
-import { AttachmentStorageService } from './storage.service';
+import { AttachmentStorageModule } from './attachment-storage.module';
 import { AttachmentAccessService } from './attachment-access.service';
 import { AttachmentGcService } from './attachment-gc.service';
 import { MulterLimitErrorInterceptor } from './multer-error.interceptor';
@@ -89,6 +89,7 @@ import { AuditModule } from '../audit/audit.module';
  */
 @Module({
   imports: [
+    AttachmentStorageModule,
     TypeOrmModule.forFeature([
       Attachment,
       Topic,
@@ -111,7 +112,6 @@ import { AuditModule } from '../audit/audit.module';
   providers: [
     AttachmentService,
     AttachmentSignedUrlService,
-    AttachmentStorageService,
     AttachmentAccessService,
     AttachmentGcService,
     MulterLimitErrorInterceptor,

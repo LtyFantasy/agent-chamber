@@ -40,8 +40,8 @@
  * mine 查询语义 —— 真实 PG 集成套件（v1.70 插件绑定推断底座）
  *
  * DB 目标 = 本地开发库 agent_chamber（docker-compose 默认参数，env 可覆盖）。
- * PG 不可达时整套降级跳过（warn 提示，各用例前置守卫 return）——保持 test:e2e
- * 在无库环境仍可全绿。
+ * PG 不可达时整支套件在收集期报 skipped（describeDb 判定）——test:e2e 在无库环境仍 exit 0，
+ * 但报告里这支计为 skipped，不是 passed。
  * 测试数据用 randomUUID 隔离，afterAll 按 id 硬删兜底清理（board/topic/member/participant）。
  */
 import { DataSource, In } from 'typeorm';
@@ -64,15 +64,8 @@ import { DocSpaceMember } from '../src/database/entities/doc-space-member.entity
 import { AccessQueryService, AccessQueryStore } from '../src/common/services/access-query.service';
 import { OwnerProxyService } from '../src/common/services/owner-proxy.service';
 import type { UnifiedActor } from '../src/common/types/actor.types';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 固定测试 actor（creator_id 无 FK，可安全用哨兵 uuid；前缀不与业务 uuid 冲突） */
 const TEST_PREFIX = '00000000-0000-4000-8000-';
@@ -84,12 +77,11 @@ const ownedAgentId = `${TEST_PREFIX}a0000000a004`;
 const actor: UnifiedActor = { id: actorId, type: ActorType.HUMAN };
 const admin: UnifiedActor = { id: adminId, type: ActorType.HUMAN, role: UserRole.ADMIN };
 
-describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
+describeDb('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   let ds: DataSource;
   let service: AccessQueryService;
   let store: AsyncLocalStorage<Map<string, Promise<string[] | null>>>;
   let ownerProxyStub: { getOwnedAgentIds: jest.Mock; isOwnerProxy: jest.Mock };
-  let dbAvailable = false;
 
   // 播种的 board/topic id（randomUUID 隔离，afterAll 按 id 清理）
   const boardIds: string[] = [];
@@ -104,13 +96,7 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[mine-query e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     const boardRepo = ds.getRepository(Board);
     const topicRepo = ds.getRepository(Topic);
@@ -222,8 +208,6 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   });
 
   it('boards: open 板存在但 actor 非成员 → mine=true 不返回、缺省仍返回（真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     const accessible = await service.getAccessibleBoardIds(actor);
     const mine = await service.getMyBoardIds(actor);
 
@@ -239,8 +223,6 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   });
 
   it('boards: owner-proxy 名下 agent 创建的板在 mine 的 creator 路径命中（真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     ownerProxyStub.getOwnedAgentIds.mockResolvedValue([ownedAgentId]);
     try {
       const mine = await service.getMyBoardIds(actor);
@@ -251,8 +233,6 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   });
 
   it('boards: admin 求 mine 收缩为 creator+member，不返回 null 白名单（真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     // 缺省 admin = null（全放行，行为不变）
     expect(await service.getAccessibleBoardIds(admin)).toBeNull();
     // mine: admin 也只是 creator/member 身份 → open-only 板不在其中
@@ -263,8 +243,6 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   });
 
   it('topics: open 题存在但 actor 非参与者 → mine=true 不返回、缺省仍返回（真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     const accessible = await service.getAccessibleTopicIds(actor);
     const mine = await service.getMyTopicIds(actor);
 
@@ -279,8 +257,6 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   });
 
   it('topics: owner-proxy 名下 agent 创建的题在 mine 的 creator 路径命中（真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     ownerProxyStub.getOwnedAgentIds.mockResolvedValue([ownedAgentId]);
     try {
       const mine = await service.getMyTopicIds(actor);
@@ -291,8 +267,6 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   });
 
   it('topics: admin 求 mine 收缩为 creator+participant，不返回 null 白名单（真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     expect(await service.getAccessibleTopicIds(admin)).toBeNull();
     const mine = await service.getMyTopicIds(admin);
     expect(mine).not.toBeNull();
@@ -301,8 +275,6 @@ describe('mine 查询语义 — 真实 PG 集成（v1.70）', () => {
   });
 
   it('缓存隔离：同一请求 ctx 内 default 与 mine 不串键（mine 仍排除 open-only，真实 PG）', async () => {
-    if (!dbAvailable) return;
-
     await store.run(new Map(), async () => {
       const accessible = await service.getAccessibleBoardIds(actor);
       const mine = await service.getMyBoardIds(actor);

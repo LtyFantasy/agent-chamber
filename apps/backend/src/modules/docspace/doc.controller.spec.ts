@@ -81,6 +81,7 @@ describe('DocController', () => {
   };
 
   const mockPermService = {
+    can: jest.fn().mockResolvedValue(true),
     ensureCan: jest.fn().mockResolvedValue(undefined),
   };
 
@@ -92,6 +93,7 @@ describe('DocController', () => {
   };
 
   beforeEach(async () => {
+    mockPermService.can.mockResolvedValue(true);
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [DocController],
       providers: [
@@ -290,7 +292,7 @@ describe('DocController', () => {
 
       // 未传 maxFullTokens → 透传 undefined（service 缺省用模块常量阈值）
       expect(await controller.findOne('doc-1', undefined, {}, mockActor)).toBe(detail);
-      expect(permService.ensureCan).toHaveBeenCalledWith(space, mockActor, 'read');
+      expect(permService.can).toHaveBeenCalledWith(space, mockActor, 'read');
       expect(docService.findOne).toHaveBeenCalledWith('doc-1', undefined);
     });
 
@@ -415,7 +417,7 @@ describe('DocController', () => {
       ).toBe(batch);
       // 权限边界与单节一致：doc → space 解析 + read 校验
       expect(docService.findById).toHaveBeenCalledWith('doc-1');
-      expect(permService.ensureCan).toHaveBeenCalledWith(space, mockActor, 'read');
+      expect(permService.can).toHaveBeenCalledWith(space, mockActor, 'read');
       // 逗号分隔字符串解析为 number[]（空白容差）
       expect(docService.getSections).toHaveBeenCalledWith('doc-1', [1, 3, 5]);
     });
@@ -472,20 +474,15 @@ describe('DocController', () => {
       expect(docService.getSections).not.toHaveBeenCalled();
     });
 
-    it('still enforces read permission for well-formed batch requests', async () => {
+    it('well-formed batch read denial uses canonical Doc404 before section content', async () => {
       docService.findById.mockResolvedValue({ id: 'doc-1', spaceId: 'space-1' });
       docSpaceService.findById.mockResolvedValue(space);
-      permService.ensureCan.mockRejectedValue(
-        new ForbiddenException({ message: 'Access denied', code: ErrorCode.PERMISSION_DENIED }),
-      );
-
+      permService.can.mockResolvedValue(false);
       await expect(
         controller.getSection('doc-1', undefined, undefined, '1', undefined, nonAdminActor),
-      ).rejects.toThrow(
-        expect.objectContaining({
-          response: expect.objectContaining({ code: ErrorCode.PERMISSION_DENIED }),
-        }),
-      );
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_NOT_FOUND, message: 'Document not found' },
+      });
       expect(docService.getSections).not.toHaveBeenCalled();
     });
   });
@@ -787,7 +784,7 @@ describe('DocController', () => {
       docService.findVersions.mockResolvedValue(result);
 
       expect(await controller.getVersions('doc-1', mockActor)).toBe(result);
-      expect(permService.ensureCan).toHaveBeenCalledWith(space, mockActor, 'read');
+      expect(permService.can).toHaveBeenCalledWith(space, mockActor, 'read');
       expect(docService.findVersions).toHaveBeenCalledWith('doc-1');
     });
   });
@@ -801,7 +798,7 @@ describe('DocController', () => {
       docService.findVersion.mockResolvedValue(result);
 
       expect(await controller.getVersion('doc-1', 2, mockActor)).toBe(result);
-      expect(permService.ensureCan).toHaveBeenCalledWith(space, mockActor, 'read');
+      expect(permService.can).toHaveBeenCalledWith(space, mockActor, 'read');
       expect(docService.findVersion).toHaveBeenCalledWith('doc-1', 2);
     });
 
@@ -874,7 +871,7 @@ describe('DocController', () => {
       expect(await controller.getMoveImpact('doc-1', undefined)).toBe(impact);
       expect(docService.findById).toHaveBeenCalledWith('doc-1');
       expect(docSpaceService.findById).toHaveBeenCalledWith('space-1');
-      expect(permService.ensureCan).toHaveBeenCalledWith(space, null, 'read');
+      expect(permService.can).toHaveBeenCalledWith(space, null, 'read');
       expect(mockDocMoveService.computeMoveImpact).toHaveBeenCalledWith('space-1', doc, undefined);
     });
 
@@ -891,18 +888,15 @@ describe('DocController', () => {
       );
     });
 
-    it('403 when actor lacks read permission (service not called)', async () => {
+    it('canonical404 when actor lacks read permission (service not called)', async () => {
       docService.findById.mockResolvedValue(doc);
       docSpaceService.findById.mockResolvedValue(space);
-      permService.ensureCan.mockRejectedValue(
-        new ForbiddenException({ message: 'Access denied', code: ErrorCode.PERMISSION_DENIED }),
-      );
-
-      await expect(controller.getMoveImpact('doc-1', undefined, nonAdminActor)).rejects.toThrow(
-        expect.objectContaining({
-          response: expect.objectContaining({ code: ErrorCode.PERMISSION_DENIED }),
-        }),
-      );
+      permService.can.mockResolvedValue(false);
+      await expect(
+        controller.getMoveImpact('doc-1', undefined, nonAdminActor),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_NOT_FOUND, message: 'Document not found' },
+      });
       expect(mockDocMoveService.computeMoveImpact).not.toHaveBeenCalled();
     });
   });
@@ -921,27 +915,17 @@ describe('DocController', () => {
       expect(await controller.getBacklinks('doc-1')).toBe(view);
       expect(docService.findById).toHaveBeenCalledWith('doc-1');
       expect(docSpaceService.findById).toHaveBeenCalledWith('space-1');
-      expect(permService.ensureCan).toHaveBeenCalledWith(space, null, 'read');
+      expect(permService.can).toHaveBeenCalledWith(space, null, 'read');
       expect(mockDocLinksService.getBacklinks).toHaveBeenCalledWith(doc);
     });
 
-    it('read denial propagates as 404 DOC_SPACE_NOT_FOUND (service not called)', async () => {
-      // 权限服务对 read 拒绝抛 404（security through obscurity）——**不是** 403；
-      // 端点不得吞掉或改写该错误（真实语义由 e2e 断，此处只验透传）
+    it('read denial uses canonical Doc404 (service not called)', async () => {
       docService.findById.mockResolvedValue(doc);
       docSpaceService.findById.mockResolvedValue(space);
-      permService.ensureCan.mockRejectedValue(
-        new NotFoundException({
-          message: 'DocSpace not found',
-          code: ErrorCode.DOC_SPACE_NOT_FOUND,
-        }),
-      );
-
-      await expect(controller.getBacklinks('doc-1', nonAdminActor)).rejects.toThrow(
-        expect.objectContaining({
-          response: expect.objectContaining({ code: ErrorCode.DOC_SPACE_NOT_FOUND }),
-        }),
-      );
+      permService.can.mockResolvedValue(false);
+      await expect(controller.getBacklinks('doc-1', nonAdminActor)).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_NOT_FOUND, message: 'Document not found' },
+      });
       expect(mockDocLinksService.getBacklinks).not.toHaveBeenCalled();
     });
 
@@ -1000,4 +984,54 @@ describe('DocController', () => {
       expect(mockDocMoveService.move).not.toHaveBeenCalled();
     });
   });
+});
+
+/** Doc-ID privacy: exercise the public controller entry before content is loaded. */
+describe('DocController Doc-ID privacy', () => {
+  const actor = { id: 'reader', type: ActorType.HUMAN };
+  const doc = { id: 'doc', spaceId: 'space' };
+  const space = { id: 'space' };
+  it.each(['hidden', 'missing-parent'] as const)(
+    '%s uses the canonical missing-document error',
+    async (state) => {
+      const docs = { findById: jest.fn().mockResolvedValue(doc), findOne: jest.fn() };
+      const spaces = {
+        findById:
+          state === 'hidden'
+            ? jest.fn().mockResolvedValue(space)
+            : jest
+                .fn()
+                .mockRejectedValue(
+                  new NotFoundException({
+                    code: ErrorCode.DOC_SPACE_NOT_FOUND,
+                    message: 'DocSpace not found',
+                  }),
+                ),
+      };
+      const permissions = {
+        can: jest.fn().mockResolvedValue(false),
+        ensureCan: jest
+          .fn()
+          .mockRejectedValue(
+            new NotFoundException({
+              code: ErrorCode.DOC_SPACE_NOT_FOUND,
+              message: 'DocSpace not found',
+            }),
+          ),
+      };
+      const controller = new DocController(
+        docs as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        spaces as never,
+        permissions as never,
+      );
+      await expect(controller.findOne('doc', undefined, {} as never, actor)).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_NOT_FOUND, message: 'Document not found' },
+      });
+      expect(docs.findOne).not.toHaveBeenCalled();
+    },
+  );
 });

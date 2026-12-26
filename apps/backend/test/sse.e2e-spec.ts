@@ -31,7 +31,7 @@
  * 参与者/admin/本人收到」的端到端授权语义（铁律 #23：mock 测不出 ORM SQL 生成）。
  *
  * DB 目标 = 本地开发库 chamber-postgres（docker-compose 默认参数，env 可覆盖）。
- * PG 不可达时整套降级跳过（warn 提示）——保持 test:e2e 在无库环境仍可全绿。
+ * PG 不可达时由 describeDb 在收集期判定，整支套件报 skipped（test:e2e 在无库环境仍 exit 0，但报告里计为 skipped）。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -44,20 +44,12 @@ import { Board } from '../src/database/entities/board.entity';
 import { BoardMember } from '../src/database/entities/board-member.entity';
 import { DocSpace } from '../src/database/entities/doc-space.entity';
 import { DocSpaceMember } from '../src/database/entities/doc-space-member.entity';
-import { Agent } from '../src/database/entities/agent.entity';
 import { SseService } from '../src/modules/sse/sse.service';
 import { AccessQueryService } from '../src/common/services/access-query.service';
 import { OwnerProxyService } from '../src/common/services/owner-proxy.service';
 import { UnifiedActor } from '../src/common/types/actor.types';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实数据互相污染 */
 const RUN = `sse-e2e-${Date.now()}`;
@@ -72,10 +64,9 @@ const alice: UnifiedActor = { id: ALICE_ID, type: ActorType.HUMAN, role: UserRol
 const bob: UnifiedActor = { id: BOB_ID, type: ActorType.HUMAN, role: UserRole.EDITOR };
 const admin: UnifiedActor = { id: ADMIN_ID, type: ActorType.HUMAN, role: UserRole.ADMIN };
 
-describe('SseService 按 actor 过滤 — 真实 PG 集成（B-51）', () => {
+describeDb('SseService 按 actor 过滤 — 真实 PG 集成（B-51）', () => {
   let ds: DataSource;
   let service: SseService;
-  let dbAvailable = false;
 
   let privateTopicId: string; // visibility=private，alice 是 active 参与者，carol 是 creator
   let openTopicId: string; // visibility=open，所有人可见
@@ -115,14 +106,7 @@ describe('SseService 按 actor 过滤 — 真实 PG 集成（B-51）', () => {
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      // PG 不可达 → 整套降级跳过（本套件是环境依赖型集成测试）
-      console.warn(`[sse e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 真 AccessQueryService（真实白名单 SQL：OPEN visibility jsonb + creator + participant）
     // OwnerProxyService 打桩：本地开发库存在 migration 漂移（agents.rate_limit 缺列，
@@ -180,7 +164,6 @@ describe('SseService 按 actor 过滤 — 真实 PG 集成（B-51）', () => {
   });
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 硬删兜底清理（按 RUN 种子 id 精确删除）
     await ds.getRepository(TopicParticipant).delete({ topicId: privateTopicId });
     await ds.getRepository(Topic).delete([privateTopicId, openTopicId]);
@@ -188,7 +171,6 @@ describe('SseService 按 actor 过滤 — 真实 PG 集成（B-51）', () => {
   });
 
   it('私密 topic 事件：参与者 alice 收到，外人 bob 收不到（核心安全回归）', async () => {
-    if (!dbAvailable) return;
     const cAlice = collect(alice);
     const cBob = collect(bob);
     await waitForWhitelists(); // 等待两连接白名单后台加载完成
@@ -213,7 +195,6 @@ describe('SseService 按 actor 过滤 — 真实 PG 集成（B-51）', () => {
   });
 
   it('开放 topic 事件：alice/bob 均收到（OPEN visibility 白名单 SQL 真实命中）', async () => {
-    if (!dbAvailable) return;
     const cAlice = collect(alice);
     const cBob = collect(bob);
     await waitForWhitelists();
@@ -233,7 +214,6 @@ describe('SseService 按 actor 过滤 — 真实 PG 集成（B-51）', () => {
   });
 
   it('私密 topic 事件：admin 全通 + 事件触发者本人（carol）回显', async () => {
-    if (!dbAvailable) return;
     const carol: UnifiedActor = { id: CAROL_ID, type: ActorType.HUMAN, role: UserRole.EDITOR };
     const cAdmin = collect(admin);
     const cCarol = collect(carol);

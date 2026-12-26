@@ -36,7 +36,7 @@ describe('DocService', () => {
   let boardRepo: jest.Mocked<Repository<Board>>;
   // v1.63.0 幂等 repo mock：本套件不测幂等路径（e2e 覆盖），仅防构造参数缺失
   let idempotencyRepo: jest.Mocked<Partial<Repository<IdempotencyRecord>>>;
-  let eventService: { create: jest.Mock };
+  let eventService: { create: jest.Mock; persist: jest.Mock; publish: jest.Mock };
   let routeHealthService: { recheckSpace: jest.Mock };
   // Diagram IR v1 渲染门 mock：diagram 分支用例在 beforeEach/具体用例里设置返回值
   let diagramRenderer: { validateAndRender: jest.Mock };
@@ -155,13 +155,23 @@ describe('DocService', () => {
     // Transaction mock: by default just invokes the callback with a simple manager
     mockTransaction = jest.fn((fn: any) =>
       fn({
-        getRepository: jest.fn((entity: unknown) => ({
-          save: jest.fn((x: any) => Promise.resolve(x)),
-          create: jest.fn((x: any) => x),
-          createQueryBuilder: jest.fn(() =>
-            entity === Doc ? createDocTransactionQueryBuilder() : createMockQueryBuilder([], 0),
-          ),
-        })),
+        getRepository: jest.fn((entity: unknown) =>
+          entity === DocSpace
+            ? docSpaceRepo
+            : entity === Board
+              ? boardRepo
+              : {
+                  save: jest.fn((x: any) =>
+                    Promise.resolve(entity === Doc && !x.id ? { ...x, id: 'doc-new' } : x),
+                  ),
+                  create: jest.fn((x: any) => x),
+                  createQueryBuilder: jest.fn(() =>
+                    entity === Doc
+                      ? createDocTransactionQueryBuilder()
+                      : createMockQueryBuilder([], 0),
+                  ),
+                },
+        ),
       }),
     );
 
@@ -175,6 +185,8 @@ describe('DocService', () => {
         transaction: mockTransaction as any,
         // findTree folders total 子查询 COUNT 走 manager QB（无主 FROM，见 service 注释）
         createQueryBuilder: jest.fn(() => createMockQueryBuilder([], 0)),
+        // findOrphans 走 manager.query 裸 SQL（route 引用集 + 文档集两次查询）
+        query: jest.fn(),
       },
     } as unknown as jest.Mocked<Repository<Doc>>;
 
@@ -223,6 +235,8 @@ describe('DocService', () => {
 
     eventService = {
       create: jest.fn().mockResolvedValue({}),
+      persist: jest.fn(async (_manager, event) => event),
+      publish: jest.fn(),
     };
 
     routeHealthService = {
@@ -622,27 +636,16 @@ describe('DocService', () => {
       };
       (docSpaceRepo.createQueryBuilder as jest.Mock).mockReturnValue(spaceQb);
 
-      const createdDoc = makeDoc({ id: 'doc-new', path: 'docs/test.md', title: 'Test Doc' });
-      mockTransaction.mockResolvedValue({
-        doc: createdDoc,
-        assembled: { ...createdDoc, created: true },
-      });
-
-      await service.upsert('space-1', dto);
-
-      expect(eventService.create).toHaveBeenCalledWith({
+      await service.upsert('space-1', { ...dto, title: 'Test Doc' });
+      expect(eventService.persist).toHaveBeenCalledTimes(1);
+      expect(eventService.publish).toHaveBeenCalledWith({
         eventType: EventType.DOC_CREATED,
         resourceType: 'doc',
         resourceId: 'doc-new',
         actorId: undefined,
         topicId: 'topic-1',
         boardId: undefined,
-        payload: {
-          spaceId: 'space-1',
-          docId: 'doc-new',
-          path: 'docs/test.md',
-          title: createdDoc.title,
-        },
+        payload: { spaceId: 'space-1', docId: 'doc-new', path: 'docs/test.md', title: 'Test Doc' },
       });
     });
 
@@ -660,27 +663,16 @@ describe('DocService', () => {
       };
       (docSpaceRepo.createQueryBuilder as jest.Mock).mockReturnValue(spaceQb);
 
-      const updatedDoc = makeDoc({ sectionCount: 3, tokenEstimate: 150, contentHash: 'newhash' });
-      mockTransaction.mockResolvedValue({
-        doc: updatedDoc,
-        assembled: { ...updatedDoc, created: false },
-      });
-
-      await service.upsert('space-1', dto);
-
-      expect(eventService.create).toHaveBeenCalledWith({
+      await service.upsert('space-1', { ...dto, title: 'Test Doc' });
+      expect(eventService.persist).toHaveBeenCalledTimes(1);
+      expect(eventService.publish).toHaveBeenCalledWith({
         eventType: EventType.DOC_UPDATED,
         resourceType: 'doc',
         resourceId: 'doc-1',
         actorId: undefined,
         topicId: 'topic-1',
         boardId: undefined,
-        payload: {
-          spaceId: 'space-1',
-          docId: 'doc-1',
-          path: 'docs/test.md',
-          title: updatedDoc.title,
-        },
+        payload: { spaceId: 'space-1', docId: 'doc-1', path: 'docs/test.md', title: 'Test Doc' },
       });
     });
 
@@ -699,7 +691,8 @@ describe('DocService', () => {
 
       expect(result.unchanged).toBe(true);
       // No event emitted because contentHash matches
-      expect(eventService.create).not.toHaveBeenCalled();
+      expect(eventService.persist).not.toHaveBeenCalled();
+      expect(eventService.publish).not.toHaveBeenCalled();
     });
 
     // ─── 批次 C1：route health 异步重检触发（plan §7-C1）──────────────
@@ -1399,7 +1392,7 @@ describe('DocService', () => {
     it('**23505 并发败者出口的 item 不触发凭证扫描**（评审 P2-1；同用例内带对照组）', async () => {
       const upsertSpy = jest.spyOn(service, 'upsert');
       upsertSpy
-        // 败者：status 仍是 'updated'（created:false），**只有 concurrentWinner 能区分**
+        // 单项未写入，批量投影必须保留失败事实。
         .mockResolvedValueOnce({
           id: 'winner-doc',
           path: 'docs/lost.md',
@@ -1422,8 +1415,9 @@ describe('DocService', () => {
         { ...baseDto, path: 'docs/ok.md', content: 'winner-content' },
       ]);
 
-      // 状态面无法区分两者（都是 updated/created）——门控必须靠 concurrentWinner
-      expect(result.results.map((item) => item.status)).toEqual(['updated', 'created']);
+      expect(result.results.map((item) => item.status)).toEqual(['failed', 'created']);
+      expect(result.results[0].error?.code).toBe(ErrorCode.DOC_CONTENT_CONFLICT);
+      expect(result.summary).toMatchObject({ failed: 1, created: 1, updated: 0 });
       // **只有真正写入的那条被扫**，且 resourceId 是本条自己的 docId（不是别人的）
       expect(emitCredentialScanFactIfHit).toHaveBeenCalledTimes(1);
       expect(emitCredentialScanFactIfHit).toHaveBeenCalledWith('winner-content', {
@@ -4086,6 +4080,8 @@ describe('DocService', () => {
         fn({
           getRepository: (entity: unknown) => {
             if (entity === Doc) return txDoc;
+            if (entity === DocSpace) return docSpaceRepo;
+            if (entity === Board) return boardRepo;
             if (entity === DocSection) return txSections;
             if (entity === DocVersion) return txVersions;
             if (entity === IdempotencyRecord) return txIdempotency;
@@ -4117,6 +4113,63 @@ describe('DocService', () => {
       htmlBytes: 10,
       htmlSha256: 'fixture',
     };
+
+    it('content 模式在行锁内继承最近一次人工策展，普通 upsert 仍可推导', async () => {
+      const fresh = makeDoc({
+        contentHash: 'before',
+        title: '交接短标题',
+        summary: '由协作者整理的摘要',
+        tags: ['handoff'],
+        categoryId: 'review',
+        docType: 'guide',
+      });
+      const { txDoc, lockQb } = arrange(fresh, { title: '旧标题', summary: '旧摘要' });
+      await service.upsert('space-1', {
+        ...input,
+        writeMode: 'content',
+        expectedContentHash: 'before',
+      });
+      expect(lockQb.setLock).toHaveBeenCalledWith('pessimistic_write');
+      expect(txDoc.save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '交接短标题',
+          summary: '由协作者整理的摘要',
+          tags: ['handoff'],
+          categoryId: 'review',
+          docType: 'guide',
+          contentHash: contentHash(),
+        }),
+      );
+    });
+
+    it('create 发现已存在的相同正文也拒绝，不能退化为 unchanged', async () => {
+      const { txDoc } = arrange(makeDoc({ contentHash: contentHash() }), {
+        contentHash: contentHash(),
+      });
+      await expect(
+        service.upsert('space-1', { ...input, writeMode: 'create' }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_CONTENT_CONFLICT },
+      });
+      expect(txDoc.save).not.toHaveBeenCalled();
+    });
+
+    it('create 预读后发生唯一键冲突必须返回 409', async () => {
+      const empty = createMockQueryBuilder([], 0);
+      const winner = createMockQueryBuilder([makeDoc({ contentHash: 'winner' })], 1);
+      docRepo.createQueryBuilder
+        .mockReset()
+        .mockReturnValueOnce(empty)
+        .mockReturnValueOnce(empty)
+        .mockReturnValue(winner);
+      mockTransaction.mockRejectedValue({ code: '23505', constraint: 'uq_docs_space_id_path' });
+      await expect(
+        service.upsert('space-1', { ...input, writeMode: 'create' }),
+      ).rejects.toMatchObject({
+        response: { code: ErrorCode.DOC_CONTENT_CONFLICT, data: { currentContentHash: 'winner' } },
+      });
+      expect(mockTransaction).toHaveBeenCalledTimes(1);
+    });
 
     it('prepared diagram becoming Markdown rejects before destructive writes', async () => {
       const fx = arrange(makeDoc({ docType: 'note' }), { docType: 'diagram' });
@@ -4170,7 +4223,7 @@ describe('DocService', () => {
       expect(auditRepo.save).toHaveBeenCalledWith(
         expect.objectContaining({ newData: { path: input.path, title: 'Fresh IR title' } }),
       );
-      expect(eventService.create).toHaveBeenCalledWith(
+      expect(eventService.publish).toHaveBeenCalledWith(
         expect.objectContaining({ payload: expect.objectContaining({ title: 'Fresh IR title' }) }),
       );
     });
@@ -4198,7 +4251,7 @@ describe('DocService', () => {
       });
       expect(fx.txDoc.save).not.toHaveBeenCalled();
       expect(fx.txVersions.save).not.toHaveBeenCalled();
-      expect(eventService.create).not.toHaveBeenCalled();
+      expect(eventService.publish).not.toHaveBeenCalled();
     });
 
     it.each([undefined, 'before'])(
@@ -4252,7 +4305,7 @@ describe('DocService', () => {
         expect(fx.sectionQb.execute).not.toHaveBeenCalled();
         expect(fx.txDoc.save).not.toHaveBeenCalled();
         expect(fx.txVersions.save).not.toHaveBeenCalled();
-        expect(eventService.create).not.toHaveBeenCalled();
+        expect(eventService.publish).not.toHaveBeenCalled();
       },
     );
 
@@ -4298,7 +4351,7 @@ describe('DocService', () => {
         expect(auditRepo.save).toHaveBeenCalledWith(
           expect.objectContaining({ newData: { path: input.path, title: 'Fresh curated title' } }),
         );
-        expect(eventService.create).toHaveBeenCalledWith(
+        expect(eventService.publish).toHaveBeenCalledWith(
           expect.objectContaining({
             payload: expect.objectContaining({ title: 'Fresh curated title' }),
           }),
@@ -4353,7 +4406,7 @@ describe('DocService', () => {
         expect(fx.txVersions.save).not.toHaveBeenCalled();
         expect(hints).not.toHaveBeenCalled();
         expect(auditRepo.save).not.toHaveBeenCalled();
-        expect(eventService.create).not.toHaveBeenCalled();
+        expect(eventService.publish).not.toHaveBeenCalled();
         expect(routeHealthService.recheckSpace).not.toHaveBeenCalled();
         expect(idempotencyRepo.save).not.toHaveBeenCalled();
         if (withKey)
@@ -4386,7 +4439,7 @@ describe('DocService', () => {
       const result = await service.upsert('space-1', { ...input, forceRechunk: true });
       expect(result.rechunked).toBe(sameFresh ? true : undefined);
       expect(fx.txVersions.save).toHaveBeenCalledTimes(sameFresh ? 0 : 1);
-      const event = eventService.create.mock.calls[0][0];
+      const event = eventService.publish.mock.calls[0][0];
       expect(event.payload.rechunked).toBe(sameFresh ? true : undefined);
     });
   });
@@ -5704,6 +5757,93 @@ describe('DocService', () => {
       const plainDetail = await service.findOne('doc-1');
       expect(plainDetail.diagram).toBeUndefined();
       expect(plainDetail.diagramType).toBeNull();
+    });
+  });
+
+  /**
+   * B0601 M-b：findOrphans 的 clamp 收敛（`Math.max(page,1)` / `Math.min(Math.max(pageSize,1),100)`
+   * → `normalizePagination`）。
+   *
+   * ⚠️ 本面响应是专属 `OrphanDocsResponse`（items/total/page/pageSize + appliedFilters/stats），
+   * **不是**标准 7 键信封——因此只收敛 clamp，不接 buildPaginatedResponse。
+   * 形状守卫用 `Object.keys(result)` 钉住：多出 totalPages/hasNext/hasPrev 即红。
+   */
+  describe('findOrphans（四态 clamp 收敛，响应形状不动）', () => {
+    /** 造 N 篇文档：全部未挂路由 ⇒ 全部是 orphan（可见集 = 全集） */
+    function makeOrphanDocs(count: number) {
+      return Array.from({ length: count }, (_, i) => ({
+        id: `doc-${i + 1}`,
+        path: `docs/doc-${String(i + 1).padStart(2, '0')}.md`,
+        title: `Doc ${i + 1}`,
+        docType: 'guide',
+        categorySlug: null,
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      }));
+    }
+
+    /** 两次 manager.query：① doc_routes（空 ⇒ 无 routed）② 文档集 */
+    function mockOrphanQueries(count: number) {
+      const docs = makeOrphanDocs(count);
+      const query = docRepo.manager.query as unknown as jest.Mock;
+      query.mockReset();
+      query.mockResolvedValueOnce([]);
+      query.mockResolvedValueOnce(docs);
+      return docs;
+    }
+
+    it.each([
+      { name: 'total=0', page: 1, pageSize: 10, total: 0, expectedItems: 0 },
+      { name: 'page=1', page: 1, pageSize: 10, total: 25, expectedItems: 10 },
+      { name: 'page=totalPages', page: 3, pageSize: 10, total: 25, expectedItems: 5 },
+      { name: 'page>totalPages', page: 9, pageSize: 10, total: 25, expectedItems: 0 },
+    ])(
+      '四态：$name → items 切片与 page/pageSize 回显逐字段等价',
+      async ({ page, pageSize, total, expectedItems }) => {
+        mockOrphanQueries(total);
+
+        const result = await service.findOrphans('space-1', null, { page, pageSize });
+
+        expect(result.items).toHaveLength(expectedItems);
+        expect(result.total).toBe(total);
+        expect(result.page).toBe(page);
+        expect(result.pageSize).toBe(pageSize);
+        // 首项验证切片起点（path ASC 全序 ⇒ 页间稳定）
+        if (expectedItems > 0) {
+          expect(result.items[0].path).toBe(
+            `docs/doc-${String((page - 1) * pageSize + 1).padStart(2, '0')}.md`,
+          );
+        }
+        // 形状守卫：本面**不得**出现标准 7 键信封的 totalPages/hasNext/hasPrev
+        expect(Object.keys(result).sort()).toEqual([
+          'appliedFilters',
+          'items',
+          'page',
+          'pageSize',
+          'stats',
+          'total',
+        ]);
+      },
+    );
+
+    it('clamp（DTO 已拦，Service 直调兜底）：page=0→1、pageSize=0→1、pageSize=101→100', async () => {
+      const cases = [
+        { input: { page: 0, pageSize: 0 }, expected: { page: 1, pageSize: 1, items: 1 } },
+        { input: { page: 0, pageSize: 101 }, expected: { page: 1, pageSize: 100, items: 5 } },
+        { input: { page: 3, pageSize: 101 }, expected: { page: 3, pageSize: 100, items: 0 } },
+      ];
+      for (const { input, expected } of cases) {
+        mockOrphanQueries(5);
+
+        const result = await service.findOrphans('space-1', null, input);
+
+        expect({
+          page: result.page,
+          pageSize: result.pageSize,
+          items: result.items.length,
+        }).toEqual(expected);
+        // 分页窗口与回显同源：起点 = (实效 page - 1) × 实效 pageSize
+        expect(result.total).toBe(5);
+      }
     });
   });
 });

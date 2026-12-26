@@ -357,6 +357,10 @@ export function memorySourceRefForbidden(index: number, sourceRefId: string): Fo
  * ⚠️ 白名单式：只允许诊断标识（**绝不含正文/理由/凭据**）——响应体与日志都会长期留存。
  */
 export interface MemoryFailureData {
+  /** Current execution accompanies actionable 409/503 results. */
+  currentExecution?: import('./dto/memory-contract').MemoryCurrentExecution;
+  /** Non-sensitive proof failure category, never a foreign operation ID. */
+  reformReason?: string;
   /** 引擎错误码（Hument `error.code`） */
   engineCode?: string;
   /** 相关账本行 id（消费方据此查详情或 retry） */
@@ -585,6 +589,24 @@ export const MEMORY_HINT = {
    * 非终态：续跑**本行**（`POST /memory/nominations/:id/retry`）。
    * ⚠️ 不是"同 key 重发"——同 `clientRequestId` 的 POST 只会回放已有结果，永不推进引擎 job。
    */
+  /** Exact parent has not received operational acknowledgement; no child admission. */
+  REFORM_ACK_REQUIRED: 'reform_ack_required',
+  /** Canonical source/admission ownership cannot be proven; stop and escalate. */
+  REFORM_OWNER_UNPROVEN: 'reform_owner_unproven',
+  /** Existing pending operation needs explicit cost confirmation to reuse its stable key. */
+  REFORM_CONFIRMATION_REQUIRED: 'reform_confirmation_required',
+  /** Receipt/read evidence is inconsistent; preserve history and stop admission. */
+  REFORM_EVIDENCE_INVALID: 'reform_evidence_invalid',
+  /** Explicit rejected-parent execution requires a separately confirmed potential Provider cost. */
+  RETRY_REJECTED_CONFIRMATION_REQUIRED: 'retry_rejected_confirmation_required',
+  /** Request mode contradicts the immutable parent kind; never admit under another mode. */
+  EXPLICIT_RETRY_MODE_MISMATCH: 'explicit_retry_mode_mismatch',
+  /** The source is not an eligible original unknown/rejected nomination parent. */
+  EXPLICIT_RETRY_PARENT_INELIGIBLE: 'explicit_retry_parent_ineligible',
+  /** Parent inspection failed before an operation/key or child was reserved. */
+  EXPLICIT_RETRY_PREPARE_FAILED: 'explicit_retry_prepare_failed',
+  /** An existing child rejected: stop, preserve history and never create a grandchild. */
+  EXPLICIT_RETRY_CHILD_REJECTED: 'explicit_retry_child_rejected',
   SAME_KEY_RESEND: 'same_key_resend',
   /** 请求未到达：续跑本行安全（同 key 重发同样只回放，见上） */
   NOT_DELIVERED_RESEND: 'not_delivered_resend',
@@ -667,26 +689,26 @@ function conflictText(
   if (cause === 'prefix_unresolved') {
     if (flow === 'correction') {
       return (
-        'The engine has this namespace FENCED for scope + workspace + actor: either an earlier ' +
-        'nomination is STILL IN FLIGHT, or an earlier one ended terminal (rejected/unknown) ' +
-        'without a recovery receipt. This CORRECTION row was WITHDRAWN and the old claim is still ' +
-        'current — retrying this row is a dead end. (1) If an earlier nomination was in flight, ' +
-        'wait one round and start a NEW correction with a NEW clientRequestId. (2) If it still ' +
-        'returns 409 prefix_unresolved, the blocker did not settle on its own and only the engine ' +
-        'operator can settle it: report project id + the withdrawn ledger row ' +
-        `${ledgerId} + the time you observed the 409. Do not change the key, do not switch ` +
-        'projects, and do not replay in a loop.'
+        'An unsettled terminal job in this scope + workspace + actor namespace prefix blocks admission. ' +
+        'Normal pending/claimed/provider_inflight/no_material/proposed/committing jobs are execution dependencies, ' +
+        'not admission fences. Terminal state names alone are not settlement proof: the Hub validates ' +
+        'settlement, dead-letter, or recovery lineage before treating the prefix as resolved. ' +
+        'This CORRECTION row was WITHDRAWN and the old claim is still current; retrying this row ' +
+        'cannot resume it. Report project id + withdrawn ledger row ' +
+        `${ledgerId} + the observed 409 time to the operator. After the prefix is resolved, start ` +
+        'a NEW correction with a NEW clientRequestId. Do not switch projects or loop resubmissions ' +
+        'to bypass the fence.'
       );
     }
     return (
-      'The engine has this namespace FENCED for scope + workspace + actor: either an earlier ' +
-      'nomination is STILL IN FLIGHT, or an earlier one ended terminal (rejected/unknown) without ' +
-      'a recovery receipt. No new nomination can be admitted until it settles. (1) Wait one ' +
-      'round, then resume THIS row with POST /memory/nominations/:id/retry — an in-flight blocker ' +
-      'usually settles by itself. (2) If it still answers 409 prefix_unresolved, the blocker did ' +
-      'not settle on its own: only the engine operator can settle it. Report project id + ledger ' +
-      `row ${ledgerId} + the time you observed the 409. Do not change the key, do not switch ` +
-      'projects, and do not replay in a loop.'
+      'An unsettled terminal job in this scope + workspace + actor namespace prefix blocks admission. ' +
+      'Normal pending/claimed/provider_inflight/no_material/proposed/committing jobs are execution dependencies, ' +
+      'not admission fences. Terminal state names alone are not settlement proof: the Hub validates ' +
+      'settlement, dead-letter, or recovery lineage before treating the prefix as resolved. ' +
+      'Read this ledger row and report project id + ledger row ' +
+      `${ledgerId} + the observed 409 time to the operator for prefix inspection. After the prefix ` +
+      'is resolved, resume THIS row with POST /memory/nominations/:id/retry and follow its required ' +
+      'mode/cost confirmation. Do not change the key, switch projects, or replay in a loop.'
     );
   }
 
@@ -775,13 +797,13 @@ function rejectedText(flow: FormationHintFlow, ledgerId: string): string {
     );
   }
   return (
-    'The engine REJECTED this nomination (terminal; admission is content-addressed, so the same ' +
-    'content replays the rejection instantly). Do NOT retry with the same key, do NOT replay the ' +
-    'same content with a new clientRequestId, and do NOT reword the claim to dodge de-duplication. ' +
-    "data.engineDiagnostics (when present) carries the engine's own evidence — " +
-    'engineReasonCode / errorDetail / failureClass — as EVIDENCE ONLY; the action is still ' +
-    `owner/Hub recovery. Report project id + ledger row ${ledgerId} + the time you observed the ` +
-    'failure to the operator.'
+    'The engine REJECTED this original nomination. Ordinary continue only collects the same terminal ' +
+    'result; it does not execute the Provider again. For a provider_rejected parent, explicitly request its sole new child with ' +
+    `POST /memory/nominations/${ledgerId}/retry with {"mode":"retry_rejected","confirmPotentialProviderCost":true}. ` +
+    'This can incur new Provider cost and does not certify admission eligibility: the Hub transaction ' +
+    'checks the original producer/source, settled rejection, no local mutation, prefix and quota. ' +
+    'Keep the original rejection and unknown fees; do not acknowledge/skip it as an unknown job, ' +
+    'change clientRequestId, reword it or submit a new nomination to bypass its history.'
   );
 }
 
@@ -858,7 +880,10 @@ export function buildFormationHint(input: {
     case 'rejected':
       return {
         hint: rejectedText(flow, ledger),
-        hintCode: MEMORY_HINT.REJECTED_HUB_MANUAL,
+        hintCode:
+          flow === 'correction'
+            ? MEMORY_HINT.REJECTED_HUB_MANUAL
+            : MEMORY_HINT.RETRY_REJECTED_CONFIRMATION_REQUIRED,
       };
     case 'conflict':
       return {
@@ -878,8 +903,8 @@ export function buildFormationHint(input: {
           input.recoveryPath === 'same_key_resend'
             ? `No receipt from the engine — it MAY already have been recorded. ${RETRY_ROW_ACTION} ` +
               `Ledger row: ${ledger}.`
-            : `Engine outcome unknown and NOT recoverable from Chamber (client timeout / ` +
-              `provider_outcome_unknown). Do not blind-retry — read the ledger row: ${ledger}.`,
+            : `Engine outcome unknown (client timeout / provider_outcome_unknown). Do not blind-retry. ` +
+              `Read the ledger row: ${ledger}; exact operational acknowledgement and an explicit cost-confirmed reform may be required. Legacy rows need original admission ownership proof.`,
         hintCode: MEMORY_HINT.OUTCOME_UNKNOWN,
       };
     case 'failed': {

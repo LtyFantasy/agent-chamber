@@ -4,14 +4,14 @@
  * =============================================================================
  * [功能概念]
  *   - Memory 引擎端口的**唯一真联网实现**：Chamber ↔ Hument Hub（HTTP，loopback，≤90s）
- *     **十三个端点**：六个写/读动词（nominations / nominations-inspect / memory-inspect /
+ *     六个写/读动词（nominations / nominations-inspect / memory-inspect /
  *     recalls / memory-corrections / memory-corrections-inspect）+ 五个投影读面
  *     （alpha.5 的 memory-views graph / memories/:id / memories/:id/history/:resolution /
  *     memories/:id/representations/:rid + alpha.6 的 memories/:id/relations + alpha.19 的
- *     /v1/usage/summary|trace，均 GET）
+ *     /v1/usage/summary|trace，均 GET），另有 actor_private 群目录与群详情
  *
  * [代码职责]
- *   - `HUMENT_ROUTES`：十三端点路径单源（合同事实源 = Hument `contracts/openapi/hument-v1.yaml`）
+ *   - `HUMENT_ROUTES`：端点路径单源（合同事实源 = Hument `contracts/openapi/hument-v1.yaml`）
  *   - `requestJson`：**唯一的 HTTP 传输原语**（POST/GET 共用；超时 + 错误分类 + never-throw）；
  *     `postJson` 只是它的薄委托（见 [关键不变量]）
  *   - 固定 header 装配：写动词 `Content-Type: application/json`（逐字）/ `Idempotency-Key`
@@ -28,8 +28,9 @@
  *   - 主文档: 实现方案 `catwoman-blade-wolfsbane.md` §3 MemoryEngine 端口与三态（固定 header /
  *     错误体解析不丢 / 超时不等式 / `mode:"manual"` / `temporal_context` 一期不发送 / 响应拍平）
  *     ⚠️ **闭环缺口（已知）**：方案未上 DocSpace，coder D 批次落线上 `docs/spec.md`。
- *   - 合同事实源（只读）: Hument 仓 `contracts/openapi/hument-v1.yaml`（十三端点的 parameters/
+ *   - 合同事实源（只读）: Hument 仓 `contracts/openapi/hument-v1.yaml`（端点的 parameters/
  *     requestBody/响应码）+ `contracts/schema/*.schema.json`（字段名/必填/上限）
+ *   - 群读取: Hument DocSpace `architecture/feedback17-binding-memory-projections.md`「群目录、图上的成员归属与群详情」
  *
  * [关键不变量]
  *   - **never-throw**：一切失败都落 `{ok:false, failure}`（timeout / unreachable / http /
@@ -71,12 +72,17 @@
  *   - **超时判别先于一切**：`TimeoutError`（`AbortSignal.timeout` 在 Node 22 的名称）与
  *     `AbortError` 都判 `timeout`；**fetch 阶段与 body 读阶段同口径**（body 读阶段超时若记成
  *     unreachable，会把"客户端先放弃"误报成"Hub 没起来"）。
+ *   - **Recall 新交付不可降级**：存在 `privacy_delivery` / item `disclosure` 时校验对象与 string
+ *     body（空串合法）；畸形新合同走 `invalid_response`，不能退回 legacy 冻结正文。
+ *     权威合同: 线上 `docs/api-definition.md` §19.14 / §19.17（Memory 召回与信任框）。
  *   - **2xx 但体破损 ⇒ `invalid_response`**：Hument 合同 `additionalProperties:false`，
  *     缺 required 字段（如 `nomination_id` / `recall_id`）说明回执不可信——**绝不猜字段**
  *     （猜出来的是假事实，§7 默认行 → unknown）。
  *   - **读面五端点整族逐字透传**：本文件的 `normalizeMemoryGraphView` 等五个归一化**只判
  *     "缺关键容器 ⇒ null"**，既不逐字段校验（那是与合同竞速的第二个漂移面），也**返回原对象**
  *     （重建对象 = 丢掉一个平台没有认知的字段）。详见 memory-engine.interface.ts 的 view 段。
+ *   - **群字段单独收口**：确认 workspace/actor/scope 回声，群目录、群详情及图归属只提取必要 ID
+ *     与服务端游标；群名、文本和证据均不进入平台可投影对象。服务层逐项应用项目和来源权限。
  *   - **本层不认识项目/权限**：`target` 原样进 header/body；没有任何"引擎自己找 workspace"的分支。
  *     读面的 `scope` 恒 `actor_private`（本层填死，调用方不给）。
  *   - **零新依赖**：Node 22 全局 `fetch` + `AbortSignal.timeout` + `URLSearchParams` +
@@ -131,6 +137,11 @@ import type {
   HumentMemoryAnchor,
   HumentMemoryDetail,
   HumentMemoryGraphView,
+  HumentMemoryGroupDirectory,
+  HumentMemoryGroupDirectoryQuery,
+  HumentMemoryGroupMembership,
+  HumentMemoryGroupView,
+  HumentMemoryGroupViewQuery,
   HumentMemoryRelations,
   HumentMemoryRepresentation,
   HumentMemoryViewDetail,
@@ -156,6 +167,8 @@ import type {
   MemoryReadResult,
   MemoryRecallResult,
   NominateMemoryInput,
+  StoredAdmissionInput,
+  MemoryStoredAdmission,
   RecallMemoryInput,
 } from './memory-engine.interface';
 
@@ -169,6 +182,10 @@ export const HUMENT_ROUTES = {
   nominations: '/v1/memory/nominations',
   /** 提名 inspect（POST；**只读**，不推进 job；header：诊断头，**无** Idempotency-Key） */
   nominationsInspect: '/v1/memory/nominations/inspect',
+  /** Explicit child admission, with an independent durable operation key. */
+  nominationsRetry: '/v1/memory/nominations/retry',
+  /** Exact Job inspection; read-only and without schema/idempotency header. */
+  formationInspect: '/v1/memory/formation/inspect',
   /** 记忆详情（POST；`readMemory`；只读，无幂等键） */
   memoryInspect: '/v1/memory/inspect',
   /** 召回（POST；header：每次新 uuid 的 Idempotency-Key） */
@@ -179,6 +196,10 @@ export const HUMENT_ROUTES = {
   correctionsInspect: '/v1/memory-corrections/inspect',
   /** 记忆关系图投影（**GET**；只读；无幂等键无诊断头） */
   memoryViewsGraph: '/v1/memory-views/graph',
+  /** 群目录及群详情（GET；由引擎解析 actor_private binding）。 */
+  memoryViewsGroups: '/v1/memory-views/groups',
+  memoryViewsGroup: (groupId: string): string =>
+    `/v1/memory-views/groups/${encodeURIComponent(groupId)}`,
   /**
    * 单条记忆的分节详情 + 五槽分辨率阶梯（**GET**；只读）。
    *
@@ -246,7 +267,9 @@ export const HUMENT_IDEMPOTENCY_HEADER = 'Idempotency-Key';
 export const HUMENT_NOMINATION_SCHEMA_VERSION = 'hument-memory-nomination-v1';
 
 /** 提名 inspect 请求体 `schema_version`（合同 const） */
-export const HUMENT_NOMINATION_INSPECT_SCHEMA_VERSION = 'hument-memory-nomination-inspect-v1';
+/** Submit/retry response contract excludes inspection views. */
+export const HUMENT_NOMINATION_RESPONSE_SCHEMA_VERSION = 'hument-memory-nomination-response-v1';
+export const HUMENT_NOMINATION_INSPECT_SCHEMA_VERSION = 'hument-memory-nomination-inspect-v2';
 
 /** 提名意图（合同 const；Hument 用它区分提名来源） */
 export const HUMENT_NOMINATION_INTENT = 'remember';
@@ -551,6 +574,41 @@ export class HumentEngine implements MemoryEngine {
     this.timeoutMs = settings.timeoutMs;
   }
 
+  /** Deployment identity excludes credential references and request-specific values. */
+  get namespace(): string {
+    return `hument:${this.baseUrl}`;
+  }
+
+  /** Explicit child admission uses the original producer and a previously persisted key. */
+  async reformNomination(
+    target: MemoryEngineTarget,
+    input: { nominationId: string; operationKey: string },
+  ): Promise<MemoryEngineResult<MemoryNominationResult>> {
+    return this.postJson(
+      HUMENT_ROUTES.nominationsRetry,
+      {
+        [HUMENT_CREDENTIAL_HEADER]: target.credentialRef,
+        [HUMENT_IDEMPOTENCY_HEADER]: input.operationKey,
+        [HUMENT_DIAGNOSTICS_HEADER]: HUMENT_DIAGNOSTICS_VALUE,
+      },
+      { schema_version: 'hument-memory-nomination-retry-v1', nomination_id: input.nominationId },
+      normalizeNominationResult,
+    );
+  }
+
+  /** No recover/reform operations are exposed: operational acknowledgement remains separate. */
+  async inspectFormation(
+    target: MemoryEngineTarget,
+    jobId: string,
+  ): Promise<MemoryEngineResult<Record<string, unknown>>> {
+    return this.postJson(
+      HUMENT_ROUTES.formationInspect,
+      { [HUMENT_CREDENTIAL_HEADER]: target.credentialRef },
+      { job_id: jobId },
+      (parsed) => (typeof parsed.job_id === 'string' ? parsed : null),
+    );
+  }
+
   /**
    * 提交提名（幂等键 = `chamber-<账本id>`；诊断头固定发送）。
    *
@@ -611,7 +669,38 @@ export class HumentEngine implements MemoryEngine {
       HUMENT_ROUTES.nominationsInspect,
       headers,
       body,
-      normalizeNominationResult,
+      normalizeCurrentNominationResult,
+    );
+  }
+
+  /** Read original admission with exactly the original business payload; no write idempotency header. */
+  async inspectStoredAdmission(
+    target: MemoryEngineTarget,
+    input: StoredAdmissionInput,
+  ): Promise<MemoryEngineResult<MemoryStoredAdmission>> {
+    const expected: Record<string, unknown> = {
+      intent: HUMENT_NOMINATION_INTENT,
+      category: input.category,
+      content: input.content,
+      rationale: input.rationale,
+    };
+    // Match nominate's omission, ordering and multiplicity; temporal/privacy were never sent.
+    if (input.sourceLocators.length) expected.source_locators = input.sourceLocators;
+    return this.postJson(
+      HUMENT_ROUTES.nominationsInspect,
+      {
+        [HUMENT_CREDENTIAL_HEADER]: target.credentialRef,
+        [HUMENT_DIAGNOSTICS_HEADER]: HUMENT_DIAGNOSTICS_VALUE,
+      },
+      {
+        schema_version: HUMENT_NOMINATION_INSPECT_SCHEMA_VERSION,
+        // Preserve target constraints, so a misdirected credential fails as producer configuration, not a false missing-key result.
+        workspace_id: target.workspaceId,
+        actor_id: target.actorId,
+        idempotency_key: buildNominationIdempotencyKey(input.ledgerId),
+        expected_payload: expected,
+      },
+      normalizeStoredAdmission,
     );
   }
 
@@ -769,7 +858,48 @@ export class HumentEngine implements MemoryEngine {
         },
         headers: this.viewHeaders(target),
       },
-      normalizeMemoryGraphView,
+      (parsed) => normalizeMemoryGraphView(parsed, target),
+    );
+  }
+
+  /** 读取待授权的群目录。Hub 的目录游标仅由服务端持有。 */
+  async getGroupDirectory(
+    target: MemoryEngineTarget,
+    query: HumentMemoryGroupDirectoryQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupDirectory>> {
+    return this.requestJson(
+      {
+        method: 'GET',
+        route: HUMENT_ROUTES.memoryViewsGroups,
+        query: {
+          ...this.viewScopeQuery(target),
+          group_limit: query.group_limit,
+          cursor: query.cursor,
+        },
+        headers: this.viewHeaders(target),
+      },
+      (parsed) => normalizeMemoryGroupDirectory(parsed, target),
+    );
+  }
+
+  /** 读取群的待授权成员和更正头。两者是独立的权限判据。 */
+  async getGroupView(
+    target: MemoryEngineTarget,
+    groupId: string,
+    query: HumentMemoryGroupViewQuery,
+  ): Promise<MemoryEngineResult<HumentMemoryGroupView>> {
+    return this.requestJson(
+      {
+        method: 'GET',
+        route: HUMENT_ROUTES.memoryViewsGroup(groupId),
+        query: {
+          ...this.viewScopeQuery(target),
+          member_limit: query.member_limit,
+          member_cursor: query.member_cursor,
+        },
+        headers: this.viewHeaders(target),
+      },
+      (parsed) => normalizeMemoryGroupView(parsed, target, groupId),
     );
   }
 
@@ -1386,6 +1516,20 @@ function normalizeNominationResult(
   parsed: Record<string, unknown>,
   requestId: string | undefined,
 ): MemoryNominationResult | null {
+  if (
+    parsed.schema_version !== HUMENT_NOMINATION_RESPONSE_SCHEMA_VERSION ||
+    'view' in parsed ||
+    'redaction' in parsed
+  )
+    return null;
+  return normalizeNominationFields(parsed, requestId);
+}
+
+/** Shared field projection does not decide whether an observation proves original admission. */
+function normalizeNominationFields(
+  parsed: Record<string, unknown>,
+  requestId: string | undefined,
+): MemoryNominationResult | null {
   const engineNominationId = asNonEmptyString(parsed.nomination_id);
   if (!engineNominationId) return null;
 
@@ -1397,6 +1541,29 @@ function normalizeNominationResult(
 
   return {
     engineNominationId,
+    jobId: asNonEmptyString(parsed.job_id),
+    // Preserve only published bounded receipt evidence. Missing booleans stay missing.
+    admissionEvidence: Object.fromEntries(
+      [
+        'schema_version',
+        'nomination_id',
+        'canonical_nomination_id',
+        'job_id',
+        'event_id',
+        'duplicate',
+        'replay',
+        'accepted',
+        'durable',
+        'source_locators',
+        'source_state',
+        'content_digest',
+        'source_created_at',
+        'admitted_at',
+        'retry_of_nomination_id',
+      ]
+        .filter((key) => Object.prototype.hasOwnProperty.call(parsed, key))
+        .map((key) => [key, parsed[key]]),
+    ),
     canonicalNominationId: asNonEmptyString(parsed.canonical_nomination_id),
     duplicate: asBoolean(parsed.duplicate) === true,
     jobState: asNonEmptyString(parsed.job_state),
@@ -1415,11 +1582,123 @@ function normalizeNominationResult(
   };
 }
 
+/** Current projection is flat v2, with the unchanged v1 redaction label. */
+function normalizeCurrentNominationResult(
+  parsed: Record<string, unknown>,
+  requestId: string | undefined,
+): MemoryNominationResult | null {
+  if (
+    parsed.schema_version !== 'hument-memory-nomination-inspect-response-v2' ||
+    parsed.view !== 'current_projection' ||
+    parsed.redaction !== 'nomination-inspect-v1'
+  )
+    return null;
+  const value = normalizeNominationFields(parsed, requestId);
+  if (!value) return null;
+  value.currentEvidence = value.admissionEvidence;
+  delete value.admissionEvidence;
+  return value;
+}
+
+/** Strict proof decoder; false payload_matches remains a successful healthy lookup. */
+function normalizeStoredAdmission(parsed: Record<string, unknown>): MemoryStoredAdmission | null {
+  if (
+    parsed.schema_version !== 'hument-memory-nomination-inspect-response-v2' ||
+    parsed.view !== 'stored_admission' ||
+    Object.keys(parsed).some((key) => !['schema_version', 'view', 'stored_admission'].includes(key))
+  )
+    return null;
+  return decodeStoredAdmissionProof(parsed.stored_admission);
+}
+
+/** Validate persisted native proofs with the same field gates used at the HTTP boundary. */
+export function decodeStoredAdmissionProof(proof: unknown): MemoryStoredAdmission | null {
+  if (
+    !isRecord(proof) ||
+    proof.schema_version !== 'hument-memory-nomination-stored-admission-v1' ||
+    typeof proof.admission_kind !== 'string' ||
+    !['canonical', 'alias'].includes(proof.admission_kind) ||
+    typeof proof.payload_matches !== 'boolean'
+  )
+    return null;
+  const token = (value: unknown): value is string =>
+    typeof value === 'string' && value.length > 0 && value.length <= 128;
+  if (
+    Object.keys(proof).some(
+      (key) =>
+        ![
+          'schema_version',
+          'nomination_id',
+          'canonical_nomination_id',
+          'admission_kind',
+          'retry_of_nomination_id',
+          'payload_digest',
+          'content_digest',
+          'created_at',
+          'payload_matches',
+          'producer',
+        ].includes(key),
+    )
+  )
+    return null;
+  const producer = proof.producer;
+  if (
+    !['nomination_id', 'canonical_nomination_id'].every((key) => token(proof[key])) ||
+    !['payload_digest', 'content_digest'].every(
+      (key) => typeof proof[key] === 'string' && /^[a-f0-9]{64}$/.test(proof[key] as string),
+    ) ||
+    typeof proof.created_at !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T/.test(proof.created_at) ||
+    !Number.isFinite(Date.parse(proof.created_at)) ||
+    ('retry_of_nomination_id' in proof && !token(proof.retry_of_nomination_id))
+  )
+    return null;
+  if (
+    !isRecord(producer) ||
+    ![
+      'binding_id',
+      'namespace_id',
+      'workspace_id',
+      'actor_id',
+      'scope',
+      'adapter',
+      'adapter_version',
+    ].every((key) => token(producer[key])) ||
+    producer.scope !== 'actor_private' ||
+    Object.keys(producer).some(
+      (key) =>
+        ![
+          'binding_id',
+          'namespace_id',
+          'workspace_id',
+          'actor_id',
+          'scope',
+          'adapter',
+          'adapter_version',
+        ].includes(key),
+    )
+  )
+    return null;
+  return proof as unknown as MemoryStoredAdmission;
+}
+
 /** 召回结果归一化（顶层归一 + items/trace 合同镜像透传） */
 function normalizeRecallResult(parsed: Record<string, unknown>): MemoryRecallResult | null {
   const recallId = asNonEmptyString(parsed.recall_id);
   // `items` / `trace` 都是合同 required：缺任一即回执不可信（绝不当作"零结果"）
   if (!recallId || !Array.isArray(parsed.items) || !isRecord(parsed.trace)) return null;
+
+  // 字段存在性是新旧合同分界：null/false/数组也表示畸形新合同，绝不能当作 legacy。
+  const hasPrivacyDelivery = Object.prototype.hasOwnProperty.call(parsed, 'privacy_delivery');
+  if (hasPrivacyDelivery && !isRecord(parsed.privacy_delivery)) return null;
+  for (const item of parsed.items) {
+    if (isRecord(item) && Object.prototype.hasOwnProperty.call(item, 'disclosure')) {
+      // withheld 的空串是有效交付；不要用非空串/真值校验，否则会恢复敏感冻结原文。
+      if (!isRecord(item.disclosure) || typeof item.body !== 'string') return null;
+    } else if (hasPrivacyDelivery) {
+      return null;
+    }
+  }
 
   const trace = parsed.trace;
   return {
@@ -1455,6 +1734,7 @@ function normalizeReadMemoryResult(parsed: Record<string, unknown>): MemoryReadR
     representations: parsed.representations as HumentMemoryRepresentation[],
     anchors: parsed.anchors as HumentMemoryAnchor[],
     partial: asBoolean(parsed.partial) === true,
+    partialExplicit: parsed.partial === false,
   };
 }
 
@@ -1465,17 +1745,112 @@ function normalizeReadMemoryResult(parsed: Record<string, unknown>): MemoryReadR
 // 不逐字段校验（那会把合同新增可选字段变成平台侧硬失败）。`additionalProperties:false` 的
 // 形状正确性由**引擎**保证，平台多一层逐字段校验 = 多一处与合同竞速的漂移面。
 // 返回的是**原对象**（不是重建的对象）：重建一次就丢掉了一个"没有平台认知的字段"。
-// ⚠️ **唯一例外**：relations 多判一层 `advisories[].cases` 是数组——因为**服务层要重建它**
+// ⚠️ relations 多判一层 `advisories[].cases` 是数组——因为**服务层要重建它**
 // （逐 case 来源过滤），缺它会抛 TypeError 变 500（见 `normalizeMemoryRelations` 的论证）。
+// 群读取另做身份检查与逐字段投影，仅提供平台权限处理所需的字段。
 // ──────────────────────────────────────────────────────────────────────────
 
-/** graph 响应归一化：`nodes`/`edges` 是数组、两个 page 块与 budget 是对象、`snapshot_digest` 非空 */
-function normalizeMemoryGraphView(parsed: Record<string, unknown>): HumentMemoryGraphView | null {
+/** 群读面和图归属均须来自本次请求的私有 workspace/actor。 */
+function matchesGroupViewTarget(value: unknown, target: MemoryEngineTarget): boolean {
+  return (
+    isRecord(value) &&
+    value.workspace_id === target.workspaceId &&
+    value.actor_id === target.actorId &&
+    value.scope === HUMENT_VIEW_SCOPE
+  );
+}
+
+/** 群及成员 ID 与 Hub 的 domain.ValidateID 值域一致。 */
+function isGroupProjectionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
+}
+
+/** graph 保留旧载荷的兼容行为，群归属只取通过身份校验的原始记忆 ID。 */
+function normalizeMemoryGraphView(
+  parsed: Record<string, unknown>,
+  target: MemoryEngineTarget,
+): HumentMemoryGraphView | null {
   if (!asNonEmptyString(parsed.snapshot_digest)) return null;
   if (!Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) return null;
   if (!isRecord(parsed.node_page) || !isRecord(parsed.edge_page)) return null;
   if (!isRecord(parsed.budget)) return null;
-  return parsed as unknown as HumentMemoryGraphView;
+  const graph = parsed as unknown as HumentMemoryGraphView;
+  if (parsed.memberships === undefined) return graph;
+  if (!matchesGroupViewTarget(parsed.target, target) || !Array.isArray(parsed.memberships)) {
+    return null;
+  }
+
+  const memberships: HumentMemoryGroupMembership[] = [];
+  for (const item of parsed.memberships) {
+    if (
+      !isRecord(item) ||
+      !isGroupProjectionId(item.group_id) ||
+      !isGroupProjectionId(item.memory_id)
+    ) {
+      return null;
+    }
+    memberships.push({ group_id: item.group_id, memory_id: item.memory_id });
+  }
+  return { ...graph, memberships };
+}
+
+/** 目录中的名称、摘要引用、原始计数与快照均不属于 Chamber 的授权输出。 */
+function normalizeMemoryGroupDirectory(
+  parsed: Record<string, unknown>,
+  target: MemoryEngineTarget,
+): HumentMemoryGroupDirectory | null {
+  const page = parsed.group_page;
+  if (
+    parsed.schema_version !== 'memory-view-memory-groups-v1' ||
+    parsed.authority !== 'inspect_read' ||
+    !matchesGroupViewTarget(parsed.target, target) ||
+    !Array.isArray(parsed.groups) ||
+    !isRecord(page) ||
+    typeof page.next_cursor !== 'string' ||
+    page.next_cursor.length > 4096
+  )
+    return null;
+
+  const groups: HumentMemoryGroupDirectory['groups'] = [];
+  for (const item of parsed.groups) {
+    if (!isRecord(item) || !isGroupProjectionId(item.group_id)) return null;
+    groups.push({ group_id: item.group_id });
+  }
+  return { groups, group_page: { next_cursor: page.next_cursor } };
+}
+
+/** 群详情中的正文和证据缺少 Chamber 来源映射，传输层只提供成员权限判定所需的 ID。 */
+function normalizeMemoryGroupView(
+  parsed: Record<string, unknown>,
+  target: MemoryEngineTarget,
+  groupId: string,
+): HumentMemoryGroupView | null {
+  if (
+    parsed.group_id !== groupId ||
+    !matchesGroupViewTarget(parsed.target, target) ||
+    !Array.isArray(parsed.members) ||
+    (parsed.next_cursor !== undefined && typeof parsed.next_cursor !== 'string')
+  )
+    return null;
+
+  const members: HumentMemoryGroupView['members'] = [];
+  for (const item of parsed.members) {
+    if (
+      !isRecord(item) ||
+      !isGroupProjectionId(item.memory_id) ||
+      !isGroupProjectionId(item.current_head_memory_id)
+    )
+      return null;
+    members.push({
+      memory_id: item.memory_id,
+      current_head_memory_id: item.current_head_memory_id,
+    });
+  }
+  return {
+    group_id: groupId,
+    members,
+    ...(typeof parsed.next_cursor === 'string' && { next_cursor: parsed.next_cursor }),
+  };
 }
 
 /** detail 响应归一化：`memory.memory_id` 非空 + `sections` 三分块结构齐（ladder 恒 5 项） */

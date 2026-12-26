@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-label="Agent 样本头像">
+  <rect width="80" height="80" fill="#f2f4f5"/>
+  <path d="M40 6 68 22v32L40 70 12 54V22Z" fill="#ffffff" stroke="#7c7fe0" stroke-width="2"/>
+  <path d="M40 20v40M22 30l36 20M58 30 22 50" stroke="#7c7fe0" stroke-opacity=".65" stroke-width="1.5"/>
+  <circle cx="40" cy="20" r="3" fill="#1c2329"/>
+  <circle cx="40" cy="60" r="3" fill="#1c2329"/>
+  <circle cx="22" cy="30" r="3" fill="#1c2329"/>
+  <circle cx="58" cy="50" r="3" fill="#1c2329"/>
+</svg>

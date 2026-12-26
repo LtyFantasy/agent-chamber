@@ -28,6 +28,7 @@ describe('ExperienceController', () => {
     facets: jest.fn(),
     findOne: jest.fn(),
     recordFeedback: jest.fn(),
+    withdrawFeedback: jest.fn(),
     update: jest.fn(),
     reviewQuality: jest.fn(),
     remove: jest.fn(),
@@ -69,14 +70,15 @@ describe('ExperienceController', () => {
     return guards.map((g) => g?.name ?? g?.constructor?.name ?? '');
   }
 
-  /** 全部 14 个端点的方法名（少一个就是契约缺口） */
+  /** 全部 15 个端点的方法名（少一个就是契约缺口） */
   const ALL_ENDPOINTS = [
-    // 条目面（第一期 8）
+    // 条目面（第一期 8 + 反馈撤销 1）
     'create',
     'findAll',
     'facets',
     'findOne',
     'feedback',
+    'withdrawFeedback',
     'update',
     'reviewQuality',
     'remove',
@@ -98,7 +100,7 @@ describe('ExperienceController', () => {
     expect(Reflect.getMetadata(ROLES_KEY, ExperienceController)).toBeUndefined();
   });
 
-  it('全部 14 端点逐一声明 JwtOrApiKeyGuard（方法级，禁类级）', () => {
+  it('全部 15 端点逐一声明 JwtOrApiKeyGuard（方法级，禁类级）', () => {
     const proto = ExperienceController.prototype as unknown as Record<string, unknown>;
     for (const name of ALL_ENDPOINTS) {
       expect(guardNames(proto[name])).toEqual(['JwtOrApiKeyGuard']);
@@ -131,6 +133,16 @@ describe('ExperienceController', () => {
     // 声明顺序反了会被它抢先匹配（把 judgments 当成 :id 值撞 ParseUUIDPipe 400）
     expect(idx('backfillJudgments')).toBeLessThan(idx('findOne'));
     expect(idx('backfillJudgments')).toBeLessThan(idx('feedback'));
+    // `DELETE :id/feedback` 与 `DELETE :id` 段数不同本无冲突，仍按"更具体的路径在前"
+    // 统一声明（防未来路由形态变化时被 `:id` 抢先匹配）
+    expect(idx('withdrawFeedback')).toBeGreaterThan(-1);
+    expect(idx('withdrawFeedback')).toBeLessThan(idx('remove'));
+  });
+
+  it('反馈撤销显式声明 200（不是 204；响应体带三计数与 outcome=null）', () => {
+    expect(
+      Reflect.getMetadata('__httpCode__', ExperienceController.prototype.withdrawFeedback),
+    ).toBe(200);
   });
 
   // ─── 参数形态守卫 + 透传 ────────────────────────────────────────
@@ -161,7 +173,16 @@ describe('ExperienceController', () => {
   });
 
   it('findAll 契约形态（重复参数）放行并把 query/actor 原样透传 service', async () => {
-    const response = { items: [], total: 0, page: 1, pageSize: 20 };
+    // mock 应答按 7 键信封（B0801）：controller 只透传，不参与分页量计算
+    const response = {
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 0,
+      hasNext: false,
+      hasPrev: false,
+    };
     mockService.search.mockResolvedValue(response);
     const query = { signals: ['a'] } as QueryExperienceDto;
     const actor = { id: 'u', type: 'human' };
@@ -184,6 +205,7 @@ describe('ExperienceController', () => {
     mockService.facets.mockResolvedValue({ total: 0 });
     mockService.findOne.mockResolvedValue({ id });
     mockService.recordFeedback.mockResolvedValue({ experienceId: id });
+    mockService.withdrawFeedback.mockResolvedValue({ experienceId: id, outcome: null });
     mockService.update.mockResolvedValue({ id });
     mockService.reviewQuality.mockResolvedValue({ id, quality: 'verified' });
     mockService.remove.mockResolvedValue(undefined);
@@ -193,6 +215,7 @@ describe('ExperienceController', () => {
     await controller.facets(query, actor, { originalUrl: '/api/v1/experiences/facets' } as Request);
     await controller.findOne(id, actor);
     await controller.feedback(id, feedbackDto, actor);
+    await controller.withdrawFeedback(id, actor);
     await controller.update(id, updateDto, actor);
     await controller.reviewQuality(id, qualityDto, actor);
     await expect(controller.remove(id, actor)).resolves.toEqual({ deleted: true, id });
@@ -204,6 +227,7 @@ describe('ExperienceController', () => {
     // 第二期：详情也要身份（viewer 字段的服务端单源在 service）
     expect(mockService.findOne).toHaveBeenCalledWith(id, actor);
     expect(mockService.recordFeedback).toHaveBeenCalledWith(id, feedbackDto, actor);
+    expect(mockService.withdrawFeedback).toHaveBeenCalledWith(id, actor);
     expect(mockService.update).toHaveBeenCalledWith(id, updateDto, actor);
     expect(mockService.reviewQuality).toHaveBeenCalledWith(id, qualityDto, actor);
     expect(mockService.remove).toHaveBeenCalledWith(id, actor);
@@ -255,7 +279,7 @@ describe('ExperienceController', () => {
     expect(mockJudgmentService.listJudgments).toHaveBeenCalledWith(query, actor);
   });
 
-  it('全部 14 个端点都在（少一个就是契约缺口）', () => {
+  it('全部 15 个端点都在（少一个就是契约缺口）', () => {
     const proto = ExperienceController.prototype as unknown as Record<string, unknown>;
     for (const name of ALL_ENDPOINTS) {
       expect(typeof proto[name]).toBe('function');

@@ -16,11 +16,12 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './_temp-db';
 
-describe('cjk_unigram_text 黄金值（计划 §6 验收锚点）', () => {
+describeTempDb('cjk_unigram_text 黄金值（计划 §6 验收锚点）', () => {
   let handle: TempDbHandle;
   jest.setTimeout(300_000);
 
@@ -42,10 +43,9 @@ describe('cjk_unigram_text 黄金值（计划 §6 验收锚点）', () => {
    *   `token续`——计划 §2.1 已验修形态）⇒ 向量与查询双侧错位，批次 1 验收红线
    */
   it('① cjk_unigram_text(出境) = " 出  境 "（首尾空格 + 字间双空格）且 2 lexeme', async () => {
-    if (!handle.available) return;
-    const rows = (await handle.db?.query(
-      `SELECT cjk_unigram_text('出境') AS normalized`,
-    )) as { normalized: string }[];
+    const rows = (await handle.db?.query(`SELECT cjk_unigram_text('出境') AS normalized`)) as {
+      normalized: string;
+    }[];
     // 黄金字面量手写（禁止反推）：空格 出 空格 空格 境 空格
     expect(rows[0].normalized).toBe(' 出  境 ');
     expect(rows[0].normalized).toHaveLength(6);
@@ -65,7 +65,6 @@ describe('cjk_unigram_text 黄金值（计划 §6 验收锚点）', () => {
    *   数字全成删除集（实测 translate('A1B',…)= 'A1'），ASCII 标识符静默毁数据
    */
   it('② cjk_unigram_text(v1.85.0 X-API-Key) 原样返回；A1B 不被吞（translate 陷阱专防）', async () => {
-    if (!handle.available) return;
     const rows = (await handle.db?.query(
       `SELECT cjk_unigram_text('v1.85.0 X-API-Key') AS ascii_golden, cjk_unigram_text('A1B') AS a1b`,
     )) as { ascii_golden: string; a1b: string }[];
@@ -82,10 +81,9 @@ describe('cjk_unigram_text 黄金值（计划 §6 验收锚点）', () => {
    * - 失败含义: NULL 传播进触发器 ⇒ 行向量整体变 NULL，该节永不可检索且无报错
    */
   it('③ cjk_unigram_text(NULL) = 空串', async () => {
-    if (!handle.available) return;
-    const rows = (await handle.db?.query(
-      `SELECT cjk_unigram_text(NULL) AS normalized`,
-    )) as { normalized: string }[];
+    const rows = (await handle.db?.query(`SELECT cjk_unigram_text(NULL) AS normalized`)) as {
+      normalized: string;
+    }[];
     expect(rows[0].normalized).toBe('');
   });
 
@@ -99,7 +97,6 @@ describe('cjk_unigram_text 黄金值（计划 §6 验收锚点）', () => {
    *   形态不对称，裸查询 `1` 不命中
    */
   it('④ cjk_unigram_text(1️⃣) 归一后产裸 1 lexeme', async () => {
-    if (!handle.available) return;
     const rows = (await handle.db?.query(
       `SELECT lexeme FROM unnest(to_tsvector('simple', cjk_unigram_text('1️⃣'))) AS t(lexeme)`,
     )) as { lexeme: string }[];
@@ -117,7 +114,6 @@ describe('cjk_unigram_text 黄金值（计划 §6 验收锚点）', () => {
    *   永远停在旧算法，迁移自校验应该拦下的东西漏网
    */
   it('⑤ 函数 IMMUTABLE + 4 触发器函数体含 cjk_unigram_text(', async () => {
-    if (!handle.available) return;
     const volatility = (await handle.db?.query(
       `SELECT p.provolatile FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
        WHERE p.proname = 'cjk_unigram_text'`,

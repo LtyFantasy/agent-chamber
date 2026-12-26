@@ -3,7 +3,9 @@
  * AGENT-HOOK | 修改本文件前必读
  * =============================================================================
  * [设计文档]
+ *   - docs/api-definition.md §16.4（空间图例写与成员行锁）
  *   - 主文档: docs/architecture.md §7.2 (统一权限模型)
+ *   - 事务调用: docs/api-definition.md §7.11c 汇报关联文档（成员与 Owner 代理共用 manager）
  *   - 补充: docs/architecture.md §3.2 (DocSpace 模块), plan §1.8, plan §4.2
  *
  * [踩坑索引] (无历史踩坑，新建文件；v1.37 加 OWNER-PROXY 代理判定)
@@ -18,7 +20,7 @@
  */
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Repository } from 'typeorm';
 import { DocSpace } from '../../database/entities/doc-space.entity';
 import { DocSpaceMember } from '../../database/entities/doc-space-member.entity';
 import { UnifiedActor } from '../types/actor.types';
@@ -61,7 +63,12 @@ export class DocSpacePolicy {
   // 规则同步：AccessQueryService.computeAccessibleDocSpaceIds — 修改 read 权限条件时必须同步更新 access-query.service.ts
   // 规则同步（Notifications 二期剖面族）：AccessQueryService.resolveSpaceAccess / buildAccessProfile
   //   ——同一份 read 谓词的"按资源剖面"形态（通知双层判据），改 read 条件同样必须同步它
-  async can(actor: UnifiedActor | null, space: DocSpace, action: ResourceAction): Promise<boolean> {
+  async can(
+    actor: UnifiedActor | null,
+    space: DocSpace,
+    action: ResourceAction,
+    manager?: EntityManager,
+  ): Promise<boolean> {
     if (actor?.role === UserRole.ADMIN) return true;
 
     const visibility = await this.effectiveVisibility(space);
@@ -71,8 +78,12 @@ export class DocSpacePolicy {
     // 检查 doc_space_members 行：行存在即有权限（read=任意 role，write=editor）
     let memberRole: string | null = null;
     if (actor !== null) {
-      const member = await this.memberRepo.findOne({
+      // 汇报持有请求号和任务锁，权限复核不能再向连接池索取另一条连接。
+      const members = manager?.getRepository(DocSpaceMember) ?? this.memberRepo;
+      const member = await members.findOne({
         where: { spaceId: space.id, actorId: actor.id },
+        // 图例写入持有空间行锁，事务内再锁成员行，避免校验后、提交前编辑权被撤销。
+        ...(manager && action === 'write' ? { lock: { mode: 'pessimistic_read' as const } } : {}),
       });
       memberRole = member?.role ?? null;
     }
@@ -85,18 +96,19 @@ export class DocSpacePolicy {
       case 'read':
         // 短路：OPEN / 直接 creator / member 命中 → 不查 owner 代理
         if (visibility === Visibility.OPEN || isCreator || isMember) return true;
-        if (!isOwnerProxyCandidate(actor)) return false;
-        return this.ownerProxy.isOwnerProxy(space.creatorId, actor);
+        break;
       case 'write':
         if (isCreator || isEditor) return true;
-        if (!isOwnerProxyCandidate(actor)) return false;
-        return this.ownerProxy.isOwnerProxy(space.creatorId, actor);
+        break;
       case 'delete':
         if (isCreator) return true;
-        if (!isOwnerProxyCandidate(actor)) return false;
-        return this.ownerProxy.isOwnerProxy(space.creatorId, actor);
+        break;
       default:
         return false;
     }
+    if (!isOwnerProxyCandidate(actor)) return false;
+    return manager
+      ? this.ownerProxy.isOwnerProxy(space.creatorId, actor, manager)
+      : this.ownerProxy.isOwnerProxy(space.creatorId, actor);
   }
 }

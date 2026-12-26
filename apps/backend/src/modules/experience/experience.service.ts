@@ -4,12 +4,14 @@
  * =============================================================================
  * [功能概念]
  *   - 经验库（Experience Base）读写面：录入 / 检索三路融合 / 分面 / 详情 / 反馈计数联动 /
- *     编辑（乐观锁 + 回落）/ 质量终审 / 软删 / 零命中埋点 / **判定补跑（admin backfill）**
+ *     反馈撤销（tombstone）/ 编辑（乐观锁 + 回落）/ 质量终审 / 软删 / 零命中埋点 /
+ *     **判定补跑（admin backfill）**
  *
  * [代码职责]
  *   - 全部业务规则的执行点：归一化 → 闸门 → 限流 → 幂等 → 持久化 → 计数联动 → 审计
  *   - `baseQuery()` 是**列表/分面/词表三处查询口径的唯一收口**（软删 + 过期 + suspect）
- *   - 反馈计数三列与反馈行的**同事务原子迁移**（铁律 #18 不变量的守门人）
+ *   - 反馈计数三列与反馈行的**同事务原子迁移**（铁律 #18 不变量的守门人），
+ *     包含改判、撤销与重激活三条状态迁移
  *   - `backfillJudgments()` 是判别管线的**第三个调用点**（batch 编排，判权/互斥/计数在此）
  *
  * [权威文档]
@@ -17,6 +19,8 @@
  *     §8（匹配契约）/§9（观测）/§12（可选判别、缓存与日志）/§12.2（补跑）
  *   - 补充: 线上 DocSpace `docs/api-definition.md` §18 — 经验库端点与反馈不变量；
  *     §18.2/§18.7/§18.15 — 录入、编辑、补跑及错误码→消费者动作
+ *     （⚠️ §18.6 当前仅覆盖 POST 且仍写“不可回滚”；DELETE 撤销契约的代码单源 =
+ *     shared `ExperienceFeedbackWithdrawalResponse` + controller Swagger，线上文档待同步）
  *
  * [关键不变量]
  *   1. **匹配语义**：signals/domains 是 `&&` ANY-overlap（**禁 `= ANY`**，实测 Seq Scan
@@ -33,8 +37,8 @@
  *   6. **反馈计数三列与反馈行同事务**：单语句原子 UPDATE（**禁
  *      `repository.increment()`**——那会顶 `updated_at`，让"反馈"变成"内容更新"）、
  *      手写 `deleted_at IS NULL`、RETURNING 取终值；rowCount=0 → 13000
- *   7. **反馈不顶 `updated_at`**：反馈不是内容编辑，顶了会让 `sort=recent` 被反馈刷屏
- *      （该列刻意不进任何索引亦同源）
+ *   7. **反馈与撤销都不顶 `updated_at`**：反馈不是内容编辑，顶了会让 `sort=recent` 被反馈
+ *      刷屏（该列刻意不进任何索引亦同源）；`lastHelpedAt` 是历史水位，撤销**不回退**它
  *   8. **异常与日志不回显正文**：错误 message/审计载荷只出现 id、标题、字段名与计数，
  *      **永不出现 content 正文**。密钥闸门 400 只允许回显**字段路径**（`signals[0]` /
  *      `env.os`）与**模式类别名**，绝不回显命中 token 本体（不变量 #8 的红线）
@@ -48,10 +52,18 @@
  *   12. **判别专用准备 + evaluate 局部 fail-open**：provider=none 在专用 IO 前短路；
  *       内容四字段变化同业务事务清 judgment 缓存，元数据编辑保留；判别在提交后运行。
  *       业务重复提示/事务/正式 search-facets 字典/补跑选取与计数错误仍传播。
+ *   13. **撤销 tombstone 不删行**：`withdrawn_at` 非空 = 已撤销；幂等预检必须读到该行并把
+ *      **该行持有的最新 key** 判成 409/9002（重激活后行上 key 更新，更早 key 回到普通语义）。
+ *      重激活复用同一行（outcome + 新 key + withdrawn_at=NULL），
+ *      绝不插第二行；`alreadyRecorded` 只表示“存在**现行**反馈”，重激活不算改判。
+ *   14. **锁序统一 entry → feedback**：POST 与 DELETE 都先 `SELECT ... FOR UPDATE` 锁条目行，
+ *      再动反馈行。反过来（先锁 feedback 再锁 entry）与改判路径交叉会形成死锁窗口。
+ *   15. **详情与 PATCH 响应恒发 `viewerFeedbackOutcome`**：有现行反馈=outcome，
+ *      无/已撤销/actor=null → null；列表**永不下放**（避免每页 N+1）。
  *
  * [关联代码]
- *   - experience.controller.ts — 14 端点的守卫布局与原始查询串形态守卫
- *     （条目 8 + 成员 4 + 判断日志 1 + 判定补跑 1）
+ *   - experience.controller.ts — 15 端点的守卫布局与原始查询串形态守卫
+ *     （条目 9 + 成员 4 + 判断日志 1 + 判定补跑 1）
  *   - experience.constants.ts — 全部阈值/上限/闸门模式的单源
  *   - dto/*.dto.ts — 格式校验（本服务的所有入参都已过层 1）
  *   - common/services/idempotency.helper.ts — 录入幂等（**复用，禁内联分叉**）
@@ -121,6 +133,7 @@ import {
   type ExperienceFacetsResponse,
   type ExperienceFeedbackOutcome,
   type ExperienceFeedbackResponse,
+  type ExperienceFeedbackWithdrawalResponse,
   type ExperienceJudgmentsBackfillResponse,
   type ExperienceListResponse,
   type ExperienceQualityReviewResponse,
@@ -134,6 +147,7 @@ import {
 } from '@agent-chamber/shared';
 import { AuditAction } from '@agent-chamber/shared';
 import type { UnifiedActor } from '../../common/types/actor.types';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 import { compileQuery, type CompiledQuery } from '../../common/utils/search/tsquery-compiler';
 import {
   buildSearchSql,
@@ -637,12 +651,14 @@ export class ExperienceService {
     const profiles = await this.resolveEntryProfiles(items);
 
     return {
-      items: items.map((entry, index) =>
-        this.toSummary(entry, filters, rawScores[index], profiles),
+      // 7 键分页单源（B0801 契约收口）：extras 在 builder 之上追加，
+      // 因此 `hint` / `appliedFilters` / `availableDomains` 与本页数据同源不乱序
+      ...buildPaginatedResponse(
+        items.map((entry, index) => this.toSummary(entry, filters, rawScores[index], profiles)),
+        total,
+        page,
+        pageSize,
       ),
-      total,
-      page,
-      pageSize,
       ...(total === 0 ? { hint: EXPERIENCE_ZERO_HIT_HINT } : {}),
       appliedFilters: buildAppliedFilters(filters),
       availableDomains,
@@ -755,7 +771,9 @@ export class ExperienceService {
 
     const viewer = await this.members.evaluateReviewPermission(entry, actor);
     const profiles = await this.resolveEntryProfiles([entry]);
-    return this.toDetail(entry, viewer, profiles);
+    // 当前 actor 的现行反馈（一次点查；列表刻意不做，避免每页 N+1）
+    const viewerFeedbackOutcome = await this.resolveViewerFeedbackOutcome(entry.id, actor);
+    return this.toDetail(entry, viewer, profiles, viewerFeedbackOutcome);
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -768,11 +786,13 @@ export class ExperienceService {
    * 事务内流程（plan §1.2 不变量的执行点）：
    * ① `SELECT ... FOR UPDATE` 锁条目行 → 404（不存在/已软删）/ 409（已过期，反馈对
    *    过期条目没有意义）——行锁同时**串行化同一 entry 的并发反馈**，这是计数不丢的前提；
-   * ② 幂等键预检（同 actor 同 key）：同 entry 同 outcome → 重放（零写入）；同 key 不同
-   *    payload → 409/9002；
-   * ③ 去重仲裁行查既有反馈 → 计算显式状态迁移增量；
+   * ② 幂等键预检（同 actor 同 key）：**已撤销行也参与预检**——同 entry 同 outcome 且未撤销
+   *    → 重放（零写入）；该 key 正是已撤销行持有的**最新 key** / 不同 payload → 409/9002
+   *    （撤销期间不能重放，要重新反馈必须换新 key；重激活后更早 key 回到普通改判语义）；
+   * ③ 去重仲裁行查既有反馈 → 已撤销行视作「无现行反馈」计算显式状态迁移增量；
    * ④ 单语句原子 UPDATE（三列 + last_helped_at）+ RETURNING → rowCount=0 即 13000；
-   * ⑤ 写反馈行（新建 insert / 改判 update outcome）——与④同事务。
+   * ⑤ 写反馈行（新建 insert / 改判或重激活 update outcome + 新 key + withdrawn_at=NULL）
+   *    ——与④同事务。
    *
    * @param id 条目 UUID
    * @param dto outcome + 必填幂等键
@@ -815,10 +835,16 @@ export class ExperienceService {
         const feedbackRepo = manager.getRepository(ExperienceFeedback);
 
         // ② 幂等键预检（uq_experience_feedback_actor_key）
+        //    ⚠️ 必须看见 withdrawn 行（本表刻意不用 @DeleteDateColumn）：撤销期间该行持有的
+        //    **最新 key** 的 POST 不是重放，而是「已被消费的 key + 已撤销的反馈」→ 409/9002，
+        //    调用方必须换新 key；重激活后行上 key 更新，更早 key 回到普通改判语义。
         const sameKey = await feedbackRepo.findOne({
           where: { actorType: actor.type, actorId: actor.id, clientRequestId: dto.clientRequestId },
         });
         if (sameKey) {
+          if (sameKey.withdrawnAt) {
+            throw idempotencyKeyConflict(dto.clientRequestId, actor.id, 'withdrawn');
+          }
           if (sameKey.experienceId !== id || sameKey.outcome !== dto.outcome) {
             throw idempotencyKeyConflict(dto.clientRequestId, actor.id);
           }
@@ -838,7 +864,10 @@ export class ExperienceService {
         const existing = await feedbackRepo.findOne({
           where: { experienceId: id, actorType: actor.type, actorId: actor.id },
         });
-        const delta = feedbackDelta(existing?.outcome, dto.outcome);
+        // 已撤销行在计数语义上 = 无现行反馈（previous=undefined → 重激活按新增计），
+        // 但它仍占着 (entry, actor) 槽位，下面复用该行而不是插入第二行。
+        const previous = existing && !existing.withdrawnAt ? existing.outcome : undefined;
+        const delta = feedbackDelta(previous, dto.outcome);
 
         // ④ 单语句原子 UPDATE（禁 repository.increment：会顶 updated_at）+ RETURNING。
         //    刻意**不更新 updated_at**：反馈不是内容编辑，顶了会让 sort=recent 被反馈
@@ -865,19 +894,24 @@ export class ExperienceService {
         // rowCount=0（条目在锁定后被软删/硬删）→ 13000，绝不静默返回成功
         if (updated.length === 0) throw experienceNotFound(id);
 
-        // ⑤ 反馈行（新建 / 改判）
+        // ⑤ 反馈行（新建 / 改判 / 重激活）
         if (existing) {
           // **outcome 与 clientRequestId 一起更新**（M1 评审修订）：(entry, actor) 只有一个
           // 槽位，key 随**最新判决**走——若只改 outcome，新 key 永不落库，则该 key 的重放
           // 拿不到 `idempotentReplay`、换 outcome 再发不会 409（静默二次改判）、且同一 key
           // 还能被用到别的条目上（键空间失守）。双唯一的幂等分工因此只在首次判决成立。
           //
+          // **同一次写回清 withdrawnAt**（重激活）：tombstone 不删行，撤销后再反馈
+          // 复用同一行；若漏了这一步，行仍带 withdrawn_at，POST 返回成功但 GET 仍是 null。
+          //
           // 旧 key 之后的重放语义（明文接受）：表里已无该 key → 落入"找不到 key → 去重仲裁
           // 行（同 entry+actor）"路径 → outcome 相同即零增量幂等（alreadyRecorded=true），
           // 不同则是**再次改判**（这是正确语义：旧 key 的请求方确实在表达一个新判决）。
+          // ⚠️ 「只有最新判决 key 受保护」的范围刻意保留：K1→改判 K2→撤销→重放更早 K1
+          // 可按现行规则视为新判决，本批不把它改写成完整事件历史；**最新撤销 key 必须 409**。
           await feedbackRepo.update(
             { id: existing.id },
-            { outcome: dto.outcome, clientRequestId: dto.clientRequestId },
+            { outcome: dto.outcome, clientRequestId: dto.clientRequestId, withdrawnAt: null },
           );
         } else {
           await feedbackRepo.insert({
@@ -896,7 +930,8 @@ export class ExperienceService {
           helpedCount: Number(row.helped_count),
           notHelpfulCount: Number(row.not_helpful_count),
           distinctHelpedCount: Number(row.distinct_helped_count),
-          ...(existing ? { alreadyRecorded: true } : {}),
+          // 「已有现行反馈」才叫改判；已撤销行的重激活不算（它对消费方是新增反馈）
+          ...(previous !== undefined ? { alreadyRecorded: true } : {}),
         } satisfies ExperienceFeedbackResponse;
       });
     } catch (err: unknown) {
@@ -906,6 +941,107 @@ export class ExperienceService {
       }
       throw err;
     }
+  }
+
+  /**
+   * 撤销当前 actor 在该条目上的现行反馈（DELETE /experiences/:id/feedback）。
+   *
+   * 事务内流程（与 POST 共用 entry → feedback 锁序）：
+   * ① `SELECT ... FOR UPDATE` 锁条目行 → 404（不存在/已软删）。**刻意跳过过期拒绝**：
+   *    撤销是收回自己的数据，过期条目也应允许（POST 仍 409）。
+   * ② 单语句原子 `UPDATE experience_feedback SET withdrawn_at=now()
+   *    WHERE entry+actor+withdrawn_at IS NULL RETURNING outcome`：只有**实际撤销的行**
+   *    才驱动三列 −1；无行（从未反馈 / 重复撤销）→ 零扣减。
+   * ③ 有撤销行时，再单语句 UPDATE entries 三列（helped 撤 helped+distinct，not_helpful
+   *    撤 notHelpful）；保留 `deleted_at IS NULL` 守卫与 rowCount=0 → 13000。
+   *    **禁 repository.decrement / GREATEST 钳制 / 推进 updated_at**：计数非负由
+   *    「只有现行行能被撤销一次」+ 行锁串行化保证；钳制会掩盖状态机错误。
+   * ④ 无现行反馈时**直接返回锁内真实计数**（不写 entries，避免无意义的行版本）。
+   *
+   * `last_helped_at` 不回退（历史水位语义）；响应是事务提交时的计数，不承诺更强新鲜度。
+   *
+   * @param id 条目 UUID
+   * @param actor 当前调用者（只能撤销自己的反馈）
+   * @returns `{ experienceId, outcome: null, ...三计数 }`
+   * @throws NotFoundException 404/13000（条目不存在或已软删）
+   */
+  async withdrawFeedback(
+    id: string,
+    actor: UnifiedActor,
+  ): Promise<ExperienceFeedbackWithdrawalResponse> {
+    return this.dataSource.transaction(async (manager) => {
+      // ① 行锁（与 recordFeedback 第一句同形；锁序 entry → feedback）
+      const locked = (await manager.query(
+        `SELECT id, helped_count, not_helpful_count, distinct_helped_count
+           FROM experience_entries
+          WHERE id = $1 AND deleted_at IS NULL
+            FOR UPDATE`,
+        [id],
+      )) as {
+        id: string;
+        helped_count: number;
+        not_helpful_count: number;
+        distinct_helped_count: number;
+      }[];
+      const entry = locked[0];
+      if (!entry) throw experienceNotFound(id);
+
+      // ② tombstone 单语句：返回实际被撤销的行（重复撤销 → 空数组）
+      const withdrawn = normalizeUpdateReturning<{ outcome: ExperienceFeedbackOutcome }>(
+        await manager.query(
+          `UPDATE experience_feedback
+              SET withdrawn_at = now()
+            WHERE experience_id = $1 AND actor_type = $2 AND actor_id = $3
+              AND withdrawn_at IS NULL
+            RETURNING outcome`,
+          [id, actor.type, actor.id],
+        ),
+      );
+
+      if (withdrawn.length === 0) {
+        // 无现行反馈：锁内计数就是答案；不产生 entries 行版本
+        return {
+          experienceId: id,
+          outcome: null,
+          helpedCount: Number(entry.helped_count),
+          notHelpfulCount: Number(entry.not_helpful_count),
+          distinctHelpedCount: Number(entry.distinct_helped_count),
+        } satisfies ExperienceFeedbackWithdrawalResponse;
+      }
+
+      // ③ 只有实际撤销的行驱动计数 −1（一次撤销只可能命中一行：唯一约束）
+      const revokedOutcome = withdrawn[0].outcome;
+      const delta =
+        revokedOutcome === EXPERIENCE_FEEDBACK_OUTCOME.HELPED
+          ? { helped: -1, notHelpful: 0, distinctHelped: -1 }
+          : { helped: 0, notHelpful: -1, distinctHelped: 0 };
+      const updated = normalizeUpdateReturning<{
+        helped_count: number;
+        not_helpful_count: number;
+        distinct_helped_count: number;
+      }>(
+        await manager.query(
+          `UPDATE experience_entries
+              SET helped_count = helped_count + $2,
+                  not_helpful_count = not_helpful_count + $3,
+                  distinct_helped_count = distinct_helped_count + $4
+            WHERE id = $1 AND deleted_at IS NULL
+            RETURNING helped_count, not_helpful_count, distinct_helped_count`,
+          [id, delta.helped, delta.notHelpful, delta.distinctHelped],
+        ),
+      );
+      // rowCount=0（锁定后被软删/硬删）→ 13000，绝不静默返回成功
+      if (updated.length === 0) throw experienceNotFound(id);
+
+      const row = updated[0];
+      return {
+        experienceId: id,
+        outcome: null,
+        helpedCount: Number(row.helped_count),
+        notHelpfulCount: Number(row.not_helpful_count),
+        distinctHelpedCount: Number(row.distinct_helped_count),
+      } satisfies ExperienceFeedbackWithdrawalResponse;
+    });
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -1109,7 +1245,9 @@ export class ExperienceService {
     // 名字解析同样在事务外：响应与详情同形的不变量包含 createdByName/verifiedByName
     // （漏掉就会让 PATCH 返回裸 UUID 而 GET 返回名字 —— 同形不变量当场破裂）
     const profiles = await this.resolveEntryProfiles([saved]);
-    return this.toDetail(saved, viewer, profiles, judgment);
+    // 详情与 PATCH 同形：当前 actor 的现行反馈（GET 也恒发，见 findOne）
+    const viewerFeedbackOutcome = await this.resolveViewerFeedbackOutcome(saved.id, actor);
+    return this.toDetail(saved, viewer, profiles, viewerFeedbackOutcome, judgment);
   }
 
   // ═══════════════════════════════════════════════════════════════════════
@@ -1992,6 +2130,27 @@ export class ExperienceService {
   }
 
   /**
+   * 解析当前 actor 在该条目上的**现行**反馈结果（详情 / PATCH 同形字段的唯一来源）。
+   *
+   * - actor 为 null（匿名/未知身份）→ 直接 null，零查询；
+   * - 有反馈行但已撤销（`withdrawnAt` 非空）→ null（与“无反馈”同义，消费方可重新反馈）；
+   * - 只做一次点查：列表**刻意不调用**本方法（每页 N 次查询 = N+1）。
+   *
+   * 这里用普通 `findOne`（不做 select 裁剪）而不是 raw SQL：反馈表列很少，
+   * 且必须读到 `withdrawn_at` 才能判断现行态。
+   */
+  private async resolveViewerFeedbackOutcome(
+    entryId: string,
+    actor: UnifiedActor | null,
+  ): Promise<ExperienceFeedbackOutcome | null> {
+    if (!actor) return null;
+    const row = await this.feedbackRepo.findOne({
+      where: { experienceId: entryId, actorType: actor.type, actorId: actor.id },
+    });
+    return row && !row.withdrawnAt ? row.outcome : null;
+  }
+
+  /**
    * 列表投影（**不含 content 全文**）+ 命中可解释性（score / signalsMatched）
    * + 归属人**名字**（v1.81.0：裸 UUID 不再上屏）
    *
@@ -2065,6 +2224,8 @@ export class ExperienceService {
    * @param entry 条目实体（判权所需字段：quality；suppression 用）
    * @param viewer 成员服务给出的终审资格结论（服务端单源）
    * @param profiles 归属人档案（同 toSummary 的 N+1 纪律，由调用方一次解析后传入）
+   * @param viewerFeedbackOutcome 当前 actor 的现行反馈（无/已撤销/actor null → null）。
+   *   **必填**（去掉默认值 = 未来新调用点漏传直接编译错）：GET 与 PATCH 恒发本键。
    * @param judgmentOverride 显式指定的判定快照（**PATCH 路径**用：本次判定的新值，或失败时的
    *   null）。缺省（详情读路径）走 `entry.judgment`——该列 `select: false`，调用方必须已
    *   `addSelect('e.judgment')`，否则读到 undefined（与"无快照"同义，见下方注释）。
@@ -2073,6 +2234,7 @@ export class ExperienceService {
     entry: ExperienceEntry,
     viewer: ViewerReviewState,
     profiles: Map<string, ActorProfile>,
+    viewerFeedbackOutcome: ExperienceFeedbackOutcome | null,
     judgmentOverride?: ExperienceJudgment | null,
   ): ExperienceDetail {
     const suppressed = viewer.canReview && entry.quality !== EXPERIENCE_QUALITY.VERIFIED;
@@ -2093,6 +2255,8 @@ export class ExperienceService {
       judgment: suppressed ? null : judgment,
       judgmentSuppressed: suppressed,
       viewerCanReview: viewer.canReview,
+      // GET 与 PATCH 恒发（无反馈/已撤销/actor null 都是 null）；列表永不下放
+      viewerFeedbackOutcome,
     };
   }
 
@@ -2606,15 +2770,19 @@ export function assertSuspectAccessAllowed(
 }
 
 /**
- * 反馈改判的显式状态迁移（三列增量 + last_helped_at 是否推进）。
+ * 反馈状态迁移的显式增量（三列 + last_helped_at 是否推进）。
  *
  * 状态机（plan §1.2 不变量）：
- * - 无既有反馈：helped → helped+1 & distinct+1；not_helpful → not_helpful+1；
+ * - `previous === undefined` = **无现行反馈**（从未反馈 **或已撤销**）：
+ *   helped → helped+1 & distinct+1；not_helpful → not_helpful+1；
  * - 同 outcome：零增量（幂等，**不重复累加**）；
  * - helped → not_helpful：helped−1 & not_helpful+1 & distinct−1；
  * - not_helpful → helped：helped+1 & not_helpful−1 & distinct+1。
  *
- * 非负性由状态机保证（distinct 只在"新增 helped"与"helped 被改判掉"两处动 ±1）。
+ * 撤销（active → withdrawn）不在本函数内：它只可能是「有现行行 → 扣减」，由
+ * `withdrawFeedback` 直接给出 −1 增量；本函数负责"写入一个反馈后"的迁移。
+ *
+ * 非负性由状态机保证（distinct 只在"新增 helped"与"helped 被改判掉/撤销"两处动 ±1）。
  */
 export function feedbackDelta(
   previous: ExperienceFeedbackOutcome | undefined,
@@ -2646,17 +2814,30 @@ export function experienceNotFound(id: string): NotFoundException {
   });
 }
 
-/** 409/9002（复用现成分码：同幂等键不同 payload） */
+/**
+ * 409/9002（复用现成分码：同幂等键不同 payload / 键对应的反馈已撤销）。
+ *
+ * @param reason `withdrawn` = 该 key 已用于一条**已撤销**的反馈：撤销后重放不是幂等，
+ *   必须换新 key 重新表达反馈（否则调用方会以为撤销没生效）。
+ */
 export function idempotencyKeyConflict(
   clientRequestId: string,
   actorId: string,
+  reason?: 'withdrawn',
 ): ConflictException {
+  const message =
+    reason === 'withdrawn'
+      ? `clientRequestId '${clientRequestId}' was already used by a feedback from actor '${actorId}' ` +
+        'that has since been WITHDRAWN (entityType=experience_feedback). Replaying it does not ' +
+        'restore the feedback — do NOT retry with this key. To report again, send a NEW ' +
+        'clientRequestId (reactivation), or read the entry to see the current state. ' +
+        '撤销后的旧 key 不可重放，请换新 key'
+      : `clientRequestId '${clientRequestId}' was already used by a different feedback request from ` +
+        `actor '${actorId}' (entityType=experience_feedback, requestHash mismatch). Do NOT retry — ` +
+        'the first request already took effect. To change your verdict, send a NEW key with the new ' +
+        'outcome (that is a re-judgement, 改判).';
   return new ConflictException({
-    message:
-      `clientRequestId '${clientRequestId}' was already used by a different feedback request from ` +
-      `actor '${actorId}' (entityType=experience_feedback, requestHash mismatch). Do NOT retry — ` +
-      'the first request already took effect. To change your verdict, send a NEW key with the new ' +
-      'outcome (that is a re-judgement, 改判).',
+    message,
     code: ErrorCode.IDEMPOTENCY_KEY_CONFLICT,
   });
 }

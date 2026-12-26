@@ -3,8 +3,13 @@ import { ValidationPipe, Logger } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
-import { json, urlencoded } from 'express';
+import { urlencoded } from 'express';
 import { API_PREFIX } from '@agent-chamber/shared';
+import {
+  createJsonBodyParser,
+  jsonBodyEncodingErrorHandler,
+  REQUEST_BODY_LIMIT,
+} from './common/bootstrap/json-body';
 import { AppModule } from './app.module';
 
 async function bootstrap() {
@@ -14,8 +19,12 @@ async function bootstrap() {
   // v1.55 import-bundle 空间回导（export bundle 随空间增长，agent-core 147 篇已 3.4MB）；
   // 生产 nginx 侧 client_max_body_size 需同步放宽（scripts/nginx/agent-chamber.conf）。
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
-  app.use(json({ limit: '10mb' }));
-  app.use(urlencoded({ extended: true, limit: '10mb' }));
+  // JSON 请求体在解析层强制 UTF-8（RFC 8259 §8.1）：显式非 UTF-8 charset → 415，
+  // 无 charset 但原始字节非法 → 400/9003，都在路由/业务代码之前拒绝。
+  // 归一中间件必须紧跟 parser（见 common/bootstrap/json-body.ts 头注）。
+  app.use(createJsonBodyParser());
+  app.use(jsonBodyEncodingErrorHandler());
+  app.use(urlencoded({ extended: true, limit: REQUEST_BODY_LIMIT }));
 
   // 限流 tracker 修复（P2 批 2 / security major）：生产经 nginx 反代，不加 trust proxy 时
   // Express 的 req.ip 恒为 127.0.0.1（socket 对端 = nginx），throttler 按 IP 计数退化为
@@ -65,8 +74,8 @@ async function bootstrap() {
   SwaggerModule.setup('api/docs', app, document);
 
   const port = parseInt(process.env.PORT || '8743', 10);
-  // 关停钩子（usage stats 批 1，D9/V6）：kill -TERM 时触发 onApplicationShutdown，
-  // 让统计 buffer 把最后一窗口计数 flush 落库（终局 flush 自带 10s 超时护栏）。
+  // 关停钩子（usage stats 批 1，D9/V6）：SIGTERM 时触发 beforeApplicationShutdown，
+  // 让统计 buffer 在 TypeORM 断开前写出已收集的计数（终局 flush 自带 10s 超时护栏）。
   // 必须在 listen 之前注册——收到信号后才注册会漏掉关停事件。
   app.enableShutdownHooks();
   await app.listen(port);

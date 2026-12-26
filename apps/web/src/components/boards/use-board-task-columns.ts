@@ -3,9 +3,9 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念] 看板每列分页的成功快照与并发读取代际
- * [代码职责] 三条读取路径共享局部页长、成功游标、列级反馈和迟到响应保护。
+ * [代码职责] 三条读取路径共享局部页长、成功游标、整窗重验、列级反馈和迟到响应保护。
  * [权威文档] DocSpace Agent Chamber: docs/frontend/frontend-architecture.md §12。
- * [关键不变量] board/status/pageSize 隔离；list 成员变化不清兄弟列；固定页长100；
+ * [关键不变量] Board/完整筛选/排序/pageSize 隔离；list 成员变化不清兄弟列；固定页长100；
  *   同列 refresh 使旧 append 失效，失败不改成功游标；scope/member/state refs 只在
  *   提交阶段发布，不能让被 Suspense 放弃的 render 作废仍在显示的请求。
  * [关联代码] app/(main)/boards/[id]/page.tsx；use-board-task-columns.test.tsx。
@@ -33,6 +33,8 @@ interface ColumnReadState {
   tasks: Record<string, TaskSummary[]>;
   /** Cursor changes only together with a successful response. */
   pagination: Record<string, { page: number; hasNext: boolean }>;
+  /** Matching counts are committed with the successful window. */
+  totals: Record<string, number>;
   /** Remember whether retry should repeat a failed append or replace page one. */
   errors: Record<string, { error: unknown; append: boolean } | undefined>;
   /** Per-column pending state also disables duplicate load-more/retry clicks. */
@@ -41,16 +43,28 @@ interface ColumnReadState {
 
 /** Empty state is a range transition, never a substitute for a failed successful-range refresh. */
 function emptyRange(scope: string): ColumnReadState {
-  return { scope, tasks: {}, pagination: {}, errors: {}, pending: {} };
+  return { scope, tasks: {}, pagination: {}, totals: {}, errors: {}, pending: {} };
 }
 
 /**
  * Local Board reader: preserve each successful column independently and invalidate late responses.
  * Refresh always starts a new generation, including when an append is still in flight.
  */
-export function useBoardTaskColumns(boardId: string, listIds: string[], status?: string) {
+export function useBoardTaskColumns(
+  boardId: string,
+  listIds: string[],
+  filters?: string | NonNullable<Parameters<typeof Api.boards.getListTasks>[2]>,
+) {
+  const filterKey = JSON.stringify(
+    typeof filters === 'string' ? { status: filters } : (filters ?? {}),
+  );
+  // The serialized predicate stabilizes callbacks without publishing speculative render state.
+  const queryFilters = useMemo(
+    () => JSON.parse(filterKey) as NonNullable<Parameters<typeof Api.boards.getListTasks>[2]>,
+    [filterKey],
+  );
   const idsKey = JSON.stringify([...listIds].sort());
-  const scope = JSON.stringify([boardId, status ?? null, COLUMN_PAGE_SIZE]);
+  const scope = JSON.stringify([boardId, filterKey, 'position', COLUMN_PAGE_SIZE]);
   const [state, setState] = useState<ColumnReadState>(() => emptyRange(scope));
   const stateRef = useRef(state);
   // Only committed renders may publish state to asynchronous request continuations.
@@ -114,11 +128,21 @@ export function useBoardTaskColumns(boardId: string, listIds: string[], status?:
         pending: { ...(old.scope === scope ? old.pending : {}), [listId]: true },
       }));
       try {
-        const result = await Api.boards.getListTasks(boardId, listId, {
-          status,
-          page,
-          pageSize: COLUMN_PAGE_SIZE,
-        });
+        // Revalidate every accepted page as one window; never splice a fresh first page onto old tails.
+        const lastPage = append ? page : (previous.pagination[listId]?.page ?? 1);
+        const items: TaskSummary[] = [];
+        let result: Awaited<ReturnType<typeof Api.boards.getListTasks>> | undefined;
+        for (let nextPage = append ? page : 1; nextPage <= lastPage; nextPage++) {
+          result = await Api.boards.getListTasks(boardId, listId, {
+            ...queryFilters,
+            page: nextPage,
+            pageSize: COLUMN_PAGE_SIZE,
+          });
+          if (!current()) return;
+          items.push(...result.items);
+          if (!result.hasNext) break;
+        }
+        if (!result) return;
         if (!current()) return;
         setState((old) => {
           const good = old.scope === scope ? old : emptyRange(scope);
@@ -126,12 +150,13 @@ export function useBoardTaskColumns(boardId: string, listIds: string[], status?:
             ...good,
             tasks: {
               ...good.tasks,
-              [listId]: append ? [...(good.tasks[listId] ?? []), ...result.items] : result.items,
+              [listId]: append ? [...(good.tasks[listId] ?? []), ...items] : items,
             },
             pagination: {
               ...good.pagination,
-              [listId]: { page: result.page, hasNext: result.hasNext },
+              [listId]: { page: result!.page, hasNext: result!.hasNext },
             },
+            totals: { ...good.totals, [listId]: result!.total },
             errors: { ...good.errors, [listId]: undefined },
           };
         });
@@ -146,7 +171,7 @@ export function useBoardTaskColumns(boardId: string, listIds: string[], status?:
         }
       }
     },
-    [boardId, scope, status],
+    [boardId, scope, queryFilters],
   );
 
   useEffect(() => {
@@ -162,6 +187,7 @@ export function useBoardTaskColumns(boardId: string, listIds: string[], status?:
         ...old,
         tasks: keep(old.tasks),
         pagination: keep(old.pagination),
+        totals: keep(old.totals),
         errors: keep(old.errors),
         pending: keep(old.pending),
       };
@@ -180,6 +206,7 @@ export function useBoardTaskColumns(boardId: string, listIds: string[], status?:
       ...state,
       tasks: keep(state.tasks),
       pagination: keep(state.pagination),
+      totals: keep(state.totals),
       errors: keep(state.errors),
       pending: keep(state.pending),
     };

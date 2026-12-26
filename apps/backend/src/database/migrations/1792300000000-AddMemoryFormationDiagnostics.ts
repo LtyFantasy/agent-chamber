@@ -36,6 +36,8 @@ export class AddMemoryFormationDiagnostics1792300000000 implements MigrationInte
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`ALTER TABLE memory_formation_events DROP COLUMN IF EXISTS diagnostics`);
+    await queryRunner.query(
+      `ALTER TABLE memory_formation_events DROP COLUMN IF EXISTS diagnostics`,
+    );
   }
 }

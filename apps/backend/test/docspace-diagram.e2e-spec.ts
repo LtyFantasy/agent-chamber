@@ -26,8 +26,8 @@
  *
  * 与 mock 单测的分工：本套件打真实 PostgreSQL（tsvector trigger / jsonb / 事务）
  * 并真实 spawn vendored archify 渲染器（packages/diagram，fixture 5 型各 1 个）。
- * DB 目标 = 本地开发库（docker-compose 默认参数，env 可覆盖）；PG 不可达时整套
- * 降级跳过（warn 提示）——保持 test:e2e 在无库环境仍可全绿。
+ * DB 目标 = 本地开发库（docker-compose 默认参数，env 可覆盖）；PG 不可达时由 describeDb
+ * 在收集期判定 → 整支套件报 skipped（test:e2e 在无库环境仍 exit 0，报告里计为 skipped）。
  * 所有测试数据带 RUN 后缀隔离，afterAll 硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -35,7 +35,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { NotFoundException } from '@nestjs/common';
-import { ActorType, ErrorCode, Visibility } from '@agent-chamber/shared';
+import { ActorType, ErrorCode } from '@agent-chamber/shared';
 import * as entities from '../src/database/entities';
 import { IdempotencyRecord } from '../src/database/entities/idempotency-record.entity';
 import { DocSpaceService } from '../src/modules/docspace/docspace.service';
@@ -71,15 +71,8 @@ import { ActorProfileService } from '../src/common/services/actor-profile.servic
 import type { ResourceValidator } from '../src/common/resource-validator';
 import type { AuditService } from '../src/modules/audit/audit.service';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `diagram-e2e-${Date.now()}`;
@@ -112,14 +105,13 @@ function loadFixture(type: keyof typeof FIXTURES): Record<string, unknown> {
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）', () => {
+describeDb('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）', () => {
   let ds: DataSource;
   let docService: DocService;
   let diagramService: DiagramService;
   let searchService: DocSearchService;
   let bundleService: DocBundleService;
   let permissionService: PermissionService;
-  let dbAvailable = false;
 
   let spaceId: string;
   /**
@@ -142,19 +134,14 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      // PG 不可达 → 整套降级跳过（本套件是环境依赖型集成测试）
-      console.warn(
-        `[docspace-diagram e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // EventService / RouteHealthService 打桩：事件/路由重检由各自套件覆盖
-    const eventStub = { create: jest.fn().mockResolvedValue({}) } as unknown as EventService;
+    const eventStub = {
+      create: jest.fn().mockResolvedValue({}),
+      persist: jest.fn(async () => ({})),
+      publish: jest.fn(),
+    } as unknown as EventService;
     const routeHealthStub = {
       recheckSpace: jest.fn().mockResolvedValue({ rechecked: 0, broken: 0 }),
     } as unknown as RouteHealthService;
@@ -297,7 +284,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   }, 120000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 硬删兜底清理（sections 显式删；versions/idempotency 按 doc 删）
     for (const id of createdDocIds) {
       await ds.getRepository(DocVersion).delete({ docId: id });
@@ -352,7 +338,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ① 建图→读→HTML（含五型 sweep）─────────────────────────
 
   it('五型 fixture 全部过门（upsert_diagram → 渲染快照落库）', async () => {
-    if (!dbAvailable) return;
     for (const type of Object.keys(FIXTURES) as (keyof typeof FIXTURES)[]) {
       const result = await upsertDiagram(type, `tmp/${RUN}-${type}.json`);
       expect(result.diagramType).toBe(type);
@@ -371,7 +356,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   }, 120000);
 
   it('建图→读：readDiagram 返回解析后 IR（与规范化文本逐字节一致）+ contentHash + render', async () => {
-    if (!dbAvailable) return;
     const fixture = loadFixture('architecture');
     const canonical = JSON.stringify(fixture, null, 2);
     const created = await upsertDiagram('architecture', `tmp/${RUN}-read.json`);
@@ -399,7 +383,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   }, 60000);
 
   it('diagram.html?lang=zh-CN：读时重渲染中文 viewer 文案（双向断言 + 不落库）', async () => {
-    if (!dbAvailable) return;
     // fixture meta 无 locale 键 → 存储快照语言 = en（渲染器 resolveLocale 缺省回落）
     const created = await upsertDiagram('architecture', `tmp/${RUN}-lang.json`);
     const before = await readDocRow(created.id);
@@ -424,7 +407,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   }, 60000);
 
   it('unchanged 重放零渲染（R1）：同 IR 二次 upsert → unchanged:true，快照不动', async () => {
-    if (!dbAvailable) return;
     const first = await upsertDiagram('lifecycle', `tmp/${RUN}-unchanged.json`);
     const rowBefore = await readDocRow(first.id);
 
@@ -444,7 +426,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ② 版本断言（铁律 #18：内容变 ⟺ 版本行）─────────────────
 
   it('doc_versions 有 IR 文本快照（source=upsert，content=规范化 IR）', async () => {
-    if (!dbAvailable) return;
     const fixture = loadFixture('sequence');
     const canonical = JSON.stringify(fixture, null, 2);
     const created = await upsertDiagram('sequence', `tmp/${RUN}-version.json`);
@@ -460,7 +441,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ③ 搜索命中（铁律 #23 真实 PG tsvector 覆盖点）──────────
 
   it('以组件 label 搜索命中 diagram doc（tsvector trigger 索引合成节）', async () => {
-    if (!dbAvailable) return;
     await upsertDiagram('architecture', `tmp/${RUN}-search.json`);
     await flushImmediates();
 
@@ -481,7 +461,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ④ 通用 PUT /docs + 非法 IR → 422 + diagnostics 结构 ────
 
   it('通用 upsert（docType=diagram）+ 非法 IR → 422 DIAGRAM_VALIDATION_FAILED，diagnostics 结构齐全', async () => {
-    if (!dbAvailable) return;
     const badIr = {
       schema_version: 1,
       diagram_type: 'architecture',
@@ -525,7 +504,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   }, 60000);
 
   it('R3：meta.repository 在真实管线被平台前置拒绝（422，诊断指路移除字段，不走 --repo-root 误导）', async () => {
-    if (!dbAvailable) return;
     const withRepo = {
       ...loadFixture('architecture'),
       meta: {
@@ -563,7 +541,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ⑤ patch_diagram 四态 ─────────────────────────────────
 
   it('patch 四态：无 hash 400 / stale hash 409 / 坏 pointer 422 / 合法 200（htmlSha256 变 + 版本 source=patch）', async () => {
-    if (!dbAvailable) return;
     const created = await upsertDiagram('workflow', `tmp/${RUN}-patch.json`);
     const detailBefore = await diagramService.readDiagram(created.id);
 
@@ -632,7 +609,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ⑥ validate dry-run 零副作用 ───────────────────────────
 
   it('validate：ok=false 诊断齐全 + 零副作用（doc 行/版本计数/contentHash 不变）', async () => {
-    if (!dbAvailable) return;
     const created = await upsertDiagram('dataflow', `tmp/${RUN}-validate.json`);
     const rowBefore = await readDocRow(created.id);
     const versionCountBefore = await ds
@@ -689,7 +665,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
     }
 
     it('① 跨空间 docId（diagram 文档）→ 404 DOC_NOT_FOUND', async () => {
-      if (!dbAvailable) return;
       const created = await upsertDiagram('architecture', `tmp/${RUN}-scope-a.json`);
 
       const err = await capture404(
@@ -704,7 +679,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
     }, 120000);
 
     it('② 跨空间非 diagram doc → 404（不得 400 DIAGRAM_DOC_TYPE_LOCKED 泄露 actual docType）', async () => {
-      if (!dbAvailable) return;
       const mdDoc = await docService.upsert(
         spaceId,
         {
@@ -728,7 +702,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
     }, 120000);
 
     it('③ 同空间 docId 对照仍 200（修复不误伤合法通道）', async () => {
-      if (!dbAvailable) return;
       const created = await upsertDiagram('architecture', `tmp/${RUN}-scope-control.json`);
 
       const result = await diagramService.validateDiagram(spaceId, {
@@ -740,7 +713,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
     }, 120000);
 
     it('④ 响应体深等：跨空间 404 ≡ 不存在 UUID 的 404（剔除 timestamp/requestId）', async () => {
-      if (!dbAvailable) return;
       const created = await upsertDiagram('architecture', `tmp/${RUN}-scope-equal.json`);
 
       const crossSpace = await capture404(
@@ -763,7 +735,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ⑦ bundle round-trip ──────────────────────────────────
 
   it('bundle round-trip：export → 删 → import，重校验重渲染成功且 content 与导出一致', async () => {
-    if (!dbAvailable) return;
     const fixture = loadFixture('architecture');
     const canonical = JSON.stringify(fixture, null, 2);
     const created = await upsertDiagram('architecture', `tmp/${RUN}-bundle.json`);
@@ -804,7 +775,6 @@ describe('Diagram IR v1 — 真实 PG + 真实渲染器（plan §6.2 全链）',
   // ─── ⑧ 权限 + 软删 ────────────────────────────────────────
 
   it('非成员 write 权限拒绝（403 ForbiddenException）；软删后 readDiagram 404', async () => {
-    if (!dbAvailable) return;
     const created = await upsertDiagram('lifecycle', `tmp/${RUN}-perm.json`);
 
     // 权限：outsider（agent，非成员非创建者）对该空间 write → ensureCan 抛 403

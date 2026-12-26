@@ -9,8 +9,8 @@
  * 断言：形状检查必须发生在 **DB 查询之前**（repo.findOne 零调用是最强证据——
  * 只断言最终 401 无法区分"查了库但没命中"与"根本没查库"）。
  *
- * 同时钉死宽松语义不被改变：Bearer 分支失败（含形状断言失败）后仍走 API Key 兜底，
- * 两者都失败才 401 UNAUTHORIZED（存量行为，见 guard 类注释）。
+ * 同时钉死 key-first 与单主体语义：非空 key 只验 key，失败不得回退 JWT；
+ * 无 key 时仍先验证 session 形状，local 失败保留 401 UNAUTHORIZED。
  */
 import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -102,7 +102,7 @@ describe('JwtOrApiKeyGuard（session 形状断言，security B1-A）', () => {
     expect(userRepo.findOne).not.toHaveBeenCalled();
   });
 
-  it('形状断言失败不影响宽松语义：同请求带合法 API Key → 走兜底并放行', async () => {
+  it('非会话 JWT + 合法 API Key → 优先选择 key 并放行', async () => {
     request.headers = {
       ...bearer({ aid: USER_ID, scope: 'attachment:content' }),
       'x-api-key': 'ask_valid',
@@ -130,5 +130,36 @@ describe('JwtOrApiKeyGuard（session 形状断言，security B1-A）', () => {
 
     await expect(guard.canActivate(mockContext())).rejects.toThrow(UnauthorizedException);
     expect(userRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  it('both valid: key wins, skips JWT lookup and clears a stale user', async () => {
+    request.headers = { ...bearer({ sub: USER_ID }), 'x-api-key': 'ask_valid' };
+    request.user = { userId: USER_ID };
+    const agent = { id: 'agent-1' };
+    apiKeyAuth.authenticate.mockResolvedValue(agent);
+    await expect(guard.canActivate(mockContext())).resolves.toBe(true);
+    expect(request.agent).toBe(agent);
+    expect(request.user).toBeUndefined();
+    expect(userRepo.findOne).not.toHaveBeenCalled();
+  });
+
+  it.each(['ask_invalid', '   '])(
+    'nonempty key %j failure never falls back to valid JWT; local error remains canonical',
+    async (key) => {
+      request.headers = { ...bearer({ sub: USER_ID }), 'x-api-key': key };
+      apiKeyAuth.authenticate.mockRejectedValue(new UnauthorizedException('rejected'));
+      await expect(guard.canActivate(mockContext())).rejects.toMatchObject({
+        response: { message: 'Authentication required', code: ErrorCode.UNAUTHORIZED },
+      });
+      expect(userRepo.findOne).not.toHaveBeenCalled();
+    },
+  );
+
+  it('empty key selects JWT and clears a stale agent', async () => {
+    request.headers = { ...bearer({ sub: USER_ID }), 'x-api-key': '' };
+    request.agent = { id: 'stale-agent' };
+    await expect(guard.canActivate(mockContext())).resolves.toBe(true);
+    expect(request.agent).toBeUndefined();
+    expect(apiKeyAuth.authenticate).not.toHaveBeenCalled();
   });
 });

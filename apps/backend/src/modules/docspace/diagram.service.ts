@@ -15,7 +15,7 @@
  *   - validate dry-run：完整渲染门预演，零写入零事件
  *
  * [权威文档]
- *   - 主文档: plan .kimi/plans/diagram-ir-v1-plan.md §4.1（REST 端点 + 实现要点）
+ *   - 主文档: Agent Chamber / docs/api-definition.md §16.20（REST、资源保护与语言降级）
  *   - 补充: 线上 docs/api-definition.md diagram 小节（read_doc）
  *
  * [关键不变量]
@@ -46,6 +46,7 @@
  */
 import {
   Injectable,
+  HttpException,
   Logger,
   NotFoundException,
   BadRequestException,
@@ -179,7 +180,7 @@ export class DiagramService {
    * meta.locale（缺省视为 'en'，与渲染器 resolveLocale 回落一致）不一致时，
    * 覆盖 meta.locale 后走与写通道同一道渲染门重渲染直出。**不落库、不写版本**
    * （存储快照保持作者语言，重渲染只是读时视图；避免版本/哈希/快照漂移）。
-   * 降级（2+1 评审 blocking 修订）：重渲染段抛 422/500 → warn 日志 + 直出存储
+   * 降级：重渲染段抛 422/500 或精确 renderer busy 429 → warn 日志 + 直出存储
    * 快照（langFallback=true，响应带 X-Diagram-Lang-Fallback 头）——语言匹配
    * 失败 ≠ 图不可见（CJK 宽度下 legend_clearance 硬门存在真实拒绝面）。
    */
@@ -210,9 +211,18 @@ export class DiagramService {
       });
       return { html: artifacts.html, doc };
     } catch (err) {
-      // 只降级重渲染段的 422/500（渲染门拒绝/基础设施故障）；404/400/409 等
-      // 业务错误保持原样透出（铁律 #9：代理层不得吞/包装上游错误）
+      // Busy fallback is deliberately narrower than a general 429: other rate/contract
+      // errors must stay visible. Existing 422/500 renderer fallback remains unchanged.
+      const response = err instanceof HttpException ? err.getResponse() : null;
+      const rendererBusy =
+        err instanceof HttpException &&
+        err.getStatus() === 429 &&
+        typeof response === 'object' &&
+        response !== null &&
+        (response as { code?: unknown }).code === ErrorCode.RATE_LIMITED &&
+        (response as { data?: { reason?: unknown } }).data?.reason === 'diagram_renderer_busy';
       if (
+        rendererBusy ||
         err instanceof UnprocessableEntityException ||
         err instanceof InternalServerErrorException
       ) {

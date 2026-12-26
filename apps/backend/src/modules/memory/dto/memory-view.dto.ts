@@ -66,6 +66,7 @@ import {
   IsString,
   IsUUID,
   Length,
+  Matches,
   Max,
   Min,
   ValidationArguments,
@@ -448,4 +449,28 @@ export class MemoryViewRelationsParamsDto {
   @IsString()
   @Length(1, MEMORY_VIEW_ENGINE_ID_MAX_LENGTH)
   engineMemoryId: string;
+}
+
+/** 目录无需查询参数，声明空 DTO 保持未知参数拒绝行为。 */
+export class QueryMemoryViewGroupDirectoryDto {}
+
+/** 仅接收绑定当前调用者与授权结果的平台续页标记。 */
+export class QueryMemoryViewGroupDto {
+  @ApiPropertyOptional({ description: 'Chamber group member cursor' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[a-f0-9]{64}\.[1-9][0-9]{0,8}$/)
+  cursor?: string;
+}
+
+/** 群 ID 是上游资源标识，禁止路径分隔符和保留路径片段。 */
+export class MemoryViewGroupParamsDto {
+  @ApiProperty({ description: 'Memory project UUID' })
+  @IsUUID()
+  id: string;
+
+  @ApiProperty({ description: 'Engine group ID' })
+  @IsString()
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)
+  groupId: string;
 }

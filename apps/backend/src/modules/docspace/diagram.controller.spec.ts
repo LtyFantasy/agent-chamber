@@ -34,10 +34,14 @@ describe('DiagramController', () => {
   };
   const mockDocService = { findById: jest.fn() };
   const mockDocSpaceService = { findById: jest.fn() };
-  const mockPermService = { ensureCan: jest.fn().mockResolvedValue(undefined) };
+  const mockPermService = {
+    can: jest.fn().mockResolvedValue(true),
+    ensureCan: jest.fn().mockResolvedValue(undefined),
+  };
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockPermService.can.mockResolvedValue(true);
     mockDocSpaceService.findById.mockResolvedValue(space);
     mockDocService.findById.mockResolvedValue(doc);
     const moduleRef: TestingModule = await Test.createTestingModule({
@@ -77,7 +81,7 @@ describe('DiagramController', () => {
     await controller.readDiagram('doc-1', actor as never);
     expect(mockDocService.findById).toHaveBeenCalledWith('doc-1');
     expect(mockDocSpaceService.findById).toHaveBeenCalledWith('space-1');
-    expect(mockPermService.ensureCan).toHaveBeenCalledWith(space, actor, 'read');
+    expect(mockPermService.can).toHaveBeenCalledWith(space, actor, 'read');
   });
 
   it('GET diagram.html：直出 text/html + CSP + nosniff 头', async () => {

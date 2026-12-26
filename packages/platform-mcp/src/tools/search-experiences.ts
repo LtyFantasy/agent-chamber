@@ -7,16 +7,25 @@
  *
  * [代码职责]
  *   - 把过滤参数映射成 REST 的**重复 query 参数**形态（signals/domains 数组）→
- *     `GET /experiences` → 列表投影（白名单 + 截断）→ 零命中成功信封
+ *     `GET /experiences` → 列表投影（白名单 + 截断）→ 7 键分页信封透传 → 零命中成功信封
  *
  * [权威文档]
  *   - 主文档: .kimi/plans/plan-experience-base.md §2（匹配契约：ANY-overlap / 参数间 AND /
  *     q 是过滤+排序 / SCORE_FLOOR 0.08 / 传参协议）/§4（工具契约与措辞要求）
  *   - 补充: apps/backend/src/modules/experience/dto/query-experience.dto.ts — 参数约束真值
  *   - 补充: packages/shared/src/dto/experience-response.dto.ts — 信封与 EXPERIENCE_ZERO_HIT_HINT 单源
+ *   - 补充: apps/backend/src/common/utils/pagination.ts — 7 键信封形状单源（`buildPaginatedResponse`）
  *   - ⚠️ 批 5 上线线上 `docs/modules/experience-base.md` 后，权威文档指针改为该线上文档
  *
  * [关键不变量]
+ *   - **7 键分页信封只透传、不重建**（B0902）：`items` / `total` / `page` / `pageSize` /
+ *     `totalPages` / `hasNext` / `hasPrev` 的形状单源是后端
+ *     `apps/backend/src/common/utils/pagination.ts#buildPaginatedResponse` —— 上游给了值就
+ *     **原样回显，一个算术都不跑**。兜底公式（**仅旧服务端缺键时**）必须与该函数逐字相同：
+ *     `Math.ceil(total / pageSize)` / `page < totalPages` / `page > 1`；`total=0` ⇒
+ *     `totalPages=0`（不是 1：空结果集没有「第 1 页」）。改成"另一套更合理"的公式会让两端
+ *     在同一请求上说两套话——此前本文件重建 4 键信封，`totalPages`/`hasNext`/`hasPrev`
+ *     被静默丢弃，消费方分不清「最后一页」与「数据到此为止」
  *   - **数组参数必须走 `serializeRepeatedParams`**（`?signals=a&signals=b`）：axios 默认的
  *     方括号形态 `signals[]=` 会被后端 query-form 守卫 400（不是静默忽略）——
  *     形态的真机实证见 `src/experience-params-serialization.spec.ts`（真 http server 捕获 req.url）
@@ -92,6 +101,37 @@ function clampLimit(raw: unknown, fallback: number): number {
 }
 
 /**
+ * 取上游的**数值型**分页键（`page` / `pageSize` / `totalPages`），非法则回退兜底值。
+ *
+ * 为什么不用 `??`：`??` 只挡 `null` / `undefined`；代理或旧版本回显的字符串 `"3"`、
+ * `NaN`、`null` 里有三个会被它当成"有值"原样透出，直接违反 `PaginatedResponse` 的
+ * number 契约（消费方 `page < totalPages` 之类的比较会静默走 ToNumber 分支）。
+ *
+ * @param upstream - 上游原值（任意形态，来自未受信的网络载荷）
+ * @param fallback - 缺值/非法时的兜底值（**仅旧服务端分支**会用上，见 handler 内注释）
+ * @returns 可用的有限数值，或 `fallback`
+ */
+function resolvePaginationNumber(upstream: unknown, fallback: number): number {
+  return typeof upstream === 'number' && Number.isFinite(upstream) ? upstream : fallback;
+}
+
+/**
+ * 取上游的**布尔型**分页标记（`hasNext` / `hasPrev`）。
+ *
+ * 布尔是**三态**（`true` / `false` / 缺失）：`false` 是上游的确定结论，绝不能被本地兜底
+ * 顶掉——末页的 `hasNext=false` 一旦被重算成 `true`，消费方就会去请求不存在的下一页；
+ * 反之首页 `hasPrev=false` 被改成 `true` 则会翻出 `page=0`。所以判定用 `typeof === 'boolean'`
+ * （真值/假值判断会把 `0`、`''`、`"false"` 混进来），只在**缺失**时走兜底。
+ *
+ * @param upstream - 上游原值（任意形态，来自未受信的网络载荷）
+ * @param fallback - 缺值/非法时的兜底值（**仅旧服务端分支**会用上）
+ * @returns 上游布尔值，或 `fallback`
+ */
+function resolvePaginationBoolean(upstream: unknown, fallback: boolean): boolean {
+  return typeof upstream === 'boolean' ? upstream : fallback;
+}
+
+/**
  * search_experiences — 按症状/领域/环境/全文检索经验
  *
  * 匹配契约（plan §2，与后端同源）：`signals`/`domains` 是 **ANY-overlap**（共享至少一个
@@ -133,6 +173,11 @@ export const searchExperiencesTool: CustomTool = {
       'the fix → report_experience_feedback with whether it actually worked. ' +
       'ZERO HITS IS A SUCCESS, not an error: you get ' +
       '{items: [], total: 0, hint, appliedFilters, availableDomains}. ' +
+      'PAGINATION PARITY: the pagination envelope is the same one REST `/experiences` returns — ' +
+      '{items, total, page, pageSize, totalPages, hasNext, hasPrev} — so `hasNext` tells you ' +
+      'more entries exist beyond this page (an EMPTY result set has totalPages === 0, not 1, ' +
+      'because it has no "page 1"). This tool takes no `page` argument: raise `limit` (max 50) ' +
+      'to see more of the same query. ' +
       `The hint says: "${EXPERIENCE_ZERO_HIT_HINT}" ` +
       'Each item carries `expiresAt`/`expired` and, when the query hit on signals, ' +
       '`signalsMatched` (why it matched). List items NEVER include the full `content` — open a ' +
@@ -343,11 +388,33 @@ export const searchExperiencesTool: CustomTool = {
       const items = projectExperienceSummaries(rawItems);
       const total = typeof envelope.total === 'number' ? envelope.total : items.length;
 
+      // ── 7 键分页信封：上游优先，兜底仅对旧服务端（B0902）────────────────────
+      // 形状单源 = 后端 `buildPaginatedResponse`（apps/backend/src/common/utils/pagination.ts）；
+      // 本工具**只透传不重建**——重建过一次的代价是 totalPages/hasNext/hasPrev 被静默丢弃，
+      // 消费方从此分不清「最后一页」与「数据到此为止」。
+      // 兜底仅对旧服务端（B0801 之前不带这 3 键的部署）生效：**正常路径不派生**——上游给了
+      // 值就逐字回显，兜底公式一行都不跑（上游值与公式冲突时以上游为准，见 spec 的"上游
+      // 优先"用例）。兜底公式与 buildPaginatedResponse **逐字相同**，不得"改良"。
+      const requestedPageSize = resolvePaginationNumber(params.pageSize, LIMIT_DEFAULT);
+      const page = resolvePaginationNumber(envelope.page, 1);
+      // 上游 pageSize 必须 > 0 才可用：0 会让兜底公式除出 Infinity（后端 builder 同样不
+      // clamp，由调用点保证 >0）。这是"上游值是否可用"的准入判断，不改公式本身。
+      const upstreamPageSize = resolvePaginationNumber(envelope.pageSize, 0);
+      const pageSize = upstreamPageSize > 0 ? upstreamPageSize : requestedPageSize;
+      const totalPages = resolvePaginationNumber(envelope.totalPages, Math.ceil(total / pageSize));
+      const hasNext = resolvePaginationBoolean(envelope.hasNext, page < totalPages);
+      const hasPrev = resolvePaginationBoolean(envelope.hasPrev, page > 1);
+
+      // 键序与后端 builder 的返回字面量一致（items → total → page → pageSize →
+      // totalPages → hasNext → hasPrev），两通道的 JSON 因此可以逐键对账
       const response: Record<string, unknown> = {
         items,
         total,
-        page: envelope.page,
-        pageSize: envelope.pageSize,
+        page,
+        pageSize,
+        totalPages,
+        hasNext,
+        hasPrev,
       };
       // 零命中：hint 必须来自 shared 单源（后端正常会带回同一常量；此处兜底保证
       // 消费者拿到的引导语句在任何上游形状下都逐字稳定）

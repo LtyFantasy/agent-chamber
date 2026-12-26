@@ -1,6 +1,29 @@
+/**
+ * =============================================================================
+ * AGENT-CODE-HOOK | 修改本文件前必读
+ * =============================================================================
+ * [功能概念] DocSpace 模块与持久传输基础服务装配。
+ * [代码职责] 注册现有文档服务、持久传输存储/租约、pipeline、轮询worker和HTTP控制面。
+ * [权威文档] 线上 docs/api-definition.md §16.4、§16.8（DocSpace 图例窄写与概览 hash）。
+ * [传输文档] 线上 Agent Chamber docs/modules/docspace-transfer.md；plans/docspace-unified-zip.md v1.1。
+ * [关键不变量] transfer 不注入 raw attachment storage；不另建外部队列或执行编排引擎。
+ * [修改检查]
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
+ * =============================================================================
+ */
+import { DocTransferPersistenceService } from './transfer/transfer-persistence.service';
+import { DocTransferRuntime } from './transfer/transfer-runtime.service';
+import { DocTransferService } from './transfer/doc-transfer.service';
+import { DocTransferPipeline } from './transfer/transfer-pipeline.service';
+import { DocTransferWorker } from './transfer/transfer-worker.service';
+import { DocTransferController } from './doc-transfer.controller';
 import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { DocSpaceService } from './docspace.service';
+import { DocSpaceDescriptionService } from './docspace-description.service';
 import { DocService } from './doc.service';
 import { DocMoveService } from './doc-move.service';
 import { DocRenameService } from './doc-rename.service';
@@ -86,7 +109,14 @@ import { JudgmentModule } from '../judgment/judgment.module';
     forwardRef(() => AttachmentModule),
   ],
   providers: [
+    // One PG-backed polling worker; disk identity and leases arbitrate other processes.
+    DocTransferPersistenceService,
+    DocTransferRuntime,
+    DocTransferService,
+    DocTransferPipeline,
+    DocTransferWorker,
     DocSpaceService,
+    DocSpaceDescriptionService,
     DocService,
     DocMoveService,
     // 存量治理写服务（3 期，v1.92.0-dev）：tag rename/merge + category merge 的唯一写通道
@@ -107,6 +137,7 @@ import { JudgmentModule } from '../judgment/judgment.module';
     DiagramService,
   ],
   controllers: [
+    DocTransferController,
     DocSpaceController,
     DocController,
     DocCategoryController,

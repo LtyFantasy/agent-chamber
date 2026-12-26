@@ -18,6 +18,7 @@
  */
 import {
   createMigrationChainTempDb,
+  describeTempDb,
   destroyMigrationChainTempDb,
   type TempDbHandle,
 } from './_temp-db';
@@ -40,14 +41,13 @@ const ACTOR_ID = 'a3a3a3a3-0000-4000-8000-0000000000e2';
 const DOC_A_ID = 'a3a3a3a3-0000-4000-8000-0000000000e3';
 const DOC_B_ID = 'a3a3a3a3-0000-4000-8000-0000000000e4';
 
-describe('单 CJK 字查询路径（真 PG · 真 DocSearchService 入口）', () => {
+describeTempDb('单 CJK 字查询路径（真 PG · 真 DocSearchService 入口）', () => {
   let handle: TempDbHandle;
   let service: DocSearchService;
   jest.setTimeout(300_000);
 
   beforeAll(async () => {
     handle = await createMigrationChainTempDb('single_char');
-    if (!handle.available) return;
     const db = handle.db!;
     // 手工装配服务（真仓储；判别内核恒未启用 ⇒ 不碰重排，走原路径）
     service = new DocSearchService(
@@ -96,7 +96,6 @@ describe('单 CJK 字查询路径（真 PG · 真 DocSearchService 入口）', (
    *   漏/重结果且不可复现
    */
   it('① 单字查询排序 = section_position ASC, doc_id ASC（平局可复现）+ 位置序 hint', async () => {
-    if (!handle.available) return;
     const compiled = compileQuery('闸');
     expect(compiled.singleCjkChar).toBe('闸');
     const { hits, hint } = await service.search([SPACE_ID], { q: '闸', limit: 20 });
@@ -119,7 +118,6 @@ describe('单 CJK 字查询路径（真 PG · 真 DocSearchService 入口）', (
    *   cd/similarity ⇒ 557ms 病理回归（计划 §2.5）
    */
   it('② 单字查询常数分 > 真 SCORE_FLOOR 且全行同分', async () => {
-    if (!handle.available) return;
     const { hits } = await service.search([SPACE_ID], { q: '闸', limit: 20 });
     expect(hits).toHaveLength(3);
     for (const hit of hits) {
@@ -138,7 +136,6 @@ describe('单 CJK 字查询路径（真 PG · 真 DocSearchService 入口）', (
    *   打在全表候选上（性能病理回归）
    */
   it('③ 单字候选 = ts-only（trgm 沾边节不进结果）', async () => {
-    if (!handle.available) return;
     // 纯 trgm 沾边节：只有「阀门」、全文无「闸」字
     await handle.db?.query(
       `INSERT INTO doc_sections (doc_id, position, heading_path, content) VALUES ($1, 9, '', '阀门 选型记录')`,

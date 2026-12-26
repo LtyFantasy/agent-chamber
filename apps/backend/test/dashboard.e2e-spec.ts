@@ -12,7 +12,11 @@ describe('DashboardController (e2e)', () => {
     ({ app, mockRepos } = await createTestingApp());
 
     const jwtService = app.get(JwtService);
-    authToken = jwtService.sign({ sub: '00000000-0000-0000-0000-000000000005', email: 'test@example.com', role: 'observer' });
+    authToken = jwtService.sign({
+      sub: '00000000-0000-0000-0000-000000000005',
+      email: 'test@example.com',
+      role: 'observer',
+    });
 
     // Support JwtStrategy validation for every request (Actor unified model)
     mockRepos.User.findOne.mockResolvedValue({
@@ -51,7 +55,9 @@ describe('DashboardController (e2e)', () => {
     const boardQb = {
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
-      getRawOne: jest.fn().mockResolvedValue({ boardTaskCount: '25', boardCompletedTaskCount: '10' }),
+      getRawOne: jest
+        .fn()
+        .mockResolvedValue({ boardTaskCount: '25', boardCompletedTaskCount: '10' }),
     };
     mockRepos.Board.createQueryBuilder.mockReturnValue(boardQb as any);
 
@@ -123,7 +129,11 @@ describe('DashboardController (e2e)', () => {
 
   it('GET /dashboard/recent-topics - success', async () => {
     mockRepos.Topic.find.mockResolvedValue([
-      { id: '00000000-0000-0000-0000-000000000001', title: 'Recent Topic 1', updatedAt: new Date() },
+      {
+        id: '00000000-0000-0000-0000-000000000001',
+        title: 'Recent Topic 1',
+        updatedAt: new Date(),
+      },
       { id: 'topic-2', title: 'Recent Topic 2', updatedAt: new Date() },
     ]);
 

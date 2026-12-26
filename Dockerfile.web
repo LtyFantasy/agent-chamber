@@ -12,19 +12,19 @@ RUN if [ -n "$APK_MIRROR" ]; then sed -i "s|dl-cdn.alpinelinux.org|$APK_MIRROR|g
 RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
 COPY pnpm-workspace.yaml package.json ./
 COPY pnpm-lock.yaml ./
-COPY apps/web/package.json ./apps/web/
+COPY apps/web-next/package.json ./apps/web-next/
+# The file: dependency must be present at install time, including in the OSS projection.
+COPY apps/web-next/vendor/hument-memory-browser/ ./apps/web-next/vendor/hument-memory-browser/
 COPY packages/shared/package.json ./packages/shared/
 # web 类型层依赖 roundtable-protocol（workspace:*，api.ts `import type { SeatVendor }`，
 # review-0831 收窄引入）——其 package.json 不进过滤安装 COPY 集则首次 install 不建
 # workspace 链接、dist 不编译，web 构建类型检查报 Cannot find module
 # （v1.72.2 从零冒烟实证，2026-09-02；同族坑见 Dockerfile.backend roundtable-runner 注）
+COPY packages/remote-protocol/package.json ./packages/remote-protocol/
 COPY packages/roundtable-protocol/package.json ./packages/roundtable-protocol/
-# 原生模块编译工具链：workspace 根 install 会触发 bcrypt 等原生模块的 install
-# 脚本，其 node-pre-gyp 预编译包托管在 github releases，国内拉取偶发
-# socket hang up 时会 --fallback-to-build 走源码编译，alpine 无 python3/make/g++
-# 则 gyp configure 必炸（v1.51.3 冒烟 mcp 镜像同坑实证，2026-08-13）。
-# 仅 builder 阶段需要，不进运行时镜像
-RUN apk add --no-cache python3 make g++
+# This installation set contains web/shared/protocol, not backend or bcrypt.
+# Next.js SWC/sharp use their Alpine platform packages, so the copied legacy
+# bcrypt python/make/g++ fallback layer is unnecessary here.
 # lockfile 已随仓导出，严格 --frozen-lockfile：回退只会掩盖 lockfile 漂移
 RUN pnpm install --frozen-lockfile
 COPY . .
@@ -35,18 +35,20 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 # workspace:*，入口是编译产物 dist/；干净克隆下 dist 不存在，直接 build web 会报
 # Module not found）——workspace 依赖拓扑序，同 Dockerfile.backend
 RUN pnpm --filter @agent-chamber/shared build
+RUN pnpm --filter @agent-chamber/remote-protocol build
 RUN pnpm --filter @agent-chamber/roundtable-protocol build
-RUN pnpm --filter @agent-chamber/web build
+# Opt in only for this Docker build; ordinary and shadow host builds keep next start.
+RUN NEXT_OUTPUT_STANDALONE=1 pnpm --filter @agent-chamber/web-next build
 
 FROM node:22-alpine
-WORKDIR /app/apps/web
+WORKDIR /app
 ENV NODE_ENV=production
-# 根 node_modules 提供完整的 .pnpm store；apps/web/node_modules 中的 symlink 通过 ../../../node_modules/.pnpm 解析
-COPY --from=builder /app/node_modules /app/node_modules
-COPY --from=builder /app/apps/web/.next ./.next
-COPY --from=builder /app/apps/web/node_modules ./node_modules
-COPY --from=builder /app/apps/web/package.json ./
-COPY --from=builder /app/apps/web/next.config.js ./
-COPY --from=builder /app/apps/web/public ./public
+# The generated server reads these values; Docker's default HOSTNAME is not a bind address.
+ENV PORT=8742 HOSTNAME=0.0.0.0
+# Copy the full traced monorepo tree, preserving its /app/apps/web-next/server.js geometry.
+# Static/public files are separate Next assets; build caches and full dependencies stay out.
+COPY --from=builder /app/apps/web-next/.next/standalone ./
+COPY --from=builder /app/apps/web-next/.next/static ./apps/web-next/.next/static
+COPY --from=builder /app/apps/web-next/public ./apps/web-next/public
 EXPOSE 8742
-CMD ["node", "node_modules/next/dist/bin/next", "start", "-p", "8742"]
+CMD ["node", "apps/web-next/server.js"]

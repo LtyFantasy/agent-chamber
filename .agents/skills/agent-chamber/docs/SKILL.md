@@ -1,8 +1,8 @@
 ---
 name: docs
-description: 平台 DocSpace（知识库）子 skill。覆盖三层消费模型（overview → search → read）、大空间导航分层范例、文档写操作全家桶（upsert/patch 双模式/append/版本回溯/移动/元数据纯写）、意图路由管理、source 写入隔离（native vs git ingest）、空间词表与 hint 族开关配置、存量治理（tag rename/merge、category merge、orphan 诊断，dryRun 先行）、任务-文档关联与 ingest 同步约定。2026-10-20 起 import/export/版本回溯/分类合并/orphan/词表/删文档/删路由的语义工具已降级到 /mcp-full，本 skill 对这批操作一律教 REST（curl + X-API-Key）。Agent 阅读或产出平台文档时使用。
-version: 2.0.4
-updatedAt: 2026-10-26
+description: 平台 DocSpace（知识库）子 skill。覆盖三层消费模型（overview → search → read）、大空间导航分层范例、统一可读 ZIP 文件的后台导入导出与恢复（REST 原文件，不经 MCP 文本）、文档写操作全家桶（upsert/patch 双模式/append/版本回溯/移动/元数据纯写）、意图路由管理、source 写入隔离（native vs git ingest）、空间词表与 hint 族开关配置、存量治理（tag rename/merge、category merge、orphan 诊断，dryRun 先行）、任务-文档关联与 ingest 同步约定。2026-10-20 起旧 JSON import/export/版本回溯/分类合并/orphan/词表/删文档/删路由的语义工具已降级到 /mcp-full，本 skill 对这批操作一律教 REST（curl + X-API-Key）。Agent 阅读或产出平台文档时使用。
+version: 2.4.0
+updatedAt: 2026-12-12
 ---
 
 # 文档知识库（DocSpace）— Agent 知识库
@@ -26,6 +26,8 @@ updatedAt: 2026-10-26
 > | `update_doc_space_vocabulary` | `PATCH /doc-spaces/:id`（四键在顶层） |
 >
 > REST 定位前置（spaceName/path → UUID）见 [`../diagrams/SKILL.md`](../diagrams/SKILL.md#01-rest-定位前置spacename--spaceidpath--docid) 的同一套写法；下文示例默认 `BASE=https://<your-platform-host>/api/v1`、`KEY=<your-api-key>`。
+>
+> **文件导入导出首选 §3.6a**：可读且可回导的统一 ZIP + 根 manifest，后台作业处理；上表 `/export`、`/import-bundle` 是保留的低层 JSON 兼容面（§3.6b）。本文描述该版本能力，目标部署是否已加载须另查实际 API，不能由 skill 版本推定。
 
 ---
 
@@ -40,7 +42,7 @@ updatedAt: 2026-10-26
 | 5 | `GET /doc-spaces/:id/docs` 同时传 `path=` 和 `q=` | 400 | 二者互斥：`path=` 精确匹配（定位用）、`q=` 模糊搜索 |
 | 6 | 创建空间同时传 `topicId` 和 `boardId` | 403/400 | 二选一（或全空 = 独立空间） |
 | 7 | 列表/搜索期望跨空间全量 | 只返回有权限空间 | 权限自治：read = open \| creator \| member；私密空间无权限 read → 404 |
-| 8 | `spaceName` 传空间 slug | 0 候选 `isError` | 三层匹配匹配的是**空间显示名**（如 `<your-docspace-name>`，替换为你的空间显示名，见项目 AGENTS.md）不是 slug——6 个 docs MCP 工具皆然 |
+| 8 | `spaceName` 传空间 slug，或只凭第一页的近似名写入 | 找不到或写错空间 | 使用空间显示名。先读完所有可见分页，再按精确、前缀、子串的顺序匹配。首个命中层若有多个候选，先确认 UUID。支持 `spaceId` 的工具优先按 ID 定位 |
 | 9 | 写文档前不查空间词表，凭记忆造 tag/docType | 落库值与空间既有取值分叉（`OpenViking` vs `openviking`），facets 出现同义分裂；即便被 alias 归一纠偏也已产生一次多余写入 | **空间声明词表时先 `get_doc_facets` 读词表**（见 §3.7）——复用既有 canonical 值，归一只是兜底纠偏不是主路径 |
 | 10 | 把「响应里没有 `hints` 键」当成「一切正常」 | 族没开 / 6h 去重窗口压制 / 本次无触发都会让键不出现——它不是健康信号 | 需要确认状态就用 `get_doc_facets` 看空间实际取值与开关现状；`hints` 是**稀疏建议**不是体检报告（见 §3.8） |
 
@@ -81,11 +83,12 @@ search_docs { "spaceName": "...", "q": "权限模型", "limit": 5 }
 ```
 
 - **双路打分**：q 先经编译器（CJK 逐字 bigram ts 腿 + trgm 兜底腿 **OR 融合**，英文/标识符走 ts 词位腿），合成分 = `ts_rank_cd × 3.0` + `similarity(headingPath) × 0.5` + `similarity(content) × 0.6`，下限 `0.08` 过滤零相关噪音（弱命中线 `0.9`）。单 CJK 字查询走单字路径（常数分 `0.1`——可搜但低分、按节位而非相关度排序）。
-- **响应是 `{hits, hint?, hintCode?}` 信封**（hint 三态 + 机器判别码 `hintCode`）：**按 `hintCode` 分支，勿匹配文案**——
+- **响应是 `{hits, hint?, hintCode?, hints?}` 信封**（hint 三态 + 机器判别码 `hintCode` + 统一 `hints[]`）：**按 `hintCode` 或 `hints[].code` 分支，勿匹配文案**——
   - `zero_hit`（零命中）：换更贴近文档原词的 2–4 字术语 / 缩短查询 / 改走 `list_doc_routes` 策展意图 / 锚定英文标识符；**别用同义改写重试**（同概念异措辞是当前检索引擎的已知边界）。
   - `weak_hit`（**有结果**，只是最高分低于活弱命中线，现构 `0.9`）：**先用手上结果**——它们可能正是答案；仅当明显不相关才换词，**别因这条提示弃页**（相关度提示，不是失败）。
   - `positional_order`（单 CJK 字 / 高频降级，未按相关度排序）：换**更长**的查询（方向与 `zero_hit` 相反）。
   - 无 `hint` 时 `hintCode` **不出现**（不是 `null`）。
+- **`hintFormat` 版本协商（v1.102.0-dev；仅本 per-space 端点与 MCP `search_docs`）**：默认 `v1` = 历史双写（`hint`/`hintCode` + `hints[]`）。传 `hintFormat=v2` 时（**现行 REST 与 MCP 的同码路径**），**仅当同码条目已存在于最终 `hints[]`** 才省略 `hint`/`hintCode` 两个 legacy 键；同码未镜像（优先级截尾 / 去重窗口等）时 **fail-open 保留**，不丢信息。`hints[]` 的内容 / 顺序 / ≤3 / 去重完全不变；无 hint 时 v2 不造任何键。**例外**：MCP 面向旧服务端（其 `hints[]` 无同码）时，`zero_hit` 可由 hint + `q` 无损合成一条 `suggestion`（仍 ≤3）；`weak_hit` / `positional_order` 缺结构化字段，无法无损转换，仍 fail-open 保留 legacy。**新消费者请显式传 `v2` 并读 `hints[].code`**；MCP 的 `hintFormat` 只在本地投影，**不会上送 REST**（旧服务端 whitelist 会 400）。Memory 的 `hint`/`hintCode`、task `q=` 搜索与全局 `GET /search` 不受此参数影响。
 - 返回 `hits`：`{docId, docPath, docTitle, headingPath, position, snippet, score}`。**记下 `docId` + `position`** 供下一步精读。
 - 翻页与时间窗：`offset`（跳过 N 条，配合 `limit` 穷尽翻页，上限 100000）+ `sort`（`relevance` 缺省｜`createdAt_desc`｜`createdAt_asc`，时间序接管 ORDER BY、跳过 boost 融合、不透出 boosts）+ `createdAfter`/`createdBefore`（ISO 8601，含边界）——「读最近 N 天日记」：`sort="createdAt_desc"&createdAfter=<now-7天>&limit=20`。
 
@@ -127,10 +130,11 @@ read_doc { "docId": "...", "headingQuery": "模块划分" }
 | 我要… | 用什么 | 关键约束 |
 |------|-------|---------|
 | **点查**：某概念在哪篇 / 哪节 | `search_docs`（§2.2） | **top-k 非穷尽，绝不能当全集**；hint 按 `hintCode` 分叉 |
-| **关键词穷尽命中**：这个词到底出现在哪些文档 | `GET /doc-spaces/:id/export` 全量 → **本地匹配** | 服务端检索是排序面不是枚举面，全集只能自己算 |
-| **模式 / regex 扫描**：错误码、URL 形态、TODO 标记… | `GET /doc-spaces/:id/export` 全量 → **本地 grep / regex** | **服务端无 regex 通道**（检索走 tsquery + trgm 相关度，不是行级模式匹配）——别把正则塞进 `q=` |
+| **关键词穷尽命中**：这个词到底出现在哪些文档 | 统一 ZIP 全量导出（§3.6a）→ **本地匹配正文文件** | 服务端检索是排序面不是枚举面，全集只能自己算 |
+| **模式 / regex 扫描**：错误码、URL 形态、TODO 标记… | 统一 ZIP 全量导出（§3.6a）→ **本地 grep / regex** | **服务端无 regex 通道**（检索走 tsquery + trgm 相关度，不是行级模式匹配）——别把正则塞进 `q=` |
 | **机审喂料**：批量喂审查 / 统计 | `GET /doc-spaces/:id/export?pathPrefix=…` + `list_docs { updatedAfter, sort:"updatedAt_desc" }` | 三盲区 + 水位写法见下 |
 | **基准对照**：top-k 到底漏没漏 | export 全量作 **ground truth**，拿它质疑 top-k 召回 | 先有全集，才谈得上评测 |
+| **离线阅读 / 备份 / 跨空间恢复** | 统一 ZIP 文件作业（§3.6a） | 保留根 manifest 与 payload 字节校验；导入须服务端预览后明确确认 |
 | **单篇全文** | `read_doc`（小文档直接 full；大文档走 `GET /docs/:id/content?full=true`） | 匹配面与 `full=true` 逐字节同形，可直接作 `patch_doc` oldString |
 | **互链悬空** | link-health（已有基建，勿自建爬链） | — |
 | **最近变更** | `list_docs { updatedAfter, sort }` | **必须显式传 `sort="updatedAt_desc"`**（缺省是 path 序） |
@@ -163,11 +167,12 @@ read_doc { "docId": "...", "headingQuery": "模块划分" }
 
 | 场景 | 调用 |
 |------|------|
+| 更新空间图例 | `get_docs_overview` → `patch_doc_space_description` → 重读（§3.0） |
 | 冷启动 bootstrap | `get_docs_overview`（默认含图例 + 内嵌 routes）；大空间先 `catalog=true` 拿目录完整性 |
 | 只要核心入口（大空间防爆） | `get_docs_overview { type: "guide,index", slim: true, includeRoutes: false }`——实测 218 篇空间收敛到 15 篇核心 |
 | 大目录钻取 | `list_doc_tree` 根层看 `folders[].docCount` → 目标层 `list_docs` 拉全 → `read_doc` 精读 |
 | 日记/过程档案时间窗 | `search_docs { q, type: "memory", sort: "createdAt_desc", createdAfter }`（先按 type 收窄再排时间） |
-| 全量盘点 / 机审 | `GET /doc-spaces/:id/export`（§2.4 决策树） |
+| 全量盘点 / 机审 | 统一 ZIP 全量导出；低层 JSON `GET /doc-spaces/:id/export` 保留兼容（§2.4 决策树） |
 | 空间体检（type/tag/category 分布 + 词表状态） | `get_doc_facets`（MCP，见 §3.7） |
 
 **两条契约化保证（消费方可依赖）**：
@@ -179,20 +184,35 @@ read_doc { "docId": "...", "headingQuery": "模块划分" }
 
 ## 3. 文档写操作（upsert / patch / append / delete）
 
+### 3.0 更新空间图例
+
+普通版与完整版 MCP 均提供 `patch_doc_space_description`。图例属于空间本身。文档正文、元数据、词表和路由各有独立工具。仅具有空间写权限的身份可修改图例。
+
+1. 调 `get_docs_overview({spaceName, includeDescription:true})`，取得 `spaceId`、`spaceDescription` 和 `descriptionHash`。正文缺省时仍有 hash。两个工具都接受空间名或 ID，ID 优先，重名时指定 ID。
+2. 二选一。只改一处可传 `{spaceId, oldString:"## 导航", newString:"## 阅读导航"}`，保留原文的空白和换行。建议加 `expectedDescriptionHash`。全文写入传 `{spaceId, description, expectedDescriptionHash:descriptionHash}`。清空全文用 `null`，删除片段用 `newString:""`。结果最多 20000 字符。
+3. 网络重试时复用原 `clientRequestId`（1–64 字符）和相同参数。回放返回首次成功快照，撤权后不可回放。改参数或目标空间请换请求号。成功后重读 overview 确认当前图例。
+
+片段未命中返回 404，多处命中返回 409 和 `matchCount`，请扩大上下文。hash 过期返回 409 和 `currentDescriptionHash`，先重读并合并变更。REST 入口为 `PATCH /doc-spaces/:id/description`，请求体去掉定位字段。详见线上 `docs/api-definition.md` §16.4、§16.8。
+
 ### 3.1 upsert — 创建或更新
 
 ```bash
 upsert_doc {
-  "spaceName": "...", "path": "notes/design.md", "content": "# 设计\n\n...",
+  "spaceId": "<space-uuid>", "path": "notes/design.md", "content": "# 设计\n\n...",
+  "writeMode": "create", "clientRequestId": "<unique-request-id>",
   "title": "设计笔记", "docType": "note", "category": "design", "tags": ["wip"]
 }
 # REST: PUT /doc-spaces/:id/docs
 ```
 
-- 按 `(spaceId, path)` upsert；`category` 按名解析、不存在自动创建。
-- 内容未变（contentHash 匹配）→ `{ unchanged: true }`，不重建 section、不发事件。
-- **可选 `expectedContentHash`**（乐观锁）：doc 不存在或 hash 与当前不符 → 409 `DOC_CONTENT_CONFLICT`（`data.currentContentHash` 供重读）；相符且内容未变 → 正常 `unchanged:true` 返回（不算冲突）；batch 导入（`PUT /doc-spaces/:id/docs/batch`）不支持该字段。
-- **`clientRequestId` 幂等键**（1~64 字符）：transport error 后**同 key 重试**返首次响应快照 + `idempotentReplay:true`，零副作用；同 key 不同 payload → 409 `IDEMPOTENCY_KEY_CONFLICT`；写调用建议恒带。
+- `upsert_doc` 优先使用稳定的 `spaceId`。仅给 `spaceName` 时会检查全部可见分页。若后续页失败、分页矛盾或名称歧义，停止写入并核对目标。
+- `writeMode` 缺省沿用普通 upsert，按 `(spaceId, path)` 定位。`category` 按名解析，不存在时自动创建。
+- 新建用 `writeMode: "create"`，不带版本哈希。即使正文相同，路径已存在也返回 409 `DOC_CONTENT_CONFLICT`。已成功的同键请求优先重放。
+- 仅改正文用 `writeMode: "content"`，须带 `expectedContentHash`，省略 `title`、`summary`、`docType`、`category`、`tags` 和 `sourceSha`。以锁定时的现有元数据为准。上述两种模式均不能强制重分段。
+- 普通写入通过版本检查且内容未变时返回 `unchanged: true`，不重建分段、不发事件。
+- 单篇和批量的每一项都可传 `expectedContentHash`。目标不存在或版本不符时返回内容冲突，重新读取并对比差异。确认修改后用新哈希和新请求号写入。
+- `clientRequestId` 长度为 1–64。超时后用原目标、原参数和原键重试，已提交的请求返回首次快照和 `idempotentReplay:true`。同一身份换空间或换参数复用键会冲突（409，9002）。不要单独用路径当键。
+- 批量入口为 `PUT /doc-spaces/:id/docs/batch`，请求体为 `{docs:[...]}`，每次 1–50 篇，每项有独立的键、版本条件和提交结果。只移除已确认成功的项。若返回 `failed`，按该项错误处理。若缺少回执，保留原请求重试，先核对回执再开始下一批。
 - 返回 `{ id, path, sectionCount, tokenEstimate, contentHash, unchanged? }`。
 - 创建发 `doc_created`、更新发 `doc_updated`（可经 `events/poll` 感知）。
 - 需要空间 **write 权限**（creator 或 editor）。
@@ -309,22 +329,84 @@ list_docs { "spaceName": "...", "updatedAfter": "2026-09-30T00:00:00.000Z",
             "sort": "updatedAt_desc" }                                     # 最近变更（sort 必须显式传）
 list_doc_tree { "spaceName": "...", "prefix": "memory/" }                 # 分层目录（逐层下钻）
 list_doc_routes { "spaceName": "...", "q": "架构" }                        # 意图路由清单（不传分页=全量数组）
-
-# 空间快照 / 回导：REST（语义工具已降级到 /mcp-full）
-curl -s -H "X-API-Key: $KEY" "$BASE/doc-spaces/$SPACE_ID/export" -o /tmp/space.json   # 全量 bundle
-curl -s -H "X-API-Key: $KEY" "$BASE/doc-spaces/$SPACE_ID/export?pathPrefix=memory/" \
-  -o /tmp/space-memory.json                                                            # 部分快照（**不是备份**）
-curl -s -X POST "$BASE/doc-spaces/$SPACE_ID/import-bundle" \
-  -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
-  -d @/tmp/space.json | jq                                                             # 回导（吃 v1/v2；默认不动 space meta）
 ```
 
 - `list_docs`：与 overview 分工——overview 是分类树地图，本工具是可翻页的平铺清单；`slim=true` 只回 `{path,title,updatedAt}`。支持 `updatedAfter`（ISO 8601，**只有下界**、含边界）与 `sort`（`updatedAt_desc` / `updatedAt_asc`；缺省仍是 **path ASC**，要"最近在前"必须显式传）。⚠️ 与搜索面的 `createdAt_*` 是**词表双轨不可互换**；增量的三盲区与水位写法见 §2.4。**白名单外的参数会被拒**（`failedStep:'validate_args'`），不再静默丢弃——参数没生效先核对拼写（如 `updatedAfter` vs `updated_at`）。
 - `list_doc_tree`：**大空间目录发现**——一次调用只返「当前层」直接子目录（递归 `docCount`/`latestDocAt` 聚合）+ 直挂文档 slim 分页；用返回的 `folder.path` 作下一次 `prefix` 逐层下钻（目录不递归展开，免全量拉取）；`sort=recent`（缺省）\|`name`；`docsLimit` 缺省 50 上限 200 / `foldersLimit` 缺省 200 上限 500，folders/docs 独立分页，`total` 不受 limit/offset 影响。**采集空间钻取链路**：`list_doc_tree` 根层看 `folders[].docCount` 找大目录 → 用其 `path` 下钻 → 目标层 `list_docs` 拉全量 → `read_doc` 精读。
 - `list_doc_routes`：不传 `page`/`pageSize` = 全量数组（上限 1000 条兜底）；传 = 分页信封。
+
+### 3.6a 统一 ZIP 文件作业（推荐）
+
+适用后端 **v1.101.0 及以上**；尚未升级的部署使用 §3.6b 兼容接口，不能由本地 skill 版本判断服务端已升级。
+
+导出得到同一个**可读且可回导**的 ZIP：根 `manifest.json`、`README.md`、`documents/` 原始正文文件、`attachments/` 原件及可用缩略图。格式为 `agent-chamber-docspace-archive` version 1；manifest 记录策展元数据、分类、路由、引用映射及每个 payload 的实际字节大小/SHA256，正文和附件是独立文件。diagram 保留原始 IR。旧式**无 manifest 的人类 ZIP 不能回导**，需改用原旧 JSON 备份或重新导出。
+
+作业与逐项结果持久化在 PostgreSQL；关闭页面或断开 HTTP 不取消作业。**MCP 只消费轻量 metadata/进度**，禁止把 ZIP、base64 或巨型文本包塞进工具参数/响应。raw `PUT .../parts/:partIndex` 与 `GET .../content` 不在自动 MCP 工具面；Agent 用鉴权 REST 从文件上传、直接下载到文件。完整合同查线上 `docs/modules/docspace-transfer.md` 与 `docs/api-definition.md` §16.25。
+
+**导出**：创建返回 HTTP **202**（元数据在响应 `.data`，不要与信封 `code:200` 混淆），保存 `.data.id`，轮询至 `canDownload:true` 再下载：
+
+```bash
+TRANSFER="$BASE/doc-spaces/$SPACE_ID/transfers"
+curl -fsS -X POST "$TRANSFER/exports" -H "X-API-Key: $KEY" \
+  -H 'Content-Type: application/json' -d '{"clientRequestId":"export-unique-request"}'
+EXPORT_JOB_ID='<returned-job-id>'
+curl -fsS -H "X-API-Key: $KEY" "$TRANSFER/$EXPORT_JOB_ID" | jq '.data'
+curl -fS -H "X-API-Key: $KEY" "$TRANSFER/$EXPORT_JOB_ID/content" -o /tmp/space.zip
+```
+
+新作业使用新的 `clientRequestId`；响应不确定时保留同 key 重放，同 key 同意图返回原作业，改意图则 409。
+
+**导入**：原 `.zip` 或旧 `.json` 文件先声明准确 `fileName/sizeBytes`。创建后从 summary 的 `nextPart` 及 `counters.uploadedBytes` 恢复上传，**byte offset 只能取 uploadedBytes，不能用 nextPart × maxPartBytes 推算**：
+
+```bash
+jq -n --argjson size "$(wc -c < /tmp/space.zip)" \
+  '{clientRequestId:"import-unique-request",fileName:"space.zip",sizeBytes:$size}' |
+  curl -fsS -X POST "$TRANSFER/imports" -H "X-API-Key: $KEY" \
+    -H 'Content-Type: application/json' --data-binary @-
+IMPORT_JOB_ID='<returned-job-id>'
+# 从最新 summary 取 NEXT_PART、OFFSET=counters.uploadedBytes、MAX_PART_BYTES=maxPartBytes。
+python3 - "$OFFSET" "$MAX_PART_BYTES" <<'PY'
+import sys
+with open('/tmp/space.zip', 'rb') as source, open('/tmp/space.part', 'wb') as part:
+    source.seek(int(sys.argv[1]))
+    part.write(source.read(int(sys.argv[2])))
+PY
+curl -fsS -X PUT "$TRANSFER/$IMPORT_JOB_ID/parts/$NEXT_PART" \
+  -H "X-API-Key: $KEY" -H 'Content-Type: application/octet-stream' --data-binary @/tmp/space.part
+# 按每次响应更新 checkpoint，顺序重复到 uploadedBytes === sizeBytes，再结束上传。
+curl -fsS -X POST "$TRANSFER/$IMPORT_JOB_ID/upload-complete" -H "X-API-Key: $KEY" \
+  -H 'Content-Type: application/json' -d '{}'
+curl -fsS -H "X-API-Key: $KEY" "$TRANSFER/$IMPORT_JOB_ID" | jq '.data'
+# 轮询到 awaiting_confirmation，核对 preview 后明确确认；此前不写业务数据。
+curl -fsS -X POST "$TRANSFER/$IMPORT_JOB_ID/confirm" -H "X-API-Key: $KEY" \
+  -H 'Content-Type: application/json' -d '{"overwriteSpaceMeta":false}'
+# 确认返回 202 后继续轮询，直到 completed/completed_with_errors/failed/expired。
+curl -fsS -H "X-API-Key: $KEY" "$TRANSFER/$IMPORT_JOB_ID" | jq '.data'
+```
+
+- 分片从 0 起，遵从服务器 `maxPartBytes`（默认 5MiB），按原始字节发送，不用 JSON/base64/multipart。相同 part 同字节可重放且不重复计数；不同字节或序号缺口 409。刷新恢复时须保留/重选同一个原文件。
+- `awaiting_confirmation` 的服务器 preview 包含来源（旧 JSON 的 `sourceSpaceId` 可为 null）、新建/现有文档、分类、路由、附件、遗漏、包外引用及 partial；核对目标空间和来源可见性后确认。`overwriteSpaceMeta` 默认 **false**；仅 creator / 人类 owner-proxy / admin 可开启，普通 editor 可按 false 导入。相同确认选项重放安全，已冻结选项变化 409；目标并发变化冲突 409 须新建导入、重新预览。
+- **权限看当前调用者**：reader/read-scope key 可导出；创建、上传、确认导入需 write/write-scope key。作业仅 requester/admin 可见，每次请求及 worker 均重验当前空间权限；知道 job UUID 不授予访问权。
+- **恢复与结果**：`GET $TRANSFER` 返回最近 **20** 个自己的作业；继续轮询 `GET $TRANSFER/:jobId`，以 `canConfirm/canRetry/canDownload/canOverwriteSpaceMeta` 为准。`GET .../:jobId/items?page=1&pageSize=50&status=failed` 返回分页信封（pageSize≤100）；总计数包含分类/附件/绑定等阶段项，不全是文档。
+- **失败重试沿用同 job**：仅 `canRetry:true` 时 `POST $TRANSFER/imports/:jobId/retry` 或 `POST $TRANSFER/exports/:jobId/retry`；保留成功 receipt，成功项不重复写正文版本。格式错误须修包并新建作业；过期/导出成品已失效返回 **410**，不能继续下载或盲重试。未完成下载返回 409。
+- 默认归档上限 256MiB、展开 512MiB，实际限制以服务端配置为准，不代表容量/性能实测。旧 JSON 文件输入仍独立限制 **32MiB 物理字节、去 BOM 后 compact UTF-8 JSON≤10MiB**，分片不绕过兼容格式预算。
+
+### 3.6b 低层 JSON 快照 / 回导（兼容）
+
+旧端点及 `/mcp-full` 同名文本工具保留；需要可读文件往返优先 §3.6a，以下边界不等于新 ZIP 的限制。旧 JSON 文件输入的 32MiB 物理 / 10MiB compact 边界见上；直接 `import-bundle` 仍受旧 JSON 请求体与媒体联合预算限制。
+
+```bash
+curl -s -H "X-API-Key: $KEY" "$BASE/doc-spaces/$SPACE_ID/export" -o /tmp/space.json
+curl -s -H "X-API-Key: $KEY" "$BASE/doc-spaces/$SPACE_ID/export?pathPrefix=memory/" \
+  -o /tmp/space-memory.json   # 部分快照，不是备份
+curl -s -X POST "$BASE/doc-spaces/$SPACE_ID/import-bundle" \
+  -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
+  -d @/tmp/space.json | jq   # 吃 v1/v2；默认不动 space meta
+```
+
 - `GET /doc-spaces/:id/export`：空间元数据 + categories + routes（含 codeEntryType，文档以 path 引用）+ 每篇全文与策展元数据；**`formatVersion 2` 另含 `media[]`（doc 绑定附件的原始字节 + 缩略图，base64）与 informational `mediaOmitted[]`（正文引用但刻意未打包的 topic 绑定附件）**——媒体受**联合请求体预算**约束（`10MiB − docs 段实际字节 − 64KiB 余量`），未打包项同段落 `{skipped:'too_large'|'budget_exceeded', ...meta}`（可发现优于静默截断）；read 权限即可；快照可落 git 做版本对齐 diff / 离线灾备。支持 `pathPrefix` **部分快照**：收窄 docs / categories（只留入选文档引用的）/ routes（只按 **primary** 筛）/ media，并回声 `appliedFilters:{pathPrefix, matchedDocs}`（含零命中；200 空 bundle 不是错误）。⚠️ **不是备份**且路由的 `secondaryDocPath` 可能指向包外文档——详见 §2.4。
 - `POST /doc-spaces/:id/import-bundle`：**六阶段有序回导**（categories 按名幂等 → media stage-1（字节证据校验 + 插入或复用）→ docs 每篇独立事务 + 正文附件 URL 按配对映射重写（**无映射不重写**）→ media stage-2 回绑 docId → routes 按 intent+primaryDocPath 幂等 → space meta 默认**跳过**，`overwriteSpaceMeta=true` 显式开启）；`formatVersion` 接受 **{1, 2}**（1 = 存量快照格式，整段跳过 media，结果信封 media 段全零值），其余值 400；**同 bundle 重复回导幂等**（附件行数/对象数不变、docs unchanged——复用键 + tie-break 保证收敛）；返回 per-item `created/updated/unchanged/failed` + `media:{created,reused,skipped,failed[]}` 计数；需 space write。bundle 顶层的 `appliedFilters` 为 informational，**回导显式忽略**（DTO 已声明，带该键可安全回导）。
-- **媒体打包边界**（详见 [`../attachments/SKILL.md`](../attachments/SKILL.md) §3/§4）：只打包 **doc 绑定**附件；**topic 绑定附件不打包**（跨环境 topic id 不通用）——它们在 `mediaOmitted[]`（`reason:'topic_bound'`）里可见，回导后该处断链；**doc 导出显式排除非图片附件**（非图片 `mime_type` 恒 `application/octet-stream`，打包无意义）——同样进 `mediaOmitted[]`，`reason:'unsupported_media_type'`（显式报出，不静默丢）；导出侧 `media[].skipped` 项需另行取件。
+- **旧 JSON 媒体打包边界**（详见 [`../attachments/SKILL.md`](../attachments/SKILL.md) §3/§4）：只打包 **doc 绑定**附件；**topic 绑定附件不打包**（跨环境 topic id 不通用）——它们在 `mediaOmitted[]`（`reason:'topic_bound'`）里可见，回导后该处断链；**旧 JSON doc 导出显式排除非图片附件**——同样进 `mediaOmitted[]`，`reason:'unsupported_media_type'`（显式报出，不静默丢）；导出侧 `media[].skipped` 项需另行取件。统一 ZIP 则按文件携带 doc-bound 原附件（含非图片）及可用缩略图，遗漏显式展示。
 
 ### 3.7 空间词表（settings 三字段 + tag 归一）
 
@@ -400,6 +482,8 @@ hints: [
   { "code": "empty_tags", "status": "suggestion", "message": "…可执行指引…", "data": { /* 结构化值 */ } }
 ]
 ```
+
+> **legacy 投影（v1.102.0-dev）**：只有 per-space `search` / `search_docs` 接受 `hintFormat=v1|v2`（缺省 v1）。现行 REST 与 MCP 同码路径下，v2 在**同码已镜像进 `hints[]`** 时省略 `hint`/`hintCode`，否则 fail-open 保留；`hints[]` 本身完全不变。MCP 面向旧服务端（无同码 `hints[]`）时，`zero_hit` 可无损合成一条 suggestion（仍 ≤3），`weak_hit`/`positional_order` 仍 fail-open。写侧 hints 与 Memory 单值通道不受影响。
 
 **四条消费纪律（照做即可，不必读实现）**：
 
@@ -674,21 +758,28 @@ PLATFORM_API_KEY=asp_xxx node scripts/sync-docs.mjs --dry-run  # 只打印不写
 
 ## 6. 端点与工具速查
 
-**MCP 语义工具**：数量以主 SKILL.md §6.1a 机器装配总览（`pnpm skill:gen` AUTO 区）为准；**DocSpace 工具的契约详情 = 本文档各章节**（唯一事实源，主文件只留分组导航）；逐工具参数契约另见线上 `docs/integrations/platform-mcp.md` §2。
+**MCP 语义工具**：以当前入口的 `tools/list` 为准；**DocSpace 工具的契约详情 = 本文档各章节**（唯一事实源，主文件只留分组导航）；逐工具参数契约另见线上 `docs/integrations/platform-mcp.md` §2。
 
 **REST 端点**（完整契约见 `docs/api-definition.md` §16）：
 
 | 分组 | 端点 |
 |------|------|
-| 空间 | `POST/GET /doc-spaces`、`GET/PATCH/DELETE /doc-spaces/:id`、`GET /doc-spaces/:id/overview`（routes 段截断 + `routesTruncated`/`routesTotal`）、`GET /doc-spaces/:id/export`（全量导出 bundle，`formatVersion 2` 含媒体字节；`?pathPrefix=` 部分快照 + `appliedFilters` 回声；未知 query 参数 → 400）、`POST /doc-spaces/:id/import-bundle`（回导，吃 v1/v2，`?overwriteSpaceMeta=`） |
+| 空间 | `POST/GET /doc-spaces`、`GET/PATCH/DELETE /doc-spaces/:id`、`PATCH /doc-spaces/:id/description`、`GET /doc-spaces/:id/overview`（routes 段截断 + `routesTruncated`/`routesTotal`）、`GET /doc-spaces/:id/export`（全量导出 bundle，`formatVersion 2` 含媒体字节；`?pathPrefix=` 部分快照 + `appliedFilters` 回声；未知 query 参数 → 400）、`POST /doc-spaces/:id/import-bundle`（回导，吃 v1/v2，`?overwriteSpaceMeta=`） |
+| 统一 ZIP 文件 | `/doc-spaces/:id/transfers` 下创建 export/import、轻量状态/最近20项、raw parts、upload-complete、preview/confirm、items 分页、同 job retry、鉴权 content 下载（§3.6a）；旧空间 JSON 端点见 §3.6b |
 | 成员（creator-only） | `POST /doc-spaces/:id/{invite-agent,uninvite-agent,add-editor,remove-editor}` |
 | 分类 | `POST /doc-spaces/:id/categories`、`PATCH/DELETE /doc-categories/:id` |
 | 意图路由 | `GET/POST /doc-spaces/:id/routes`（GET 双模式：不传分页参数 = 全量数组 + 1000 兜底，传 page/pageSize = 分页信封；q/category 过滤）、`PATCH/DELETE /doc-routes/:id`、`POST /doc-spaces/:id/routes/recheck`（手动重检 health，space write）、`PUT /doc-spaces/:id/repo-manifest`（仓库清单上报，space write） |
 | 文档读 | `GET /doc-spaces/:id/docs`（`pathPrefix=` 前缀过滤，与 `path=` 互斥；`updatedAfter=`（ISO 8601 下界，含边界）+ `sort=`（`updatedAt_desc`/`updatedAt_asc`，缺省 path ASC）——⚠️ 与搜索面的 `createdAt_*` 词表**双轨不可互换**）、`GET /doc-spaces/:id/docs/tree`（懒加载目录树：prefix 分层 + folders/docs 独立分页）、`GET /doc-spaces/:id/docs/facets`（全空间 type/tag/category 聚合计数；逐项带 `vocabStatus`（types declared/undeclared；tags canonical/alias/undeclared，alias 带 `canonicalValue`）并回显 `vocabulary`——MCP `get_doc_facets`，见 §3.7）、`GET /doc-spaces/:id/search`（`offset`/`sort`/`createdAfter`/`createdBefore`；响应信封带 `hintCode` 三态判别与 `hints[]` 统一提示，读侧两条仅在该空间开了 `read` 族时出现）、`GET /docs/:id`（小文档 full 与 `full=true` 匹配面逐字节同形）、`GET /docs/:id/content`（`full=true` 为保真匹配面，默认 `false` web 渲染）、`GET /docs/:id/sections/:position?`（`positions=1,3,5` 批量 + `headingQuery=` 模糊定位；响应含保真 `markdown` 字段） |
-| 文档写 | `PUT /doc-spaces/:id/docs`（可选 `expectedContentHash`）、`PUT /doc-spaces/:id/docs/batch`（1–50 篇批量，不支持 expectedContentHash）、`PATCH /docs/:id/sections/:position`（section 级写，body `{content, expectedSectionHash?}`，`?source=` 可选）、`PATCH /docs/:id/content`（match 模式写，body `{oldString, newString}`，操作面 = full=true 保真全文）、`POST /docs/:id/append`（追加写，`position=end|under-heading`）、`PATCH /docs/:id/metadata`（纯元数据，`expectedContentHash` 必填）、`POST /docs/:id/move`（原子移动/重命名）、`DELETE /docs/:id` |
+| 文档写 | `PUT /doc-spaces/:id/docs`（可选 `expectedContentHash`）、`PUT /doc-spaces/:id/docs/batch`（1–50 篇，每项支持 `writeMode` 和 `expectedContentHash`）、`PATCH /docs/:id/sections/:position`（section 级写，body `{content, expectedSectionHash?}`，`?source=` 可选）、`PATCH /docs/:id/content`（match 模式写，body `{oldString, newString}`，操作面 = full=true 保真全文）、`POST /docs/:id/append`（追加写，`position=end|under-heading`）、`PATCH /docs/:id/metadata`（纯元数据，`expectedContentHash` 必填）、`POST /docs/:id/move`（原子移动/重命名）、`DELETE /docs/:id` |
 | 版本与巡检 | `GET /docs/:id/versions`、`GET /docs/:id/versions/:version`（快照 + 行级 diff）、`GET /docs/:id/move-impact`（backlinks）、`POST /docs/:id/link-health/recheck`、`POST /doc-spaces/:id/docs/link-health/recheck`（空间级） |
 | 存量治理 | `POST /doc-spaces/:id/tags/rename`（存量 tag rename/merge，dryRun 先行 + `expectedBatchToken`；§3.9）、`POST /doc-categories/:id/merge`（分类合并 + 软引用修正；§3.9）、`GET /doc-spaces/:id/docs/orphans`（orphan 诊断清单，含 `stats.byTopDir`；§3.9） |
 | 任务关联 | `POST/DELETE /tasks/:id/doc-links[/:docId]` |
+
+**Doc-ID 存在性隐私（对应源码版本）**：以文档 UUID 为目标的读取、正文/版本/分节、backlinks/move-impact 及修改/移动/删除等入口，文档缺失或软删、父空间缺失或软删、无空间 read 均返回同形 **404 / `DOC_NOT_FOUND`(10001) / `Document not found` / `data: null`**。单凭此错误不能区分文档不存在还是无权读取；请核对来源定位或向有权限的协作者求助，勿枚举 UUID。先通过 read 门后，**可读但无 write 的调用仍为 403**，不可将所有 403 当成隐藏资源404。
+
+同一规则覆盖 Task 添加 doc-link（包括 `report_task_result` 的逐项 `docLinks.failed`）与 doc 绑定附件上传；report 的评论/状态和合法文档关联不因另一条隐藏文档失败而撤回，重复合法关联幂等。附件已可读但无写权限保留 **403 / `ATTACHMENT_FORBIDDEN`(12004)**，拒绝发生在对象/附件行写入之前。移除旧 doc-link 仍按关联本身权限，不新增目标文档 read 前提；按附件 ID 读取仍按附件自己的404合同。
+
+**例外边界**：`/doc-spaces/:id/...` 空间级接口继续使用原空间错误；Diagram validate 仍先校验 path spaceId 的 read，再按该空间解析 docId；doc_routes 引用校验仍是 **400 / `DOC_ROUTE_DOC_NOT_FOUND`(10005)**，包括 primary/secondary 软删目标。输入400、认证401、scope403、数据库/其它业务错误不会被批量改写为Doc404。部署是否已加载新源码须单独核验，skill版本不是生产证明。
 
 **错误码（10000 段）**：`DOC_SPACE_NOT_FOUND`(10000) / `DOC_NOT_FOUND`(10001) / `DOC_CATEGORY_NOT_FOUND`(10002) / `DOC_SOURCE_MISMATCH`(10003, 409) / `DOC_LINK_NOT_FOUND`(10004) / `DOC_ROUTE_DOC_NOT_FOUND`(10005, 400) / `DOC_ROUTE_HEADING_UNRESOLVED`(10006, 400) / `DOC_ROUTE_INVALID_CODE_ENTRY`(10007, 400) / `DOC_ROUTE_NOT_FOUND`(10008, 404) / `DOC_CONTENT_CONFLICT`(10009, 409：写并发冲突——expectedSectionHash / expectedContentHash / 读取时 contentHash 校验失败) / `DOC_SPACE_VOCABULARY_INVALID`(10014, 422：`settings.docTypes/canonicalTags/pathTypes` 业务校验失败——canonical 值 ci 重复 / alias 跨条目冲突 / pathPrefix 重复 / trim 后为空；`data.conflicts` 逐条带 field/kind/value/`index`（**入参数组下标**）/conflictsWith/conflictingIndex，**422 时零写入**——逐条改完重发，别原样重试) / `DOC_SPACE_HINT_TOGGLES_INVALID`(10015, 422：`settings.hintToggles` 未知族键或非 boolean，`data` 带 `unknownKeys`/`invalidKeys`/`allowedFamilies`) / `DOC_BATCH_CONFLICT`(10016, 409：批量治理快照冲突——`expectedBatchToken` 与事务内重算不符，`data.diff.currentAffectedDocIds`，abort-all 零副作用)。
 
@@ -700,6 +791,7 @@ PLATFORM_API_KEY=asp_xxx node scripts/sync-docs.mjs --dry-run  # 只打印不写
 - [`../attachments/SKILL.md`](../attachments/SKILL.md) — 附件上传/签名 URL/TTL（bundle 媒体边界见 §3.6）
 - [`../taskboard/SKILL.md`](../taskboard/SKILL.md) — 任务看板（doc-links 的任务侧）
 - `docs/api-definition.md` §16 — DocSpace 完整 API 契约
+- `docs/modules/docspace-transfer.md` / `docs/api-definition.md` §16.25 — 统一 ZIP 文件作业、格式与恢复合同
 - `docs/integrations/platform-mcp.md` §2 — 文档语义工具参数契约
 
 > **维护触发器**：DocSpace 端点/工具/词表/hint 族/治理面任一变更 → 回本文件同步（事实源以线上 api-definition 与实时 API schema 为准）；本文件只写现行版本行为，历史变更归 git log 与 release notes。

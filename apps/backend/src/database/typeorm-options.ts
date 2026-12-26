@@ -24,6 +24,9 @@
  *     `database/` 前缀）；改路径必须同步改 `typeorm-options.spec.ts` 的目录存在性断言。
  *   - `extra` 必须直接引用 `PG_CONNECTION_EXTRA`（同源引用，非再写一份字面量）：
  *     `%` 算子读的是会话参数，字面量副本一旦漂移即静默收窄召回范围。
+ *   - `extra` **只许用运行时档位**（`PG_CONNECTION_EXTRA`），禁止改用
+ *     `PG_CLI_CONNECTION_EXTRA`：后者不带 `statement_timeout` / `idle_in_transaction_session_timeout`，
+ *     换过去等于生产侧挂死保护静默消失（单测里那条 `toBe(PG_CONNECTION_EXTRA)` 就是夹具）。
  *
  * [关联代码]
  *   - src/app.module.ts — 唯一消费方（`TypeOrmModule.forRoot(buildTypeOrmOptions())`）
@@ -68,10 +71,10 @@ export function buildTypeOrmOptions(): TypeOrmModuleOptions {
     password: process.env.DB_PASSWORD || '***',
     // DB_NAME 优先，DB_DATABASE 为 .env.example 历史键名 fallback（A5：向后兼容）
     database: process.env.DB_NAME || process.env.DB_DATABASE || 'agent_chamber',
-    // 连接级会话默认值（pg_trgm 相似度阈值；DocSpace 检索预过滤 `%` 的召回前提）。
+    // 连接级会话默认值（pg_trgm 相似度阈值 + 运行时超时档位）。
     // ⚠️ 本工厂是**生产运行时的唯一 DataSource**（不复用 database/data-source.ts，那份只给
-    // TypeORM CLI 与真库测试用）——故两处必须同时引用同一常量，只改一处 = 测试绿而生产
-    // 静默丢召回。详见 database/pg-session-defaults.ts 文件头。
+    // TypeORM CLI 与真库测试用，走的是 CLI 档位）——故两处必须同时引用同一常量，只改一处 =
+    // 测试绿而生产静默丢召回 / 丢挂死保护。详见 database/pg-session-defaults.ts 文件头。
     extra: PG_CONNECTION_EXTRA,
     // 连接池容量上限（TypeORM 顶层池选项 → pg.Pool 的 max）：未配置时 pg 隐式 10，
     // 而任务乐观锁路径"持锁事务 + 全局 repo 第 2 条连接"的叠加形态会在池满时**永久挂死**

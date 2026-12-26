@@ -19,8 +19,8 @@ import * as path from 'path';
  *   ③ QueryBuilder 写：`.set(…)` 调用——实参与 ② 同走**平衡括号全文读取**（复审 MINOR：
  *      原实现逐行 `[^)]*` 会漏掉多行的 `.set({⏎ listId ⏎})`），命中判据是**键位**形态
  *      （对象字面量 `{ listId: … }` / 简写 `{ …, listId }` / 字符串键 `.set('list_id', …)`）。
- *      现实测 **0 真实站点**（登记为防未来分支；合成源码正向断言防它被写坏成死代码——
- *      空集合的"相等"本身无法区分"没有写入点"与"扫描器坏了"）。
+ *      位置 helper 已有真实站点；合成源码正向断言仍防其它写法分支退化——
+ *      单靠空集合的"相等"无法区分"没有写入点"与"扫描器坏了"。
  *      ⚠️ 刻意**不用裸 token 判定**：`Map.set(row.list_id, …)`（search.service.ts:638）的实参
  *      也含 `list_id`，但那不是列写入——裸 token 会凭空造出一个假写入点。键位判据天然排除它。
  *   ④ raw SQL：`SET list_id =`（守卫拒绝，migrations 除外）
@@ -31,9 +31,8 @@ import * as path from 'path';
  * [白名单 = 四个写入流（与方案决策表 item12 一一对应）]
  *   ① update 路径（`applyTaskUpdate`）——字面站点是 status→mappedStatus 自动吸附
  *      （`task.listId = targetList.id`）；同一方法里的 DTO 合并循环属盲区 B1。
- *   ② move（`task.listId = dto.listId`）
- *   ③ removeList 的 moveTasksTo（`taskRepo.update(id, { listId })`）
- *   ④ reorderTasks（`taskRepo.update(id, { position, listId })`）
+ *   ② move / PATCH 放置经 `placeTask` 写实体；
+ *   ③④ removeList / reorderTasks 经 `reorderTaskPositions` 写实体与批量 SQL。
  *
  * [不变量：每个写入点都必须过跨板门]
  *   ①②③④ 都走 `TaskService.assertCrossBoardPlacement`（调用点注释写明门的方向：防注入
@@ -90,8 +89,9 @@ const QB_SET_CALL_RE = /\.set\s*\(/g;
  * 键名后的 `[,}:]` 是必要的边界（`listIds:` 这类近似名不得命中）。
  */
 const QB_LIST_ID_KEY_RE = /(?:^|[{,])\s*['"]?(?:listId|list_id)['"]?\s*[,}:]/;
-/** 宿主方法声明（2 空格缩进的类方法；允许修饰符） */
-const HANDLER_RE = /^ {2}(?:(?:public|private|protected|static|async)\s+)*([A-Za-z_$][\w$]*)\s*\(/;
+/** 宿主声明：类方法或局部位置 helper 的顶层导出函数。 */
+const HANDLER_RE =
+  /^(?: {2}(?:(?:public|private|protected|static|async)\s+)*|export (?:async )?function )(?!if\b|for\b|while\b|switch\b|catch\b)([A-Za-z_$][\w$]*)\s*\(/;
 /**
  * 盲区守卫 B1：DTO 合并循环那行必须还在（键是运行时字符串 ⇒ 任何字面扫描都看不见它）。
  * 这行一旦被删/改写，说明 update 路径的写入形态变了，必须重新审计本白名单。
@@ -118,12 +118,10 @@ interface WriteSite {
 const WHITELIST: readonly string[] = [
   // ① update 路径（status→mappedStatus 吸附；同板受限，见 task.service 注释）
   'apps/backend/src/modules/task/task.service.ts::applyTaskUpdate::assign',
-  // ② move
-  'apps/backend/src/modules/task/task.service.ts::move::assign',
-  // ③ removeList 的 moveTasksTo（批量转移）
-  'apps/backend/src/modules/board/board.service.ts::removeList::taskRepo.write',
-  // ④ reorderTasks（批量改列，兼跨板搬运通道）
-  'apps/backend/src/modules/board/board.service.ts::reorderTasks::taskRepo.write',
+  // Explicit placement and legacy batch writers share the list-first position helper.
+  'apps/backend/src/modules/task/task-position.ts::placeTask::assign',
+  'apps/backend/src/modules/task/task-position.ts::reorderTaskPositions::assign',
+  'apps/backend/src/modules/task/task-position.ts::reorderTaskPositions::qb.set',
 ];
 
 /** B4：DTO 回填站点（不是任务写入）：receiver=dto，显式排除但计数守卫 */
@@ -191,7 +189,7 @@ function isCommentLine(line: string): boolean {
 /**
  * 抽出源码全文里的 `.set(…)` 调用及其**平衡括号实参**（③ 分支的唯一实现点）。
  *
- * 独立成函数是为了让"防死代码"的合成断言走**同一条代码路径**：现实测 0 真实站点，
+ * 独立成函数是为了让"防死代码"的合成断言走**同一条代码路径**：除真实位置写入外，
  * 若只在真树上断言，本分支被写坏（正则改错/判据反转）时集合相等仍然绿。
  *
  * @param content 源码全文
@@ -318,10 +316,9 @@ describe('task.list_id 写入点白名单（源码扫描，F4-2 / V2-N2）', () 
 
   it('仓库写调用锚点确实扫到了调用（覆盖度证据：同族形态被真的读过实参）', () => {
     // 复审 C2：原实现只认 update(，`save(` 不进扫描面 ⇒ "扫描器比它声称的窄"。
-    // 本断言保证同族锚点在工作（**实测 9 次：save 7 + update 2**），否则下面的白名单
-    // 相等只是"没扫到东西"的空绿。**8 是按当前树实测 9 取的地板：缩减须复核后下调**
-    // （真下调 = 同族写入被删/改名，那是要审的事，不是随手改数字）。
-    expect(result.repoWriteCallsScanned).toBeGreaterThanOrEqual(8);
+    // C将位置写入收口到helper：两个逐项update和重复save被移除，当前实测5个repo调用。
+    // 新的批量QB写由独立键位扫描与白名单双向相等继续守卫。
+    expect(result.repoWriteCallsScanned).toBeGreaterThanOrEqual(5);
     expect(result.repoWriteCallsScanned).toBeGreaterThan(result.sites.length);
   });
 
@@ -331,7 +328,7 @@ describe('task.list_id 写入点白名单（源码扫描，F4-2 / V2-N2）', () 
   });
 
   it('QB .set 分支可判：合成源码正向/负向匹配（防该分支被写坏成死代码）', () => {
-    // 现实测 0 真实站点 ⇒ 真树上的"集合相等"无法区分"没有写入点"与"扫描器坏了"。
+    // 真实位置 helper 由白名单钉住；合成断言补齐多行、简写等其它键位形态。
     // 故用合成源码打**同一条代码路径**（findQbSetCalls + QB_LIST_ID_KEY_RE）。
     const positive = [
       'await this.repo.createQueryBuilder()',
@@ -377,9 +374,8 @@ describe('task.list_id 写入点白名单（源码扫描，F4-2 / V2-N2）', () 
   it('每个写入点都归属到预期方法（防方法重命名后归属漂移）', () => {
     const byHandler = new Map(result.sites.map((site) => [site.handler, site.kind]));
     expect(byHandler.get('applyTaskUpdate')).toBe('assign');
-    expect(byHandler.get('move')).toBe('assign');
-    expect(byHandler.get('removeList')).toBe('taskRepo.write');
-    expect(byHandler.get('reorderTasks')).toBe('taskRepo.write');
+    expect(byHandler.get('placeTask')).toBe('assign');
+    expect(byHandler.get('reorderTaskPositions')).toBe('qb.set');
   });
 
   it('DTO 回填（dto.listId = …）不是任务写入：数量守卫防"顺手改语义"', () => {

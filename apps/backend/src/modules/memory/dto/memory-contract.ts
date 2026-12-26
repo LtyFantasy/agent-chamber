@@ -59,6 +59,7 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import type { MemoryExecutionSnapshot } from '../../../database/entities/memory-reformation-execution.entity';
 import type {
   MemoryBindingType,
   MemoryEngine,
@@ -224,6 +225,12 @@ export interface MemoryEngineDiagnostics {
  * 的唯一来源）。
  */
 export interface MemoryNominationDto {
+  /** Full original-rejected or current-execution next action; absent from metadata. */
+  hint?: string | null;
+  /** Full original-rejected or current-execution machine action; absent from metadata. */
+  hintCode?: string | null;
+  /** Full projection only; alias requires both source gates. */
+  currentExecution?: MemoryCurrentExecution;
   /** 投影档位（`full` = 全源可见的完整投影；`metadata` = 治理白名单降级投影） */
   projection: 'full' | 'metadata';
   // ─── 治理白名单字段（两档都有） ───
@@ -346,7 +353,25 @@ export interface MemoryCorrectionLinkFailure {
 }
 
 /** 提名动作（nominate / retry）响应（方案 §6：逐态 HTTP 语义 + hint 由 §7 子态驱动） */
+/** Bounded public execution history; credentials and source payload are never projected. */
+export interface MemoryCurrentExecution {
+  /** Durable operation identity. */
+  operationId: string;
+  /** Canonical owner; alias keeps its own ledgerId outside this object. */
+  canonicalLedgerId: string;
+  /** Current accepted execution stage. */
+  phase: string;
+  /** Immutable original unknown or rejected execution; unobserved usage/cost stays unknown. */
+  parent: MemoryExecutionSnapshot;
+  /** Last accepted child, or null before admission is collected. */
+  child: MemoryExecutionSnapshot | null;
+  /** Accepted local telemetry pointer; prepared has no fabricated event. */
+  acceptedEventId: string | null;
+}
+
 export interface MemoryNominationActionResponse {
+  /** Present only for explicit operations and authorized full projections. */
+  currentExecution?: MemoryCurrentExecution;
   ledgerId: string;
   projectId: string;
   formationState: MemoryFormationState;
@@ -565,8 +590,10 @@ export interface MemoryBindingInput {
  * - `engineDataSuspect`：三条件判据（与 recall **同一判据**，勿简化成单条件，见 memory-access）。
  */
 export interface MemoryGraphViewResponse {
-  /** 引擎 graph 响应**整块**（逐字；仅 `nodes` / `edges` 的数组内容经过滤） */
-  engine: HumentMemoryGraphView;
+  /** 引擎原始群归属留在后端，节点和边已按来源权限过滤。 */
+  engine: Omit<HumentMemoryGraphView, 'memberships'>;
+  /** 可见原始成员的群归属。旧引擎未提供归属时省略。 */
+  groupMemberships?: Array<{ groupId: string; memoryId: string }>;
   /** 是否有节点因来源不可见被丢弃 */
   filteredByPermission: boolean;
   /** 因来源不可见被丢弃的节点数（**只增不减**的口径：与引擎 `node_page.total` 不可比） */
@@ -587,6 +614,19 @@ export interface MemoryGraphViewResponse {
   trustLevel: typeof MEMORY_TRUST_LEVEL;
   decisionAuthority: typeof MEMORY_DECISION_AUTHORITY;
   usageNote: string;
+}
+
+/** 群目录只列当前调用者能够通过项目账本证明归属的群。 */
+export interface MemoryGroupDirectoryResponse {
+  groupIds: string[];
+}
+
+/** 群详情只交付可见成员与可独立读取的更正头。 */
+export interface MemoryGroupViewResponse {
+  groupId: string;
+  members: Array<{ memoryId: string; currentHeadMemoryId?: string }>;
+  visibleMemberCount: number;
+  nextCursor?: string;
 }
 
 /**

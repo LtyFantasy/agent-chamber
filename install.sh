@@ -25,6 +25,7 @@ INSTALL_DIR="${INSTALL_DIR:-$HOME/agent-chamber}"   # 安装目录
 TARGET_TAG="${TARGET_TAG:-}"                        # 指定版本（默认最新正式 Release）
 REPO_URL="${REPO_URL:-https://github.com/LtyFantasy/agent-chamber.git}"  # clone 地址（可切 SSH/镜像）
 GH_PROXY="${GH_PROXY:-}"                            # GitHub 访问代理前缀（如 https://mirror.ghproxy.com/），作用于 API/raw/clone
+USE_CN_MIRRORS=0                                   # --cn affects only this build, never persists defaults
 DRY_RUN="${DRY_RUN:-0}"                             # 1 = 只打印动作不执行
 
 # GitHub API 地址（经 GH_PROXY 前缀，便于网络受限环境走镜像）
@@ -53,6 +54,7 @@ Install or update Agent Chamber (stable releases only).
 Options:
   -d, --dir <path>    Installation directory (default: $HOME/agent-chamber)
       --tag <tag>     Install/update to a specific release tag (default: latest stable)
+      --cn            Use CN build mirrors for this run (custom env/.env values win)
       --dry-run       Print actions without executing anything
   -h, --help          Show this help message and exit
 
@@ -61,6 +63,8 @@ Environment variables:
   TARGET_TAG          Same as --tag
   REPO_URL            Git remote URL (default: https://github.com/LtyFantasy/agent-chamber.git)
   GH_PROXY            URL prefix for GitHub API/raw/clone access (e.g. a mirror), default empty
+  CHAMBER_CONNECTOR_ASSETS_DIR  Absolute directory with offline Connector release assets
+  CHAMBER_SKIP_CONNECTORS       Set to 1 to skip distributing Connector packages
   DRY_RUN             Set to 1 to enable dry-run mode
 
 Examples:
@@ -68,6 +72,8 @@ Examples:
   curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash
   # 更新已有安装到最新正式版
   curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash
+  # 仅本次构建使用国内镜像；持久源可配置在目标目录 .env
+  ./install.sh --cn
   # 安装/更新到指定版本
   ./install.sh --tag v1.40.0
 EOF
@@ -82,6 +88,8 @@ while [[ $# -gt 0 ]]; do
     --tag)
       [[ $# -ge 2 ]] || fail "$1 需要一个参数"
       TARGET_TAG="$2"; shift 2 ;;
+    --cn)
+      USE_CN_MIRRORS=1; shift ;;
     --dry-run)
       DRY_RUN=1; shift ;;
     -h|--help)
@@ -90,6 +98,71 @@ while [[ $# -gt 0 ]]; do
       fail "未知参数: $1（-h 查看用法）" ;;
   esac
 done
+
+# Ask Compose whether the target's effective values are nonempty. The controlled
+# stdin model renders only two fixed markers, never URLs/credentials or the real stack.
+# config does not contact the daemon/pull scratch, and .env is never sourced/eval'ed.
+build_source_state() { # TARGET_DIR -> APK/NPM nonempty flags (0 or 1)
+  local directory="$1" rendered
+  local -a compose_args=(--project-directory "$directory" -p chamber-build-sources -f -)
+  [[ ! -f "$directory/.env" ]] || compose_args+=(--env-file "$directory/.env")
+  if ! rendered="$(
+    # An empty caller variable must not hide a nonempty .env value from Compose.
+    [[ -n "${APK_MIRROR:-}" ]] || unset APK_MIRROR
+    [[ -n "${NPM_REGISTRY:-}" ]] || unset NPM_REGISTRY
+    docker compose "${compose_args[@]}" config 2>/dev/null <<'YAML'
+services:
+  source_policy:
+    image: scratch
+    environment:
+      APK_CONFIGURED: "${APK_MIRROR:+configured}"
+      NPM_CONFIGURED: "${NPM_REGISTRY:+configured}"
+YAML
+  )"; then
+    fail "无法解析目标 .env 构建源配置（docker compose config 失败；请检查配置）"
+  fi
+  # Only parse our own marker lines, including Compose versions that quote scalars.
+  awk '
+    $1 == "APK_CONFIGURED:" { apk_seen=1; gsub(/["\047]/, "", $2); apk=($2 == "configured") }
+    $1 == "NPM_CONFIGURED:" { npm_seen=1; gsub(/["\047]/, "", $2); npm=($2 == "configured") }
+    END { if (!apk_seen || !npm_seen) exit 1; print apk+0, npm+0 }
+  ' <<< "$rendered" || fail "无法读取 Compose 构建源配置标记"
+}
+
+# Preserve Compose's own .env quoting/interpolation instead of exporting its raw text.
+# Only a caller's nonempty shell value or this run's missing-value default is exported.
+configure_build_source() { # KEY DEFAULT CONFIGURED -> effective value left for Compose
+  local key="$1" fallback="$2" configured="$3"
+  if [[ -n "${!key:-}" ]]; then
+    export "$key"
+  elif [[ "$configured" == 1 ]]; then
+    unset "$key"
+  else
+    printf -v "$key" '%s' "$fallback"
+    export "$key"
+  fi
+}
+
+# Resolve in the checked-out release, so fresh and update use the target's configuration.
+# Explicit official defaults also stop older setup.sh releases from auto-selecting CN mirrors.
+configure_build_sources() { # TARGET_DIR -> exports two effective Compose build args
+  local directory="$1" state apk_configured npm_configured
+  local apk_default=dl-cdn.alpinelinux.org npm_default=https://registry.npmjs.org
+  state="$(build_source_state "$directory")" || return "$?"
+  read -r apk_configured npm_configured <<< "$state"
+  if [[ "$USE_CN_MIRRORS" == 1 ]]; then
+    apk_default=mirrors.aliyun.com
+    npm_default=https://registry.npmmirror.com
+  fi
+  configure_build_source APK_MIRROR "$apk_default" "$apk_configured"
+  configure_build_source NPM_REGISTRY "$npm_default" "$npm_configured"
+  # Registry URLs can contain credentials; report policy without printing effective values.
+  if [[ "$USE_CN_MIRRORS" == 1 ]]; then
+    info "本次构建使用国内镜像缺省；已有自定义源优先，.env 不改写"
+  else
+    info "本次构建沿用自定义源或官方源；.env 不改写"
+  fi
+}
 
 # ---------- 1. 依赖检查 ----------
 # install.sh 自身全流程依赖；docker compose 仅 update/启动阶段需要，提前一并检查
@@ -142,7 +215,8 @@ if [[ "$MODE" == "fresh" ]]; then
   if [[ "$DRY_RUN" == "1" ]]; then
     echo -e "${YELLOW}[dry-run]${NC} (cd $INSTALL_DIR && ./scripts/setup.sh)"
   else
-    (cd "$INSTALL_DIR" && ./scripts/setup.sh)
+    configure_build_sources "$INSTALL_DIR"
+    (cd "$INSTALL_DIR" && CHAMBER_INSTALL_TAG="$TARGET_TAG" ./scripts/setup.sh)
   fi
   info "安装完成: $TARGET_TAG @ $INSTALL_DIR"
   exit 0
@@ -153,19 +227,52 @@ fi
 # =============================================================================
 cd "$INSTALL_DIR"
 
-# 3.1 当前版本：最近可达 tag（安装即为 tag checkout，describe 结果即安装版本）
+# AGENT-CODE-HOOK | docs/integrations/oss-dual-repo.md §7 — 源码 tag 不能证明更新完成。
+# 3.1 当前源码版本。运行版本另从 backend 确认。
 CURRENT_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
 [[ -n "$CURRENT_TAG" ]] || fail "无法识别当前版本（无 git tag）。该目录可能不是通过 install.sh/git tag 方式安装的，不支持自动更新。"
 info "当前版本: $CURRENT_TAG → 目标版本: $TARGET_TAG"
 
-# 3.2 版本比较（strip v 前缀后 sort -V）
+# Only execute the target checkout's installer. Older releases predate Connector delivery.
+sync_connectors() {
+  if [[ -e scripts/connector-sync.sh || -e scripts/connector-release.json ]]; then
+    # An untracked helper left behind in an older checkout is not a release asset.
+    local files=(scripts/connector-sync.sh scripts/connector-sync.mjs scripts/connector-release.json package.json)
+    git ls-files --error-unmatch -- "${files[@]}" >/dev/null &&
+      git diff --quiet HEAD -- "${files[@]}" || fail "请先核对当前版本的 Connector 脚本和清单，避免运行本地变更。"
+    run bash scripts/connector-sync.sh "$TARGET_TAG"
+  fi
+}
+
+# curl | bash 从标准输入读取脚本。-T 只禁用伪终端，非交互命令仍可能读走后续脚本。
+compose_exec() {
+  docker compose exec -T "$@" </dev/null
+}
+
+# 只向当前 Compose 项目的 backend 查询。宿主机 PORT 和其他 HTTP 服务不能证明升级成功。
+backend_ready() {
+  compose_exec backend node -e '
+    fetch("http://127.0.0.1:8743/api/v1/health", { signal: AbortSignal.timeout(3000) })
+      .then(async r => {
+        const { status, version } = await r.json();
+        if (!r.ok || status !== "ok" || version !== process.argv[1]) process.exit(1);
+      }).catch(() => process.exit(1));
+  ' "$(strip_v "$TARGET_TAG")" >/dev/null 2>&1
+}
+
+# 3.2 检出 tag 后构建可能中断，只有运行版本也匹配才能跳过重建。
 if [[ "$CURRENT_TAG" == "$TARGET_TAG" ]]; then
-  info "已是最新正式版 ($CURRENT_TAG)，无需更新。"
-  exit 0
-fi
-OLDEST="$(printf '%s\n%s\n' "$(strip_v "$CURRENT_TAG")" "$(strip_v "$TARGET_TAG")" | sort -V | head -n1)"
-if [[ "$OLDEST" == "$(strip_v "$TARGET_TAG")" ]]; then
-  fail "当前版本 ($CURRENT_TAG) 比目标版本 ($TARGET_TAG) 还新，拒绝降级。如需降级请手动操作。"
+  if [[ "$DRY_RUN" == 1 ]] || backend_ready; then
+    info "源码已是 $CURRENT_TAG，服务健康且版本一致时无需重建。"
+    sync_connectors
+    exit 0
+  fi
+  warn "源码已是目标版本，运行服务未通过核验，继续重建。"
+else
+  OLDEST="$(printf '%s\n%s\n' "$(strip_v "$CURRENT_TAG")" "$(strip_v "$TARGET_TAG")" | sort -V | head -n1)"
+  if [[ "$OLDEST" == "$(strip_v "$TARGET_TAG")" ]]; then
+    fail "当前版本 ($CURRENT_TAG) 比目标版本 ($TARGET_TAG) 还新，拒绝降级。如需降级请手动操作。"
+  fi
 fi
 
 # 3.3 工作区脏检查（tracked 文件有改动则中止；.env 为 gitignored 不受影响）
@@ -184,25 +291,30 @@ if ! docker compose ps --status running postgres 2>/dev/null | grep -q postgres;
   # dry-run 不真正等待；真实执行时最多等 90s 等 postgres 就绪
   if [[ "$DRY_RUN" != "1" ]]; then
     for i in $(seq 1 30); do
-      docker compose exec -T postgres pg_isready -U "$DB_USER" -d "$DB_NAME" >/dev/null 2>&1 && break
+      compose_exec postgres pg_isready -U "$DB_USER" -d "$DB_NAME" >/dev/null 2>&1 && break
       [[ "$i" -eq 30 ]] && fail "postgres 90 秒内未就绪，无法备份"
       sleep 3
     done
   fi
 fi
 mkdir -p backups
-BACKUP_FILE="backups/agent_chamber_pre_${TARGET_TAG}_$(date +%Y%m%d_%H%M%S).sql.gz"
-MIGRATIONS_BEFORE="$(docker compose exec -T postgres psql -U "$DB_USER" -d "$DB_NAME" -tAc 'SELECT count(*) FROM migrations' 2>/dev/null || echo '?')"
+BACKUP_FILE="backups/agent_chamber_pre_${TARGET_TAG}_$(date +%Y%m%d_%H%M%S)_$$.sql.gz"
+MIGRATIONS_BEFORE="$(compose_exec postgres psql -U "$DB_USER" -d "$DB_NAME" -tAc 'SELECT count(*) FROM migrations' 2>/dev/null || echo '?')"
 if [[ "$DRY_RUN" == "1" ]]; then
   echo -e "${YELLOW}[dry-run]${NC} docker compose exec -T postgres pg_dump -U $DB_USER $DB_NAME | gzip > $BACKUP_FILE"
 else
-  docker compose exec -T postgres pg_dump -U "$DB_USER" "$DB_NAME" | gzip > "$BACKUP_FILE"
+  # 重试也不能覆盖先前备份。pg_dump 或压缩失败时 pipefail 中止升级。
+  # 只收紧备份文件的创建权限，避免影响后续检出和分发容器对公开文件的读取。
+  (umask 077; set -C; compose_exec postgres pg_dump -U "$DB_USER" "$DB_NAME" | gzip > "$BACKUP_FILE")
+  gzip -t "$BACKUP_FILE"
   info "备份完成: $BACKUP_FILE（migrations 条数: $MIGRATIONS_BEFORE）"
 fi
 
 # 3.5 拉取并切换到目标 tag（浅克隆下必须显式 fetch tag）
-run git fetch --depth 1 origin tag "$TARGET_TAG"
-run git checkout "$TARGET_TAG"
+if [[ "$CURRENT_TAG" != "$TARGET_TAG" ]]; then
+  run git fetch --depth 1 origin tag "$TARGET_TAG"
+  run git checkout "$TARGET_TAG"
+fi
 
 # 3.6 .env 漂移检查：新版 .env.example 新增的 key 若 .env 缺失则警告（不自动改用户配置）
 NEW_KEYS="$(comm -13 <(grep -oE '^[A-Z_]+=' .env 2>/dev/null | sort -u) <(grep -oE '^[A-Z_]+=' .env.example 2>/dev/null | sort -u) || true)"
@@ -213,26 +325,29 @@ fi
 
 # 3.7 重建并重启（migrations 由 backend 启动时自动执行，失败自动 crash 重启最多 5 次）
 info "重建并重启容器（数据库 migrations 将自动执行）..."
-run docker compose up -d --build
+configure_build_sources "$PWD"
+run docker compose up -d --build || {
+  rc=$?
+  warn "重建未完成，备份 $BACKUP_FILE 已保留。排除上面的错误后可重试同一条升级命令。"
+  exit "$rc"
+}
 
-# 3.8 健康等待（端口从 .env 读，默认 8743）
-PORT="$(grep '^PORT=' .env 2>/dev/null | head -n1 | cut -d= -f2- || true)"; PORT="${PORT:-8743}"
-HEALTH_URL="http://localhost:${PORT}/api/v1/health"
-info "等待 backend 健康检查: $HEALTH_URL"
+# 3.8 与同版快路径使用相同的运行版本判据。
+info "等待 backend 健康检查及运行版本 $TARGET_TAG"
 HEALTHY=0
 if [[ "$DRY_RUN" == "1" ]]; then
   HEALTHY=1
 else
   for i in $(seq 1 100); do
-    curl -sf "$HEALTH_URL" >/dev/null 2>&1 && { HEALTHY=1; break; }
+    backend_ready && { HEALTHY=1; break; }
     sleep 3
   done
 fi
 
 # 3.9 migration 验证：对比升级前后 migrations 条数并打印最新一条
 if [[ "$DRY_RUN" != "1" ]]; then
-  MIGRATIONS_AFTER="$(docker compose exec -T postgres psql -U "$DB_USER" -d "$DB_NAME" -tAc 'SELECT count(*) FROM migrations' 2>/dev/null || echo '?')"
-  LATEST_MIGRATION="$(docker compose exec -T postgres psql -U "$DB_USER" -d "$DB_NAME" -tAc 'SELECT name FROM migrations ORDER BY timestamp DESC LIMIT 1' 2>/dev/null || echo '?')"
+  MIGRATIONS_AFTER="$(compose_exec postgres psql -U "$DB_USER" -d "$DB_NAME" -tAc 'SELECT count(*) FROM migrations' 2>/dev/null || echo '?')"
+  LATEST_MIGRATION="$(compose_exec postgres psql -U "$DB_USER" -d "$DB_NAME" -tAc 'SELECT name FROM migrations ORDER BY timestamp DESC LIMIT 1' 2>/dev/null || echo '?')"
 fi
 
 if [[ "$HEALTHY" == "1" ]]; then
@@ -242,15 +357,11 @@ if [[ "$HEALTHY" == "1" ]]; then
   echo -e "${GREEN}════════════════════════════════════════════════${NC}"
   info "migrations: $MIGRATIONS_BEFORE → ${MIGRATIONS_AFTER:-?}（最新: ${LATEST_MIGRATION:-?}）"
   info "数据库备份: $BACKUP_FILE（确认无问题后可自行清理）"
+  sync_connectors
 else
-  # 健康检查失败：打印完整回滚指引（含浅克隆 fetch 前置 + 备份恢复命令）
-  echo ""
-  echo -e "${RED}[install] 更新后健康检查未通过！回滚步骤：${NC}"
-  echo -e "  1. cd $INSTALL_DIR"
-  echo -e "  2. git fetch --depth 1 origin tag $CURRENT_TAG && git checkout $CURRENT_TAG"
-  echo -e "  3. docker compose up -d --build"
-  echo -e "  4. 如需恢复数据库（新 schema 与旧代码不兼容时）："
-  echo -e "     gunzip -c $BACKUP_FILE | docker compose exec -T postgres psql -U $DB_USER $DB_NAME"
-  echo -e "  排查: docker compose logs backend"
+  warn "backend 未通过健康与版本核验，请检查 docker compose logs backend。"
+  warn "如需回滚，先停写并保留现场。此次备份 $BACKUP_FILE（迁移数 $MIGRATIONS_BEFORE），重试时请选首次升级前的备份。"
+  warn "先核对迁移版本，勿用旧程序直接连接已升级的库。需要恢复时，先用 gzip -t 校验备份，仅向新的空库导入。"
+  warn "启用 pipefail、psql -X -v ON_ERROR_STOP=1。核对迁移、业务数据、对象存储和传输卷，旧版验证通过再切换。"
   exit 1
 fi

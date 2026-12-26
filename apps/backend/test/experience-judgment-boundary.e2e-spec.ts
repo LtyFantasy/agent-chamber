@@ -180,7 +180,8 @@ describe('Experience judgment boundary (controlled HTTP)', () => {
     };
     service = new ExperienceService(
       repo as never,
-      {} as never,
+      // Both detail and PATCH resolve the viewer’s current feedback independently of judgment.
+      { findOne: jest.fn(async () => null) } as never,
       {} as never,
       { findOne: jest.fn(async () => null) } as never,
       dataSource as never,
@@ -240,6 +241,7 @@ describe('Experience judgment boundary (controlled HTTP)', () => {
     expect(initial.body.data).toMatchObject({
       judgment: oldJudgment,
       viewerCanReview: false,
+      viewerFeedbackOutcome: null,
       judgmentSuppressed: false,
     });
     preparationFails = true;
@@ -247,7 +249,11 @@ describe('Experience judgment boundary (controlled HTTP)', () => {
       .patch(`/experiences/${entryId}`)
       .send({ content: 'Changed fixture body', expectedUpdatedAt: raw.updatedAt.toISOString() })
       .expect(200);
-    expect(updated.body.data).toMatchObject({ judgment: null, judgmentSuppressed: false });
+    expect(updated.body.data).toMatchObject({
+      judgment: null,
+      viewerFeedbackOutcome: null,
+      judgmentSuppressed: false,
+    });
     expect(savedRows[0]).toMatchObject({ judgment: null });
     expect(raw).toMatchObject({ content: 'Changed fixture body', judgment: null });
     expect(order).toEqual(['save', 'commit', 'prepare']);
@@ -255,6 +261,7 @@ describe('Experience judgment boundary (controlled HTTP)', () => {
     expect(fresh.body.data).toMatchObject({
       judgment: null,
       viewerCanReview: false,
+      viewerFeedbackOutcome: null,
       judgmentSuppressed: false,
     });
   });

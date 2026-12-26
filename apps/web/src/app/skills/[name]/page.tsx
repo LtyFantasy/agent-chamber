@@ -10,6 +10,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { Api } from '@/lib/api';
 import { QueryFeedback } from '@/components/ui/query-feedback';
 import { errorMessageOf, httpStatusOf } from '@/lib/error-message';
+import { getRunnerPlatformUrl } from '@/lib/platform-url';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -71,15 +72,20 @@ export default function SkillDetailPage() {
   const { data: subDetail, isLoading: subLoading } = subQuery;
 
   /**
-   * 一键安装命令，基于当前页面域名动态生成。
+   * 一键安装命令，基于当前部署动态生成。
    *
    * 必须显式传 `-n ${name}`：install-skill.sh 的 skill 名有默认值，省略 `-n` 时脚本按默认名
    * 下载 SKILL.md——在非默认 skill 页（如 project-engineering）会把默认 skill 装进本次 `-d` 目录。
+   *
+   * 必须显式传 `-u ${platform}`：install-skill.sh 的 PLATFORM_URL 默认值写死在脚本里，
+   * 自托管部署省略 `-u` 会跨域去默认域名拉 Skill（开源用户必踩）。下载地址与 `-u` 分开推导：
+   * 脚本由 Nginx 同步到站点根（web 域），而 `-u` 要指向 API 源（dev 下 web 8742 / API 8743）。
    */
   const installCommand = useMemo(() => {
     if (typeof window === 'undefined' || !name) return '';
     const origin = window.location.origin;
-    return `curl -fsSL ${origin}/install-skill.sh | bash -s -- -n ${name} -d ~/.agents/skills/${name}`;
+    const platform = getRunnerPlatformUrl();
+    return `curl -fsSL ${origin}/install-skill.sh | bash -s -- -n ${name} -d ~/.agents/skills/${name} -u ${platform}`;
   }, [name]);
 
   /**

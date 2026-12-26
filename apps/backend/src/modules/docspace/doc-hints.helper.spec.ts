@@ -38,6 +38,7 @@ import {
 } from './doc-hints.helper';
 // 同源守卫的另一端（docspace → hints 是允许方向；hints 不得反向 import 本域）
 import { hintPriorityIndex, hintTtlOf, listHintDefinitions } from '../hints/hint-registry';
+import { DOC_ROUTES_MAX_PAGE_SIZE } from '@agent-chamber/shared';
 import { makeHintCandidate } from '../hints/hint-core';
 import {
   DOC_HINT_CODES,
@@ -173,6 +174,9 @@ describe('doc-hints.helper', () => {
       ]);
       expect(all.every((c) => c.status === 'suggestion')).toBe(true);
       expect(all.every((c) => c.resourceKey === 'doc-1')).toBe(true);
+      // tool-only 动作：只给候选工具，不给半成品参数
+      expect(all.every((c) => c.data?.suggestedTool === 'patch_doc_metadata')).toBe(true);
+      expect(all.every((c) => !('suggestedParams' in (c.data ?? {})))).toBe(true);
       // 空白 summary 也算空
       expect(
         buildMetadataHints({ categoryId: 'c1', tags: ['a'], summary: '   ' }, 'doc-1').map(
@@ -188,11 +192,16 @@ describe('doc-hints.helper', () => {
   describe('buildPathTypeMismatchHint', () => {
     const pathTypes = [{ pathPrefix: 'memory/', docType: 'memory' }];
 
-    it('命中前缀且 docType 不一致 → check_failed + data 三键', () => {
+    it('命中前缀且 docType 不一致 → check_failed + 领域三键 + tool-only 动作键', () => {
       const hint = buildPathTypeMismatchHint('memory/a.md', 'note', pathTypes, 'doc-1');
       expect(hint).not.toBeNull();
       expect(hint!.status).toBe('check_failed');
-      expect(hint!.data).toEqual({ pathPrefix: 'memory/', expected: 'memory', actual: 'note' });
+      expect(hint!.data).toEqual({
+        pathPrefix: 'memory/',
+        expected: 'memory',
+        actual: 'note',
+        suggestedTool: 'patch_doc_metadata',
+      });
     });
 
     it('docType 一致 → 不发；docType 为空 → 发（actual null）', () => {
@@ -201,6 +210,7 @@ describe('doc-hints.helper', () => {
         pathPrefix: 'memory/',
         expected: 'memory',
         actual: null,
+        suggestedTool: 'patch_doc_metadata',
       });
     });
 
@@ -224,6 +234,8 @@ describe('doc-hints.helper', () => {
       expect((out[0].data as { candidates: unknown[] }).candidates).toEqual([
         { value: 'openviking', count: 5 },
       ]);
+      expect(out[0].data?.suggestedTool).toBe('patch_doc_metadata');
+      expect(out[0].data).not.toHaveProperty('suggestedParams');
     });
 
     it('词表内 tag（canonical/alias ci 命中）不再判近义（已被归一吸收）', () => {
@@ -287,6 +299,7 @@ describe('doc-hints.helper', () => {
       expect(out[0].data).toEqual({
         tag: 'release-v2',
         candidates: [{ value: 'release-v3', count: 1 }],
+        suggestedTool: 'patch_doc_metadata',
       });
       // 闸门锚点预判与输入过滤同源的锁：日期既不出 hint，也不出 candidate
       expect(JSON.stringify(out)).not.toContain('2026-10-05');
@@ -412,6 +425,7 @@ describe('doc-hints.helper', () => {
       expect(hint!.data).toEqual({
         created: 'Designs',
         candidates: [{ name: 'Design', slug: 'design' }],
+        suggestedTool: 'patch_doc_metadata',
       });
     });
 
@@ -487,6 +501,7 @@ describe('doc-hints.helper', () => {
       expect(hint!.data).toEqual({
         routeIds: ['r1'],
         anchors: [{ routeId: 'r1', headingPath: 'A § B' }],
+        suggestedTool: 'update_doc_route',
       });
     });
   });
@@ -494,11 +509,17 @@ describe('doc-hints.helper', () => {
   // ─── 读侧构造器 ─────────────────────────────────────────────
 
   describe('buildQueryLooksLikePathHint / buildSuggestRelaxingHint', () => {
-    it('query_looks_like_path：data = {path, docId}，resourceKey = path', () => {
+    it('query_looks_like_path：data 含领域键与 read_doc 动作，resourceKey = path', () => {
       const hint = buildQueryLooksLikePathHint('docs/a.md', 'doc-1', 'docs/a.md');
       expect(hint.status).toBe('suggestion');
       expect(hint.resourceKey).toBe('docs/a.md');
-      expect(hint.data).toEqual({ path: 'docs/a.md', docId: 'doc-1' });
+      expect(hint.data).toEqual({
+        path: 'docs/a.md',
+        docId: 'doc-1',
+        // 可直接调用：read_doc 的 docId 通道
+        suggestedTool: 'read_doc',
+        suggestedParams: { docId: 'doc-1' },
+      });
     });
 
     it('suggest_relaxing：只列真实用过的可筛参数；sort/limit/offset 不算筛选', () => {
@@ -518,7 +539,7 @@ describe('doc-hints.helper', () => {
       expect(buildSuggestRelaxingHint({}, 'space-1:sig')).toBeNull();
     });
 
-    it('docs_overview_truncated（阶段三）：data 四字段 + resourceKey = spaceId（去重键语义）', () => {
+    it('docs_overview_truncated（阶段三）：domain + 动作键 + resourceKey = spaceId（去重键语义）', () => {
       const hint = buildDocsOverviewTruncatedHint('space-1', 12, 50);
 
       expect(hint.code).toBe('docs_overview_truncated');
@@ -530,12 +551,12 @@ describe('doc-hints.helper', () => {
         returnedCount: 12,
         totalCount: 50,
         suggestedTool: 'get_docs_overview',
-        // 最便宜下一步：catalog 投影豁免截断（一次请求拿全目录）
-        suggestedParams: { catalog: true },
+        // 最便宜下一步：catalog 投影豁免截断；spaceId 是确定定位通道（重名安全）
+        suggestedParams: { spaceId: 'space-1', catalog: true },
       });
     });
 
-    it('docs_overview_routes_truncated：data 五字段 + resourceKey = spaceId（与 docs 段码独立）', () => {
+    it('docs_overview_routes_truncated：domain + 动作键 + resourceKey = spaceId（与 docs 段码独立）', () => {
       const hint = buildDocsOverviewRoutesTruncatedHint('space-1', 50, 353);
 
       expect(hint.code).toBe('docs_overview_routes_truncated');
@@ -548,8 +569,8 @@ describe('doc-hints.helper', () => {
         returnedCount: 50,
         totalCount: 353,
         suggestedTool: 'list_doc_routes',
-        // 分页拉全的起点（单页上限 100；按 q/category 定位是后续可选精化）
-        suggestedParams: { page: 1, pageSize: 100 },
+        // 分页起点（pageSize 上限 = shared DOC_ROUTES_MAX_PAGE_SIZE；spaceId 重名安全）
+        suggestedParams: { spaceId: 'space-1', page: 1, pageSize: DOC_ROUTES_MAX_PAGE_SIZE },
       });
     });
   });

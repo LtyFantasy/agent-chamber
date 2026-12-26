@@ -17,6 +17,7 @@ import type {
   ExperienceMemberRole,
   ExperienceQuality,
 } from '../enums';
+import type { PaginatedResponse } from '../interfaces';
 import type { ExperienceEnv, ExperienceSort } from './experience.dto';
 
 // ─── 条目投影 ────────────────────────────────────────────
@@ -78,7 +79,13 @@ export interface ExperienceSummary {
   notHelpfulCount: number;
   /** (entry,actor) 去重后的有效命中数——`most_used` 排序权重列 */
   distinctHelpedCount: number;
-  /** 最近一次「帮到了」的时间（仅 outcome=helped 推进；无则 null） */
+  /**
+   * 最近一次「帮到了」的**历史水位**（仅 outcome=helped 推进；改判为 not_helpful 或
+   * 撤销反馈均不回退；无则 null）。
+   *
+   * ⚠️ 不能用它判断“当前是否仍存在 helped 反馈”：撤销会扣减 `helpedCount` 但不改写本列。
+   * 当前调用者自己的反馈状态看 `ExperienceDetail.viewerFeedbackOutcome`。
+   */
   lastHelpedAt: string | Date | null;
   /** 来源项目（自报、非可信；格式约定 repo slug） */
   sourceProject: string | null;
@@ -172,6 +179,18 @@ export interface ExperienceDetail extends ExperienceSummary {
    * 缺省（字段缺失 = 迁移窗口/旧客户端）时 web 必须 **fail-closed**（不显示终审入口）。
    */
   viewerCanReview?: boolean;
+  /**
+   * 当前调用者**在这条条目上**的现行反馈结果（服务端单源，供 Toggle 初值）。
+   *
+   * - `'helped' | 'not_helpful'` = 有现行（未撤销）反馈；
+   * - `null` = 无反馈，或本人已撤销（两者对消费方同义：可以重新反馈）；
+   * - actor 为 null（匿名/未知身份）时同样为 `null`。
+   *
+   * **新服务端在 GET 与 PATCH 两路径恒发本键**；旧服务端的响应缺键 = 能力未知
+   * （消费方应降级为“无初值”，不要把 `undefined` 读成 `null`）。列表**永不下放**本字段
+   * （避免每页 N 次反馈查询）。
+   */
+  viewerFeedbackOutcome?: ExperienceFeedbackOutcome | null;
 }
 
 // ─── 列表 / 搜索信封 ─────────────────────────────────────
@@ -217,20 +236,33 @@ export interface ExperienceAppliedFilters {
 }
 
 /**
- * 列表 / 搜索响应（GET /experiences 与 MCP search_experiences 共用信封）
+ * 列表 / 搜索响应（GET /experiences 与 MCP `search_experiences` 共用同一信封）
+ *
+ * **"共用"共到哪一步（B0902 收口，可与代码逐条对账）**：
+ * - **7 键分页信封逐字共用**：MCP 工具把上游这 7 个键**原样透出**
+ *   （`packages/platform-mcp/src/tools/search-experiences.ts`），不重建、不重算；只有上游
+ *   缺键（B0801 之前的旧服务端）时才按 `buildPaginatedResponse` 的**同一套公式**兜底。
+ *   此前 MCP 只透出 4 键（丢 `totalPages`/`hasNext`/`hasPrev`），消费方因此分不清
+ *   「最后一页」与「数据到此为止」——这条差异已消除。
+ * - `items`：MCP 侧另走**列表投影白名单**（`projectExperienceSummaries`）——不含 `content`
+ *   全文、丢弃白名单外字段。这是**投影策略**的差异（MCP 只给 Agent 判断"值不值得点进去"
+ *   所需的字段），不是信封形状的差异；REST 列表本身也已是投影（同样不含 content）。
+ * - extras（`hint` / `appliedFilters` / `availableDomains`）：语义相同；MCP 在上游缺该字段时
+ *   **省略**（不填默认值），唯一例外是 `total === 0` 时 `hint` 按 `EXPERIENCE_ZERO_HIT_HINT`
+ *   兜底，保证零命中引导在任何上游形状下都逐字稳定（后端正常路径本就带回同一常量）。
  *
  * **零命中是成功态而非错误**：`items` 空数组 + `total: 0` + `hint` 指引，
  * 不抛 404/空错误（plan §4——冷启动期零命中是常态，消费方应继续自己解决问题）。
+ *
+ * **7 键分页单源（B0801 契约收口）**：`items` / `total`（满足过滤条件的总条目数，
+ * 分页前）/ `page`（1 起）/ `pageSize` / `totalPages` / `hasNext` / `hasPrev`
+ * 一律由 `PaginatedResponse` 承载——服务端以 `buildPaginatedResponse` 构造，
+ * 消费方（web / MCP）**不得**再自行 `Math.ceil` 派生。`total=0` 时 `totalPages`
+ * 恒为 **0**（不是 1：空结果集没有「第 1 页」），前端据此判空页。
+ *
+ * 本接口只追加经验库特有的可选 extras，不重新声明上述 7 键（重声明会让两处定义漂移）。
  */
-export interface ExperienceListResponse {
-  /** 当前页条目（列表投影，不含 content 全文） */
-  items: ExperienceSummary[];
-  /** 满足过滤条件的总条目数（分页前） */
-  total: number;
-  /** 当前页码（1 起） */
-  page: number;
-  /** 每页条数 */
-  pageSize: number;
+export interface ExperienceListResponse extends PaginatedResponse<ExperienceSummary> {
   /** 零命中指引原文（仅 total=0 时透出） */
   hint?: string;
   /** 服务端实际采纳的过滤条件回显 */
@@ -390,10 +422,40 @@ export interface ExperienceFeedbackResponse {
   notHelpfulCount: number;
   /** 更新后的去重有效命中数 */
   distinctHelpedCount: number;
-  /** true = 同一 (entry,actor) 已有反馈，本次为改判或幂等重放 */
+  /**
+   * true = 同一 (entry, actor) 已有**现行**反馈，本次为以下之一：
+   * - 改判（不同 outcome；三列 ±1 联动）；
+   * - 同 outcome 重申（零增量；key 落到最新判决）；
+   * - 幂等重放（同 key 同 payload；零写入）。
+   *
+   * **已撤销行的重激活不算**（对消费方是新增反馈，本字段省略）。
+   */
   alreadyRecorded?: boolean;
   /** true = 同幂等键重放（同 key 同 payload），无二次写入 */
   idempotentReplay?: boolean;
+}
+
+/**
+ * 反馈撤销响应（DELETE /experiences/:id/feedback）
+ *
+ * 只撤销**当前调用者**在该条目的现行反馈；无反馈或重复撤销都是 200 no-op。
+ * `outcome` 恒为 `null`：本端点的结果就是“当前无现行反馈”。刻意不返回
+ * `withdrawn/removed` 布尔——两种历史状态（从未反馈 / 已撤销）对消费方无差别，
+ * 真正的状态由随后的 `GET /experiences/:id` 的 `viewerFeedbackOutcome` 表达。
+ *
+ * 三个计数是**事务提交时**的真实值，不承诺比并发写更强的新鲜度。
+ */
+export interface ExperienceFeedbackWithdrawalResponse {
+  /** 被撤销反馈的条目 ID */
+  experienceId: string;
+  /** 恒为 null（撤销后当前 actor 不再有现行反馈） */
+  outcome: null;
+  /** 撤销后的累计「帮到了」数 */
+  helpedCount: number;
+  /** 撤销后的累计「没帮到」数 */
+  notHelpfulCount: number;
+  /** 撤销后的去重有效命中数 */
+  distinctHelpedCount: number;
 }
 
 /**

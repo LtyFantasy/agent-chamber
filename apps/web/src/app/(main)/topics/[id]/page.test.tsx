@@ -26,7 +26,6 @@ jest.mock('@/components/topics/topic-composer', () => ({
 }));
 jest.mock('@/lib/api', () => ({
   ...jest.requireActual('@/lib/api'),
-  SEAT_LIFECYCLE_STATUS: { ACTIVE: 'active' },
   Api: {
     topics: { getById: jest.fn(), getMessages: jest.fn(), getUnread: jest.fn() },
     agents: { listAll: jest.fn() },
@@ -64,6 +63,30 @@ beforeEach(() => {
   (Api.users.listUsers as jest.Mock).mockResolvedValue({ items: [] });
   messages.mockResolvedValue({ messages: [], hasMore: false });
   Element.prototype.scrollIntoView = jest.fn();
+});
+it('rejects a legacy roundtable response before opening its messages or composer', async () => {
+  (Api.topics.getById as jest.Mock).mockResolvedValueOnce({
+    id: 'topic-a',
+    title: 'Old room',
+    kind: 'roundtable',
+  });
+  renderPage();
+  expect(await screen.findByText('topics.notFound')).toBeInTheDocument();
+  expect(screen.queryByText('Old room')).not.toBeInTheDocument();
+  expect(screen.queryByText('Composer remains mounted')).not.toBeInTheDocument();
+  expect(messages).not.toHaveBeenCalled();
+  expect(Api.roundtable.listSeats).not.toHaveBeenCalled();
+});
+it('hides previously cached content when the detail refresh returns 404', async () => {
+  const { client } = renderPage();
+  await screen.findByText('topics.message.empty');
+  (Api.topics.getById as jest.Mock).mockRejectedValueOnce({ response: { status: 404 } });
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ['topics', 'detail', 'topic-a'] });
+  });
+  expect(await screen.findByText('topics.notFound')).toBeInTheDocument();
+  expect(screen.queryByText('Topic title')).not.toBeInTheDocument();
+  expect(screen.queryByText('Composer remains mounted')).not.toBeInTheDocument();
 });
 it('message first error retries only messages, never hidden boards/spaces/seats/unread queries', async () => {
   messages.mockRejectedValue(new Error('Network Error'));

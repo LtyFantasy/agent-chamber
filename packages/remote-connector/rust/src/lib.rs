@@ -1,0 +1,24 @@
+//! Agent Chamber Connector. The wire contract belongs to remote-protocol.
+pub mod adapter;
+pub mod background;
+pub mod bridge;
+mod catalog;
+pub mod claude;
+pub mod cloud;
+pub mod codex;
+pub mod common;
+pub mod control;
+pub mod device;
+pub mod dist;
+pub mod dsh;
+pub mod host;
+mod identity;
+pub mod journal;
+pub mod kimi;
+pub mod manager;
+mod media;
+pub mod pair;
+mod pool;
+mod profile;
+pub mod vault;
+pub mod wire;

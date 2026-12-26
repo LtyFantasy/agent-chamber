@@ -25,7 +25,7 @@
 //   ⑫ 行密度：首行块 min-height 32px（jobs 行 min-height:32px / padding 6px 8px 先例的密度量级），
 //      二线 12px --dsw-alias-label-tertiary 单行（priority + updatedAt 相对时间）；listName/assignee/labels
 //      一律下钻到 HoverCard，二线永不折行（ellipsis）。
-//   ⑬ 深链：整行 <a target="_blank" rel="noopener noreferrer"> → <taskUrlBase><taskId>；
+//   ⑬ 深链：整行 <a target="_blank" rel="noopener noreferrer"> → <boardsUrl>/<boardId>?taskId=<taskId>；
 //      基座由 host 从绑定配置推导（apiBaseUrl 剥 /api/v1 或显式 webBaseUrl 覆盖）；
 //      旧版 host 无此契约字段时不渲染链接，标题降级纯文本（开源中性：不硬编码任何实例域）。
 //   ⑭ guide 胶囊文案承担首达引导（description 写全「是什么 + 怎么用」）。
@@ -175,7 +175,7 @@ type TaskStatus = 'backlog' | 'todo' | 'in_progress' | 'blocked' | 'review';
 /**
  * TaskEntry 九键（remote.mjs toTaskEntry 实证）：priority 平台词汇 p0/p1/p2/p3（可能 null）；
  * dueDate/updatedAt = ISO 字符串或 null（remote.mjs 注释实证，原样透传）；
- * isMine 由 host 算好（assigneeName vs 简报身份名，trim+大小写不敏感），浏览器纯消费。
+ * isMine 由 host 算好（按当前绑定的 Agent ID 比对 assigneeId），浏览器纯消费。
  */
 interface TaskEntry {
   id: string;
@@ -197,15 +197,24 @@ interface BoardEntry {
   taskCount: number;
   completedTaskCount: number;
   tasks?: TaskEntry[];
+  /** 只预览首批活跃任务，与组内手动展开 backlog 无关。 */
+  hasMoreTasks?: boolean;
   error?: { code: string };
 }
 
 /** PanelState 二变体（plan §3 逐字）：未绑定家族（unbound/unauthorized 专属空态）| 正常聚合 */
 type PanelState =
   | { bound: false; reason: 'unbound' | 'unauthorized' }
-  // taskUrlBase（2026-09-18 契约扩展）：任务深链基座，host 从绑定配置推导（含尾斜杠，直接拼 taskId）。
-  // 可选 = 向后兼容：旧版 host 无此字段，消费侧不渲染深链（标题纯文本降级）。
-  | { bound: true; fetchedAt: string; partial: boolean; boards: BoardEntry[]; taskUrlBase?: string };
+  | {
+      bound: true;
+      fetchedAt: string;
+      partial: boolean;
+      boards: BoardEntry[];
+      /** 旧 host 未提供看板入口时，只展示任务标题。 */
+      boardsUrl?: string;
+      hasMoreBoards?: boolean;
+      identityUnavailable?: boolean;
+    };
 
 /**
  * RemoteResult（dsh-typert-protocol types.d.ts 实证形状）：网关把 carrier 失败也折进 error
@@ -684,10 +693,10 @@ function TaskHoverContent({ task }: { task: TaskEntry }) {
  * 钻取 = 整行 HoverCard（listName/assignee/labels/dueDate/priority 全称）。
  * 整行是 <a target="_blank" rel="noopener noreferrer">：键盘 Tab 可达、回车即开平台任务页。
  * dueDate 非逾期「入 HoverCard」= 一行内不占位（密度纪律），信息在卡的「截止」字段。
- * @param taskUrlBase 深链基座（host 推导，含尾斜杠）——跨域部署由绑定 webBaseUrl 覆盖，勿在消费侧再拼域；
+ * @param boardUrl 看板详情地址（host 给出的 Web 入口加当前看板 ID）；
  * 缺省（旧版 host 无契约字段）时标题降级纯文本，不渲染 <a>
  */
-function TaskRow({ task, taskUrlBase }: { task: TaskEntry; taskUrlBase?: string }) {
+function TaskRow({ task, boardUrl }: { task: TaskEntry; boardUrl?: string }) {
   const now = Date.now();
   const overdue = overdueLabel(task.dueDate, now);
   const relativeUpdated = relativeFromIso(task.updatedAt, now);
@@ -697,7 +706,7 @@ function TaskRow({ task, taskUrlBase }: { task: TaskEntry; taskUrlBase?: string 
   ].filter((part): part is string => part !== null);
 
   // 行内容（line1 + line2）：深链可用时包 <a>，否则纯文本降级——开源中性，
-  // 旧版 host 无 taskUrlBase 契约字段时没有可拼的基座，硬编码任何实例域都会把开源用户导向别人的部署
+  // 旧版 host 无 boardsUrl 契约字段时没有可拼的基座，硬编码任何实例域都会把开源用户导向别人的部署
   const rowBody = (
     <>
       <span className={styles.line1}>
@@ -719,7 +728,7 @@ function TaskRow({ task, taskUrlBase }: { task: TaskEntry; taskUrlBase?: string 
             ·我
           </span>
         )}
-        {taskUrlBase && (
+        {boardUrl && (
           <span className={styles.openIcon} aria-hidden="true">
             <IconRightUpOutline14 />
           </span>
@@ -729,10 +738,10 @@ function TaskRow({ task, taskUrlBase }: { task: TaskEntry; taskUrlBase?: string 
     </>
   );
 
-  const anchor = taskUrlBase ? (
+  const anchor = boardUrl ? (
     <a
       className={styles.link}
-      href={`${taskUrlBase}${encodeURIComponent(task.id)}`}
+      href={`${boardUrl}?taskId=${encodeURIComponent(task.id)}`}
       target="_blank"
       rel="noopener noreferrer"
       data-chamber-task-link={task.id}
@@ -761,7 +770,7 @@ function TaskRow({ task, taskUrlBase }: { task: TaskEntry; taskUrlBase?: string 
  * - 多 board → 组头 = chevron + board 名 + 折叠态行动 Pill + 进度 Pill；折叠态由父级记忆；
  * - 折叠 height 用 grid-template-rows 0fr↔1fr 过渡（唯一的折叠动效，无需魔数高度）；
  *   折叠时内容 visibility:hidden（移出 Tab 序 / 移出读屏，防键盘走进不可见行）；
- * - 组内 backlog 密度：非 backlog 全量 + backlog 前 5 条，其余收在「还有 N 条」后面。
+ * - 组内只折叠已加载的 backlog。超出首页的任务另由看板入口访问。
  * 注意：组头里的 Pill 不传 onClick（span 形态）——组头本身已是 button，嵌套 button 是非法 HTML。
  */
 function BoardGroup({
@@ -769,14 +778,14 @@ function BoardGroup({
   single,
   collapsed,
   onToggle,
-  taskUrlBase,
+  boardUrl,
 }: {
   board: BoardEntry;
   single: boolean;
   collapsed: boolean;
   onToggle: (boardId: string, next: boolean) => void;
-  /** 任务深链基座（含尾斜杠）：由 ChamberPanel 从 PanelState 提取，逐层透传至 TaskRow；缺省 = 不渲染深链 */
-  taskUrlBase?: string;
+  /** 看板入口同时供首批预览和任务详情使用。 */
+  boardUrl?: string;
 }) {
   const bodyId = useId();
   const [backlogExpanded, setBacklogExpanded] = useState(false);
@@ -832,21 +841,24 @@ function BoardGroup({
           </span>
         </button>
       )}
+      {/* 截断或失败在组折叠时也必须可见。 */}
+      {(board.error || board.hasMoreTasks) && (
+        <p className={styles.note} data-chamber-board-error={board.error?.code} data-chamber-truncated={board.hasMoreTasks}>
+          {board.error ? `此看板读取失败（${board.error.code}），下轮自动重试。` : `仅加载前 ${tasks.length} 条活跃任务。`}
+          {boardUrl && <a className={styles.more} href={boardUrl} target="_blank" rel="noopener noreferrer">查看看板</a>}
+        </p>
+      )}
       <div className={styles.groupBody} id={bodyId} data-collapsed={collapsed ? 'true' : 'false'}>
         <div className={styles.groupClip}>
-          {board.error ? (
-            <p className={styles.note} data-chamber-board-error={board.error.code}>
-              此看板读取失败（{board.error.code}），下轮自动重试。
-            </p>
-          ) : (
+          {!board.error && (
             <ul className={styles.list}>
               {rows.map((task) => (
-                <TaskRow key={task.id} task={task} taskUrlBase={taskUrlBase} />
+                <TaskRow key={task.id} task={task} boardUrl={boardUrl} />
               ))}
               {hiddenBacklog > 0 && (
                 <li className={styles.item}>
                   <button type="button" className={styles.more} onClick={() => setBacklogExpanded(true)} data-chamber-more={hiddenBacklog}>
-                    还有 {hiddenBacklog} 条
+                    展开已加载的 {hiddenBacklog} 条
                   </button>
                 </li>
               )}
@@ -857,7 +869,7 @@ function BoardGroup({
                   </button>
                 </li>
               )}
-              {tasks.length === 0 && <li className={styles.note}>这个看板没有活跃任务</li>}
+              {tasks.length === 0 && !board.hasMoreTasks && <li className={styles.note}>这个看板没有活跃任务</li>}
             </ul>
           )}
         </div>
@@ -995,8 +1007,7 @@ function BindingCard({ reason }: { reason: 'unbound' | 'unauthorized' }) {
 /**
  * 面板主体：30s 轮询 remote.chamber.getPanelState()（plan §2）+ visibilitychange 暂停
  * （plan §5.4：React effect cleanup + 页面隐藏不拉取，回可见立即补一拍）。
- * 状态合并纪律（批 3 规格 ⑧）：成功才有新 value；失败只记 error/stale，已有数据一律留着渲染
- * ——轮询失败不闪骨架、不白屏，面板作为环境感知面的连续性优先于「精确错误页」。
+ * 同一绑定轮询失败保留旧值并标 stale，换绑失败清空旧身份的面板。
  */
 function ChamberPanel(props: ChamberPanelProps) {
   const [model, setModel] = useState<PanelModel>({ phase: 'loading', value: null, error: null, stale: false });
@@ -1041,6 +1052,11 @@ function ChamberPanel(props: ChamberPanelProps) {
         setModel({ phase: 'ready', value: result.value, error: null, stale: false });
       } else {
         const error = { code: failureCode(result.error), message: result.error?.message ?? '' };
+        // 换站失败时不沿用上一绑定的内容。普通轮询失败仍可显示原绑定的旧快照。
+        if (error.code === 'binding-changed') {
+          setModel({ phase: 'error', value: null, error, stale: false });
+          return;
+        }
         setModel((prev) => ({
           phase: prev.value === null ? 'error' : 'ready',
           value: prev.value,
@@ -1108,16 +1124,14 @@ function ChamberPanel(props: ChamberPanelProps) {
   const boards = state.boards;
   // 任务深链基座：仅用 host 推导值（绑定 webBaseUrl / apiBaseUrl 推导）；缺省（旧 host 无契约字段）
   // = undefined → TaskRow 标题纯文本降级，不渲染深链（开源中性：消费侧不硬编码任何实例域）
-  const taskUrlBase = typeof state.taskUrlBase === 'string' && state.taskUrlBase !== '' ? state.taskUrlBase : undefined;
+  const boardsUrl = state.boardsUrl;
   const single = boards.length === 1;
   const completedTotal = boards.reduce((sum, board) => sum + board.completedTaskCount, 0);
   const taskTotal = boards.reduce((sum, board) => sum + board.taskCount, 0);
   const activeCount = boards.reduce((sum, board) => sum + (board.tasks?.length ?? 0), 0);
-  // 空态诚实性（code-review M1）：board 级抓取失败（host 降级 partial，BoardEntry.error 在场、无 tasks）
-  // 不得被「全绿」空态掩盖——有 error 时走 body 分支，由 BoardGroup 渲染「此看板读取失败」note。
-  const hasBoardError = boards.some((board) => board.error !== undefined);
-  const showEmpty = activeCount === 0 && !hasBoardError;
-  const headerTitle = single ? (boards[0]?.name ?? 'Chamber') : '全部看板';
+  // 截断或请求失败时，已加载的空页不能代表全部看板。
+  const showEmpty = activeCount === 0 && !state.partial;
+  const headerTitle = state.hasMoreBoards ? '已加载看板' : single ? (boards[0]?.name ?? 'Chamber') : '全部看板';
 
   return (
     <div
@@ -1141,10 +1155,17 @@ function ChamberPanel(props: ChamberPanelProps) {
         </p>
       ) : (
         <div className={styles.body}>
+          {state.hasMoreBoards && (
+            <p className={styles.note} data-chamber-boards-truncated="true">
+              仅加载前 {boards.length} 个看板。
+              {boardsUrl && <a className={styles.more} href={boardsUrl} target="_blank" rel="noopener noreferrer">查看全部看板</a>}
+            </p>
+          )}
+          {state.identityUnavailable && <p className={styles.note}>暂时无法标记我的任务。</p>}
           {boards.map((board) => {
             const boardActions = (board.tasks ?? []).some((task) => isActionStatus(task.status));
             // 多 board 默认：有行动项的组展开，其余折叠；记忆优先（记忆不得静音行动信号 → 折叠态 Pill danger）。
-            // error 组视同行动信号默认展开（code-review minor 6）——折叠会把「此看板读取失败」note 完全静音。
+            // 失败组与行动项默认展开，提示在用户手动折叠后仍保留。
             const boardCollapsed = single ? false : (collapsed[board.id] ?? !(boardActions || board.error !== undefined));
             return (
               <BoardGroup
@@ -1153,7 +1174,7 @@ function ChamberPanel(props: ChamberPanelProps) {
                 single={single}
                 collapsed={boardCollapsed}
                 onToggle={setBoardCollapsed}
-                taskUrlBase={taskUrlBase}
+                boardUrl={boardsUrl && board.id ? `${boardsUrl}/${encodeURIComponent(board.id)}` : undefined}
               />
             );
           })}
@@ -1186,7 +1207,7 @@ function chamberDefinition() {
         title: () => 'Chamber 任务面板',
         icon: IconChecklistOutline14,
         description: () =>
-          '我参与的看板与活跃任务（待办 / 待开始 / 进行中 / 已阻塞 / 审核中），30 秒自动刷新；点任务行在平台打开',
+          '预览看板和活跃任务，每 30 秒检查更新。点击任务行可在平台打开详情。',
       },
     ],
   };

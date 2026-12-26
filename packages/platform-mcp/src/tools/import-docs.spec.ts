@@ -7,6 +7,7 @@
  * HTTP 失败透传、紧凑 JSON。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { importDocsTool } from './import-docs';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -42,9 +43,7 @@ beforeEach(() => {
 describe('import_docs', () => {
   it('happy path：解析 spaceName 后调用 batch 端点', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       results: [{ path: 'docs/a.md', status: 'created' }],
       summary: { created: 1, updated: 0, unchanged: 0, failed: 0 },
@@ -71,9 +70,7 @@ describe('import_docs', () => {
     expect(importDocsTool.tool.inputSchema.properties?.['source']).toBeUndefined();
 
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ results: [], summary: {} });
 
     await importDocsTool.handler(
@@ -88,9 +85,7 @@ describe('import_docs', () => {
 
   it('可选字段透传（title/summary/docType/category/tags）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ results: [], summary: {} });
 
     await importDocsTool.handler(
@@ -153,7 +148,7 @@ describe('import_docs', () => {
 
   it('spaceName 0 候选 → isError + availableNames', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({ items: [{ id: 'sp-1', name: 'Other', slug: 'other' }] });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'Other', slug: 'other' }]));
 
     const result = await importDocsTool.handler({ spaceName: 'Ghost', docs: makeDocs(1) }, ctx());
 
@@ -165,12 +160,12 @@ describe('import_docs', () => {
 
   it('spaceName >1 候选 → isError + candidates（三层匹配歧义）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [
+    request.mockResolvedValueOnce(
+      spacePage([
         { id: 'sp-1', name: 'Project Alpha', slug: 'project-alpha' },
         { id: 'sp-2', name: 'Project Beta', slug: 'project-beta' },
-      ],
-    });
+      ]),
+    );
 
     const result = await importDocsTool.handler({ spaceName: 'Project', docs: makeDocs(1) }, ctx());
 
@@ -182,9 +177,7 @@ describe('import_docs', () => {
 
   it('部分失败内嵌：results 中的 per-item error 原样透传，不升级为整体 isError', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     // batch 端点契约：单篇失败不中断，error 内嵌在 results 对应项中
     request.mockResolvedValueOnce({
       results: [
@@ -205,9 +198,7 @@ describe('import_docs', () => {
 
   it('batch HTTP 失败 → isError（透传状态码）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(new PlatformApiError({ status: 403, message: 'Forbidden' }));
 
     const result = await importDocsTool.handler({ spaceName: 'My Docs', docs: makeDocs(1) }, ctx());
@@ -220,9 +211,7 @@ describe('import_docs', () => {
 
   it('紧凑 JSON', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({ results: [], summary: {} });
 
     const result = await importDocsTool.handler({ spaceName: 'My Docs', docs: makeDocs(1) }, ctx());
@@ -231,4 +220,24 @@ describe('import_docs', () => {
     expect(text).not.toContain('\n  ');
     expect(() => JSON.parse(text)).not.toThrow();
   });
+});
+
+it('preserves each document write precondition through import_docs', async () => {
+  const request = mockRequest();
+  request.mockResolvedValueOnce(spacePage([{ id: 'target', name: 'Docs', slug: 'docs' }]));
+  request.mockResolvedValueOnce({ results: [], summary: {} });
+  const docs = [
+    { path: 'one.md', content: '# A', writeMode: 'create', clientRequestId: 'one' },
+    {
+      path: 'two.md',
+      content: '# B',
+      writeMode: 'content',
+      expectedContentHash: 'current',
+      clientRequestId: 'two',
+    },
+  ];
+  await importDocsTool.handler({ spaceName: 'Docs', docs }, ctx());
+  expect(request.mock.calls[1][2].body.docs).toEqual(
+    docs.map((doc) => ({ ...doc, source: 'native' })),
+  );
 });

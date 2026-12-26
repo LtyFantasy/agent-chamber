@@ -29,6 +29,7 @@ function createMockQueryBuilder() {
     innerJoin: jest.fn().mockReturnThis(),
     leftJoin: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
+    addOrderBy: jest.fn().mockReturnThis(),
     skip: jest.fn().mockReturnThis(),
     take: jest.fn().mockReturnThis(),
     limit: jest.fn().mockReturnThis(),
@@ -865,6 +866,7 @@ describe('SearchService', () => {
         'rank',
       );
       expect(messageQb.orderBy).toHaveBeenCalledWith('rank', 'DESC');
+      expect(messageQb.addOrderBy).toHaveBeenCalledWith('m.id', 'ASC');
       expect(messageQb.skip).toHaveBeenCalledWith(0);
       expect(messageQb.take).toHaveBeenCalledWith(20);
     });
@@ -887,6 +889,7 @@ describe('SearchService', () => {
         'rank',
       );
       expect(taskQb.orderBy).toHaveBeenCalledWith('rank', 'DESC');
+      expect(taskQb.addOrderBy).toHaveBeenCalledWith('task.id', 'ASC');
       expect(taskQb.skip).toHaveBeenCalledWith(0);
       expect(taskQb.take).toHaveBeenCalledWith(20);
     });
@@ -998,6 +1001,7 @@ describe('SearchService', () => {
       expect(mockAccessQuery.getAccessibleTopicIds).toHaveBeenCalledWith(adminActor);
       expect(mockAccessQuery.getAccessibleBoardIds).toHaveBeenCalledWith(adminActor);
       // 主查询不应被 IN 过滤
+      expect(messageQb.andWhere).toHaveBeenCalledWith("t.kind = 'normal'");
       expect(messageQb.andWhere).not.toHaveBeenCalledWith(
         't.id IN (:...accessibleTopicIds)',
         expect.anything(),

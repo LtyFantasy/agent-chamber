@@ -22,6 +22,7 @@
  */
 
 import type { CustomTool, CustomToolContext, ToolCallResult } from '@agent-chamber/automcp';
+import { BOARD_DIGEST_MAX_SECTION_LIMIT, BOARD_STALE_SLA_DAYS } from '@agent-chamber/shared';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
 
@@ -99,6 +100,9 @@ function resolutionFailureBody(err: unknown): Record<string, unknown> {
  * boardName 0 或 >1 候选均 isError + candidates，绝不静默挑选。
  * 响应包含 board.description 图例全文（缺省）；includeDescription=false 省略。
  * limits 段截断时 truncated=true 透传。
+ * 另有两条运行期附挂 hints（响应 DTO 不声明该键）：`board_task_stale`（B1101：按 p0/p1/p2
+ * 分层 SLA 的「超期未处理」汇总，`oldestDays` = 创建至今天数，**不影响 truncated**）
+ * 与 `board_digest_truncated`（分页教学）。
  */
 export const getBoardDigestTool: CustomTool = {
   tool: {
@@ -120,7 +124,17 @@ export const getBoardDigestTool: CustomTool = {
       'truncated is set when any section was cut by its limit; each truncatable section ' +
       'also carries a full-count total (risksTotal/nextUpTotal/recentDoneTotal/docsTotal/versions.total) ' +
       "— passing limit=0 empties that section's items but its total still reports the true " +
-      'full count (totals are never zeroed by limits).',
+      'full count (totals are never zeroed by limits). ' +
+      'Separately, when open tasks sit past their per-priority SLA ' +
+      `(p0 ${BOARD_STALE_SLA_DAYS.p0}d / p1 ${BOARD_STALE_SLA_DAYS.p1}d / p2 ${BOARD_STALE_SLA_DAYS.p2}d; ` +
+      'blocked/done/archived are excluded — blocked means someone is waiting, not that nobody ' +
+      'touched it), the response carries at most one advisory entry for that code ' +
+      '("board_task_stale"): data.boardId plus data.p0/p1/p2, each {count, oldestDays} ' +
+      '(all three priority keys always present, count=0 included). oldestDays = age of the ' +
+      'oldest matching task measured from its CREATION (created_at), NOT days since the last ' +
+      'update — a long-running in_progress task can match, so confirm the card is still needed ' +
+      'before closing or downgrading it. It is a hint, not a data section — it does not set ' +
+      'truncated.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -135,23 +149,28 @@ export const getBoardDigestTool: CustomTool = {
         },
         openLimit: {
           type: 'integer',
-          description: 'Max nextUp items (default 10; 0 = empty)',
+          maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
+          description: `Max nextUp items (default 10; 0 = empty; max ${BOARD_DIGEST_MAX_SECTION_LIMIT})`,
         },
         doneLimit: {
           type: 'integer',
-          description: 'Max recentDone items (default 5; 0 = empty)',
+          maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
+          description: `Max recentDone items (default 5; 0 = empty; max ${BOARD_DIGEST_MAX_SECTION_LIMIT})`,
         },
         riskLimit: {
           type: 'integer',
-          description: 'Max risks items (default 10; 0 = empty)',
+          maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
+          description: `Max risks items (default 10; 0 = empty; max ${BOARD_DIGEST_MAX_SECTION_LIMIT})`,
         },
         docsLimit: {
           type: 'integer',
-          description: 'Max docs.recentlyUpdated items (default 5; 0 = empty)',
+          maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
+          description: `Max docs.recentlyUpdated items (default 5; 0 = empty; max ${BOARD_DIGEST_MAX_SECTION_LIMIT})`,
         },
         versionLimit: {
           type: 'integer',
-          description: 'Max versions.history items (default 5; 0 = empty)',
+          maximum: BOARD_DIGEST_MAX_SECTION_LIMIT,
+          description: `Max versions.history items (default 5; 0 = empty; max ${BOARD_DIGEST_MAX_SECTION_LIMIT})`,
         },
         includeDescription: {
           type: 'boolean',

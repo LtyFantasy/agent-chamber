@@ -290,16 +290,29 @@ describe('AttachmentService', () => {
       );
     });
 
-    it('doc 无 space write 权限 → 403 ATTACHMENT_FORBIDDEN', async () => {
+    it('doc 可读但无 space write 权限 → 403 ATTACHMENT_FORBIDDEN', async () => {
       docService.findById.mockResolvedValue({ id: 'doc-1', spaceId: 'space-1' });
       docSpaceService.findById.mockResolvedValue({ id: 'space-1' });
-      permService.can.mockResolvedValue(false);
+      permService.can.mockImplementation(async (_space, _actor, action) => action === 'read');
       await expectError(
         service.upload(ACTOR, { docId: 'doc-1' }, makeFile()),
         ForbiddenException,
         ErrorCode.ATTACHMENT_FORBIDDEN,
       );
       expect(permService.can).toHaveBeenCalledWith({ id: 'space-1' }, ACTOR, 'write');
+    });
+
+    it('doc 不可读 → canonical Doc404 before object or quota writes', async () => {
+      docService.findById.mockResolvedValue({ id: 'doc-1', spaceId: 'space-1' });
+      docSpaceService.findById.mockResolvedValue({ id: 'space-1' });
+      permService.can.mockResolvedValue(false);
+      await expectError(
+        service.upload(ACTOR, { docId: 'doc-1' }, makeFile()),
+        NotFoundException,
+        ErrorCode.DOC_NOT_FOUND,
+      );
+      expect(storage.putObject).not.toHaveBeenCalled();
+      expect(dataSource.createQueryRunner).not.toHaveBeenCalled();
     });
 
     it('doc 有 space write 权限 → 放行', async () => {
@@ -870,7 +883,7 @@ describe('AttachmentService', () => {
       attachmentRepo.findAndCount.mockResolvedValue([rows, 25]);
       const res = await service.findMine(ACTOR, { page: 2, pageSize: 10 });
       expect(attachmentRepo.findAndCount).toHaveBeenCalledWith({
-        where: { uploaderId: ACTOR.id },
+        where: { uploaderId: ACTOR.id, topicId: expect.objectContaining({ type: 'raw' }) },
         order: { createdAt: 'DESC' },
         skip: 10,
         take: 10,

@@ -60,15 +60,7 @@ import {
 import { AttachmentStorageService } from '../src/modules/attachments/storage.service';
 import { Attachment } from '../src/database/entities/attachment.entity';
 import { Actor } from '../src/database/entities/actor.entity';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
 
 /** MinIO 测试实例（chamber-minio @ 19000；env 覆盖） */
 const MINIO_CONFIG = {

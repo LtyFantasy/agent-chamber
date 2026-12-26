@@ -56,7 +56,7 @@
  * ⑧ 对照：**停用**（非软删）用户仍走 AGENT_DISABLED 分支——证明 ① 的判据未被扩大化。
  *
  * 环境约定（同 task-list-projection / admin-user-delete 套件）：本地开发库
- * chamber-postgres（localhost:8744），PG 不可达整套降级跳过（`dbAvailable` 判定行打进
+ * chamber-postgres（localhost:8744），PG 不可达时整支套件在收集期报 skipped（`dbAvailable` 判定行打进
  * 日志，防"跳过也算绿"）；RUN 后缀隔离测试数据；afterAll 按 FK 依赖逆序硬删兜底清理。
  * ⚠️ 不 mock bcrypt/crypto：本套件不导入 test-setup.ts，故二者为真实现（login 走真
  * hash 比对，refresh 行按真 token_hash 定位）。
@@ -81,15 +81,8 @@ import { Agent } from '../src/database/entities/agent.entity';
 import { ApiKey } from '../src/database/entities/api-key.entity';
 import { RefreshToken } from '../src/database/entities/refresh-token.entity';
 import { AuditLog } from '../src/database/entities/audit-log.entity';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `sdl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -128,13 +121,13 @@ interface CapturedHttpError {
   getResponse?: () => { message?: string; code?: number };
 }
 
-describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— 真实 PG 集成', () => {
+describeDb('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let authService: AuthService;
   let userService: UserService;
   let jwtStrategy: JwtStrategy;
   let jwtService: JwtService;
+  let auditService: AuditService;
 
   /** 本运行创建的用户 / agent id（afterAll 按 FK 依赖逆序硬删兜底） */
   const createdUserIds: string[] = [];
@@ -151,18 +144,10 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[soft-deleted-login e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
-    // 正向判定行：完工报告贴运行输出时用它证"真跑"而不是降级跳过整套（铁律 #23）
+    await ds.initialize();
+    // 正向判定行：完工报告贴运行输出时用它证"真跑"而不是被整支跳过（铁律 #23）
     console.log(
-      `[soft-deleted-login e2e] dbAvailable=true (real PG ${DB_CONFIG.host}:${DB_CONFIG.port}/${DB_CONFIG.database})`,
+      `[soft-deleted-login e2e] real PG connected: ${DB_CONFIG.host}:${DB_CONFIG.port}/${DB_CONFIG.database} (describeDb gate passed)`,
     );
 
     // 与生产同构直连
@@ -171,7 +156,7 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
       ds.getRepository(Agent),
       ds.getRepository(User),
     );
-    const auditService = new AuditService(
+    auditService = new AuditService(
       ds.getRepository(AuditLog),
       new OwnerProxyService(ds.getRepository(Agent)),
       actorProfileService,
@@ -189,7 +174,6 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删：审计行 → api_keys → agents → users → actors
     for (const id of createdUserIds) {
       await ds.getRepository(AuditLog).delete({ entityId: id });
@@ -272,16 +256,15 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   /**
    * 直接插一行"未吊销"的 refresh token（模拟逃过吊销清扫的存量 token），返回明文 token。
    *
-   * payload 带随机 `jti`：JWT 的 iat 只到秒，同一秒内对同一用户签两次会得到**完全相同**
-   * 的 token → 撞 refresh_tokens 的 token_hash 唯一索引（真登录路径无法改 payload，
-   * 故此处必须自带熵）。
+   * 默认模拟当前签发的独立会话，legacy 用于复现升级前不含 jti 的存量令牌。
    */
   async function insertUnrevokedRefreshToken(
     userId: string,
     email: string,
+    legacy = false,
   ): Promise<{ token: string; revokedAt: Date | null }> {
     const token = jwtService.sign(
-      { sub: userId, email, role: UserRole.EDITOR, jti: crypto.randomUUID() },
+      { sub: userId, email, role: UserRole.EDITOR, ...(!legacy && { jti: crypto.randomUUID() }) },
       { secret: TEST_REFRESH_SECRET, expiresIn: '7d' },
     );
     const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000);
@@ -314,6 +297,89 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
     return rows[0];
   }
 
+  it.each([
+    ['2h', '7d', 7200, 604800],
+    ['7d', '7d', 604800, 604800],
+    ['15m', '14d', 900, 1209600],
+  ] as const)(
+    '签发 %s/%s 时，响应和刷新记录使用 JWT 的秒级期限',
+    async (expiresIn, refreshExpiresIn, accessSeconds, refreshSeconds) => {
+      const user = await seedUser();
+      const service = new AuthService(
+        ds.getRepository(User),
+        ds.getRepository(RefreshToken),
+        jwtService,
+        new ConfigService({
+          jwt: {
+            secret: TEST_JWT_SECRET,
+            refreshSecret: TEST_REFRESH_SECRET,
+            expiresIn,
+            refreshExpiresIn,
+          },
+        }),
+        auditService,
+      );
+      const first = await service.login({ email: user.email, password: PASSWORD });
+      for (const session of [first, await service.refresh(first)]) {
+        const access = jwtService.verify(session.accessToken, { secret: TEST_JWT_SECRET });
+        const refresh = jwtService.verify(session.refreshToken, { secret: TEST_REFRESH_SECRET });
+        expect(access.exp - access.iat).toBe(accessSeconds);
+        expect(session.expiresIn).toBe(accessSeconds);
+        expect(refresh.exp - refresh.iat).toBe(refreshSeconds);
+        const row = await ds.getRepository(RefreshToken).findOneByOrFail({
+          tokenHash: tokenHashOf(session.refreshToken),
+        });
+        expect(row.expiresAt.getTime()).toBe(refresh.exp * 1000);
+      }
+    },
+  );
+
+  it('同秒注册、并发登录和刷新独立落库，轮换或登出只撤销对应会话', async () => {
+    const credentials = { email: `${runSuffix()}@example.test`, password: PASSWORD };
+    // 固定 JWT 使用的秒，消除 bcrypt 和数据库耗时跨秒造成的偶发假绿。
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    try {
+      const registered = await authService.register({ ...credentials, name: 'Concurrent login' });
+      const id = registered.user.id;
+      createdUserIds.push(id);
+      const [left, right] = await Promise.all([
+        authService.login(credentials),
+        authService.login(credentials),
+      ]);
+      const rotated = await authService.refresh(left);
+      const sessions = [registered, left, right, rotated];
+      expect(new Set(sessions.map((s) => s.refreshToken)).size).toBe(4);
+      expect(await countRefreshTokens(id)).toBe(4);
+
+      await authService.logout(id, right.refreshToken);
+      for (const session of [left, right]) {
+        const row = await readRefreshTokenRow(tokenHashOf(session.refreshToken));
+        expect(row?.revoked_at).toBeInstanceOf(Date);
+        await expect(authService.refresh(session)).rejects.toMatchObject({ status: 401 });
+      }
+      for (const session of [registered, rotated]) {
+        const row = await readRefreshTokenRow(tokenHashOf(session.refreshToken));
+        expect(row?.revoked_at).toBeNull();
+        await expect(authService.refresh(session)).resolves.toHaveProperty('refreshToken');
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('升级前无 jti 的有效刷新令牌可轮换一次，新令牌具备独立 ID', async () => {
+    const user = await seedUser();
+    const { token } = await insertUnrevokedRefreshToken(user.id, user.email, true);
+    const next = await authService.refresh({ refreshToken: token });
+    expect(jwtService.verify(next.refreshToken, { secret: TEST_REFRESH_SECRET })).toHaveProperty(
+      'jti',
+      expect.any(String),
+    );
+    await expect(authService.refresh({ refreshToken: token })).rejects.toMatchObject({
+      status: 401,
+    });
+  });
+
   /** 直读 users.last_login_at（④ 未被刷新） */
   async function readLastLoginAt(userId: string): Promise<Date | null> {
     const rows = await ds.query<Array<{ last_login_at: Date | null }>>(
@@ -334,7 +400,6 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   // ───────────────────────── 用例 ─────────────────────────
 
   it('① 软删用户原密码登录必须 401（TOKEN_INVALID，不泄露账号状态）+ ③ 不产生新 refresh_tokens 行 + ④ last_login_at 不刷新', async () => {
-    if (!dbAvailable) return;
     const u = await seedUser();
 
     // 反证：删除前同一凭据能登录（否则"删后 401"可能只是凭据本身就坏）
@@ -372,7 +437,6 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   }, 30000);
 
   it('② 软删用户 refresh 必须 401；失败路径不得吊销旧 token（user 门先于 revoke）', async () => {
-    if (!dbAvailable) return;
     const u = await seedUser();
     const before = await authService.login({ email: u.email, password: PASSWORD });
     const preDeleteToken = before.refreshToken;
@@ -400,7 +464,6 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   }, 30000);
 
   it('⑤ deleteByAdmin 吊销未撤销 refresh token，且不覆写历史已撤销行的时间戳', async () => {
-    if (!dbAvailable) return;
     const u = await seedUser();
 
     // 历史已撤销行（旧时间戳哨兵）：用带 jti 的自签 token 建行，避免与真登录 token 撞 hash
@@ -422,7 +485,6 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   }, 30000);
 
   it('⑥ deleteByAdmin 连带吊销其名下 agent 的 API Key；agent 本体保持 active', async () => {
-    if (!dbAvailable) return;
     const u = await seedUser();
     const { agentId } = await seedAgentWithKey(u.id);
 
@@ -452,7 +514,6 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   }, 30000);
 
   it('⑦ 软删用户持旧 access token 访问受保护端点 → 401（JwtStrategy 拒绝）', async () => {
-    if (!dbAvailable) return;
     const u = await seedUser();
     const before = await authService.login({ email: u.email, password: PASSWORD });
     const payload = { sub: u.id, email: u.email, role: UserRole.EDITOR };
@@ -472,7 +533,6 @@ describe('软删用户登录/刷新 fail-open 修复（LEFTJOIN-SOFTDEL）— �
   }, 30000);
 
   it('⑧ 对照：停用（非软删）用户仍走 AGENT_DISABLED 分支——① 的判据未被扩大化', async () => {
-    if (!dbAvailable) return;
     const u = await seedUser(AgentStatus.DISABLED);
     const err = await captureHttpError(authService.login({ email: u.email, password: PASSWORD }));
     expect(err?.getStatus?.()).toBe(401);

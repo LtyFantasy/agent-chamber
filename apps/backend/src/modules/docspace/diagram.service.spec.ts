@@ -12,6 +12,7 @@
  */
 import {
   BadRequestException,
+  HttpException,
   InternalServerErrorException,
   NotFoundException,
   UnprocessableEntityException,
@@ -515,6 +516,45 @@ describe('DiagramService', () => {
         BadRequestException,
       );
     });
+
+    it('exact renderer busy 429 uses stored snapshot without mutation', async () => {
+      mockSnapshotDoc();
+      renderer.validateAndRender.mockRejectedValue(
+        new HttpException(
+          {
+            code: ErrorCode.RATE_LIMITED,
+            message: 'busy',
+            data: { reason: 'diagram_renderer_busy', retryAfterSeconds: 1 },
+          },
+          429,
+        ),
+      );
+      const original = JSON.stringify(IR);
+      const result = await service.getDiagramHtml('doc-1', 'zh-CN');
+      expect(result).toMatchObject({ html: '<html>stored</html>', langFallback: true });
+      expect(JSON.stringify(IR)).toBe(original);
+      expect(docService.upsertCore).not.toHaveBeenCalled();
+      expect(idempotencyRepo.save).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [429, 429, 'other'],
+      [429, 500, 'diagram_renderer_busy'],
+      [409, 429, 'diagram_renderer_busy'],
+      [503, 429, 'diagram_renderer_busy'],
+      [429, 429, undefined],
+    ])(
+      'nonmatching busy status=%s code=%s reason=%s is propagated',
+      async (status, code, reason) => {
+        mockSnapshotDoc();
+        const error = new HttpException(
+          { code, message: 'not the exact busy contract', data: { reason } },
+          status,
+        );
+        renderer.validateAndRender.mockRejectedValue(error);
+        await expect(service.getDiagramHtml('doc-1', 'zh-CN')).rejects.toBe(error);
+      },
+    );
   });
 
   // ─── 同文同码机器契约（DocService 真实实现）───────────────────

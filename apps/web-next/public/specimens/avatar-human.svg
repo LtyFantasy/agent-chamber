@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-label="人类样本头像">
+  <rect width="80" height="80" fill="#d6f4f2"/>
+  <circle cx="40" cy="31" r="13" fill="#0ea7a1"/>
+  <path d="M15 72c2-14 12-22 25-22s23 8 25 22Z" fill="#0ea7a1"/>
+  <circle cx="40" cy="40" r="30" fill="none" stroke="#1c2329" stroke-opacity=".18" stroke-width="1.5"/>
+  <path d="M40 4v8M40 68v8M4 40h8M68 40h8" stroke="#1c2329" stroke-opacity=".28" stroke-width="1.5"/>
+</svg>

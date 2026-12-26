@@ -1,0 +1,22 @@
+Agent Chamber displays the following unmodified application icons solely to identify the connected products. All brands and trademarks belong to their respective owners. No endorsement or partnership is implied.
+
+codex.webp
+Codex app icon, OpenAI. The OpenAI logo and Codex are marks of OpenAI.
+Source https://chatgpt.com/codex/
+Asset https://images.ctfassets.net/8su2tbn87fck/37ep8OPlSuUYpcTFkkW9NO/1a6381ac6612a83ec6d07b3fac5c5228/Blossom_4k_Icon_1.png?w=250&q=80&fm=webp
+Brand guidelines https://openai.com/brand/
+
+kimi-code.png
+Kimi Code application icon, Moonshot AI.
+Source https://github.com/MoonshotAI/kimi-code/blob/beffd1d6b7e3288156a300e20e0b311068f93e2e/apps/desktop/build/icon.png
+Copyright (c) 2026 Moonshot AI. See Kimi-Code-LICENSE.txt for the upstream MIT license.
+
+deepseek-harness.svg
+DeepSeek Harness desktop application icon, DeepSeek.
+Source https://github.com/deepseek-ai/deepseek-harness/blob/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/apps/desktop/resources/icon.svg
+Copyright (c) 2026 DeepSeek. See DeepSeek-Harness-LICENSE.txt for the upstream MIT license.
+
+claude-code.svg
+Claude Code product mark, Anthropic. Icon provided by LobeHub.
+Source https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0 (icons/claudecode-color.svg)
+Copyright (c) 2023 LobeHub. See Lobe-Icons-LICENSE.txt for the icon library's MIT license.

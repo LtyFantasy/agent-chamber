@@ -14,7 +14,9 @@
  *   - 主文档: docs/api-definition.md §Usage Stats — 两个头契约 + 统计口径专章
  *   - 补充: docs/architecture.md §automcp — 代理层在链路中的位置
  *
+ *   - 补充: docs/integrations/automcp.md §3.3 — 整体请求体与普通属性的还原
  * [关键不变量]
+ *   - 仅 wholeBody 为真时解包，不能从参数名猜测。
  *   - **两头注入必须在 `auth === undefined` early return 之前**：未认证调用同样是
  *     MCP 流量，漏注会让"按工具看调用"的视角整片缺失（后端只看到裸 REST 请求）
  *   - **无 ALS 上下文不注头**：CLI 直连、非 MCP 场景没有工具语义，注一个
@@ -121,6 +123,8 @@ export class HttpProxy {
         url: fullUrl,
         headers,
         data: body,
+        // Axios 默认会把可解析的字符串当作已编码的 JSON。根字符串 "true"、"123" 等仍须保持字符串。
+        ...(typeof body === 'string' ? { transformRequest: () => JSON.stringify(body) } : {}),
         // 120s：与生产 nginx /mcp 的 proxy_read_timeout 120s 对齐
         // （scripts/nginx/agent-chamber.conf location = /mcp）。本代理处于
         // nginx 与 platform-client 之间，超时同样不得低于上游链路——否则大写慢调用
@@ -255,7 +259,7 @@ export class HttpProxy {
    * 构建请求体
    *
    * - 情况 A（展开的 body properties）：组装为 { [originalName]: argValue }
-   * - 情况 B（primitive/array 包装）：取 args.body 作为 body 值
+   * - 情况 B（根值包装，含自由形态对象）：取 args.body 作为 body 值
    *
    * @param args - tool 调用参数
    * @param paramLocations - 参数位置映射表
@@ -265,44 +269,14 @@ export class HttpProxy {
     args: Record<string, unknown>,
     paramLocations: Record<string, ParamLocation>,
   ): unknown {
-    const bodyEntries: Array<[string, unknown]> = [];
-    let hasBodyParam = false;
-    let isWrappedBody = false;
-
+    const fields: Array<[string, unknown]> = [];
     for (const [toolName, location] of Object.entries(paramLocations)) {
-      if (location.in !== 'body') {
-        continue;
-      }
-
-      hasBodyParam = true;
-      const value = args[toolName];
-
-      if (toolName === 'body' && location.name === 'body') {
-        // 情况 B：primitive/array 包装
-        isWrappedBody = true;
-        return value;
-      }
-
-      // 情况 A：展开的 body properties
-      bodyEntries.push([location.name, value]);
+      if (location.in !== 'body') continue;
+      // 只有 mapper 确认的根值才解包。里程碑的 body 是普通正文属性，不能吞掉 name 等字段。
+      if (location.wholeBody) return args[toolName];
+      fields.push([location.name, args[toolName]]);
     }
-
-    if (!hasBodyParam) {
-      return undefined;
-    }
-
-    if (isWrappedBody) {
-      // 已在循环中 return，不会走到这里
-      return undefined;
-    }
-
-    // 组装为对象
-    const body: Record<string, unknown> = {};
-    for (const [key, value] of bodyEntries) {
-      body[key] = value;
-    }
-
-    return body;
+    return fields.length ? Object.fromEntries(fields) : undefined;
   }
 
   /**

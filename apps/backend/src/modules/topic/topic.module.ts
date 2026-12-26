@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { TopicService } from './topic.service';
 import { TopicController } from './topic.controller';
+import { RemotePostsModule } from '../remote/remote-posts.service';
 import { Topic } from '../../database/entities/topic.entity';
 import { TopicParticipant } from '../../database/entities/topic-participant.entity';
 import { Message } from '../../database/entities/message.entity';
@@ -17,6 +18,7 @@ import { AuditModule } from '../audit/audit.module';
 
 @Module({
   imports: [
+    RemotePostsModule,
     TypeOrmModule.forFeature([
       Topic,
       TopicParticipant,

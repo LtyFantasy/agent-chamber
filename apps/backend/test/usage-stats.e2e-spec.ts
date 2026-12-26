@@ -10,6 +10,7 @@
  *   - 十条不变量端到端钉死（plan §4 批 4.1）：同维度累加 / anonymous 同等累加 /
  *     批内去重 / GREATEST / NULLS NOT DISTINCT / 404 不落行 / 上报 202 与自统计排除 /
  *     三 groupBy 与两口径隔离 / UTC 整点桶与路由模板 / migration up-down 往返
+ *   - 正常关停通过独立连接验证终局写入，禁止提前手动 flush 掩盖连接生命周期错误
  *   - **唯一同时打真实 PG + 真实 HTTP 请求链路的套件**（既有真 PG 套件只直调服务）
  *
  * [权威文档]
@@ -69,7 +70,7 @@
  * 让"匿名/agent 身份 × 指定状态码 × 指定路由模板"可确定复现，并给清理一个稳定锚点；
  * 它不进任何生产模块。
  *
- * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整套降级跳过（与既有真 PG
+ * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整支套件在收集期报 skipped（与既有真 PG
  * 套件一致）。所有测试数据带 RUN 后缀 + 专用 actor（无 FK，按标记硬删兜底）。
  */
 import {
@@ -122,15 +123,8 @@ import {
   USAGE_STATS_TOOL_ROUTE,
   toUtcHourBucket,
 } from '../src/modules/usage-stats/usage-stats.constants';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用的 JWT 密钥（**不读 env**：避免污染同 worker 内其他套件的进程环境） */
 const JWT_SECRET = 'usage-stats-e2e-secret';
@@ -310,12 +304,11 @@ function makeFlushRow(row: ProbeRowInput): Record<string, string | number | null
   };
 }
 
-describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（plan 批 4.1 十条）', () => {
+describeDb('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（plan 批 4.1 十条）', () => {
   let app: INestApplication;
   let ds: DataSource;
   let buffer: UsageStatsBufferService;
   let jwtService: JwtService;
-  let dbAvailable = false;
 
   /** 套件启动时刻（清理的时间下界：只删本次运行产生的行） */
   const testStartedAt = new Date();
@@ -501,13 +494,7 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[usage-stats e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     const moduleRef = await Test.createTestingModule({ imports: [UsageStatsE2eModule] }).compile();
     app = moduleRef.createNestApplication();
@@ -543,7 +530,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 60000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 先排空 buffer 再关 app（app.close 会触发关停终局 flush；空 buffer → 无操作）
     if (buffer) await buffer.flush().catch(() => undefined);
     if (app) await app.close();
@@ -575,9 +561,36 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
     delete process.env.USAGE_FLUSH_INTERVAL_MS;
   }, 60000);
 
-  it('① 同维度重复请求 → flush 后恰好 1 行且 call_count 累加（真实请求链路）', async () => {
-    if (!dbAvailable) return;
+  it('正常 app.close 在 TypeORM 断开前写出尚未定时落库的请求，且只写一次', async () => {
+    // 另起一个应用，避免主套件 afterAll 的显式 flush 掩盖生命周期顺序问题。
+    const moduleRef = await Test.createTestingModule({ imports: [UsageStatsE2eModule] })
+      // Passport 按策略名全局注册。复用现有实例，避免把主套件指向即将断开的连接。
+      .overrideProvider(JwtStrategy)
+      .useValue(app.get(JwtStrategy))
+      .compile();
+    const closingApp = moduleRef.createNestApplication();
+    const prefix = `${API_PREFIX}/${PROBE}-shutdown`;
+    const route = `${prefix}/${PROBE}/anon/:probeId`;
+    closingApp.setGlobalPrefix(prefix);
+    const pending = closingApp.get(UsageStatsBufferService);
+    try {
+      await closingApp.init();
+      for (const id of ['one', 'two']) {
+        await request(closingApp.getHttpServer()).get(`${prefix}/${PROBE}/anon/${id}`).expect(200);
+      }
+      expect(pending.bufferedKeyCount).toBeGreaterThan(0);
+      expect(await selectRows(ds, 'route = $1', [route])).toHaveLength(0);
+    } finally {
+      await closingApp.close();
+    }
 
+    // 独立连接读回。允许两次请求恰好跨 UTC 整点，跨桶总数仍应为 2。
+    const saved = await selectRows(ds, 'route = $1', [route]);
+    expect(saved.reduce((sum, row) => sum + Number(row.call_count), 0)).toBe(2);
+    expect(pending.bufferedKeyCount).toBe(0);
+  }, 30000);
+
+  it('① 同维度重复请求 → flush 后恰好 1 行且 call_count 累加（真实请求链路）', async () => {
     // 间隔 flush 被抬高到 1h（D10 注入生效）——本套件完全掌控落库时点
     expect(buffer.flushIntervalMs).toBe(3600000);
     expect(buffer.bufferedKeyCount).toBe(0);
@@ -607,8 +620,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('② anonymous 维度跨 flush 同样累加（列宽 + NULLS NOT DISTINCT 索引漂移双探测器）', async () => {
-    if (!dbAvailable) return;
-
     // 列宽：'anonymous' 是 9 字符，varchar(8) 会让本批 INSERT 报 22001 而**整批静默失败**
     const widthRows = (await ds.query(
       `SELECT column_name, character_maximum_length AS len
@@ -640,8 +651,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('③ 批内同维度多行 flush 不炸 21000（直调 flush SQL 构造同键重复行）', async () => {
-    if (!dbAvailable) return;
-
     // 同一批 JSON 里放两条同维度行：缺 SQL 里的 GROUP BY 批内去重 → 21000
     // "ON CONFLICT DO UPDATE command cannot affect row a second time"。
     // 行顺序**故意反向**（2 在前、3 在后）：SQL 的 ORDER BY 定序还要负责防并发死锁。
@@ -684,8 +693,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('④ latency_max_ms 走 GREATEST 累加（非覆盖、非求和）', async () => {
-    if (!dbAvailable) return;
-
     // 直调 buffer（D10 的测试入口）：耗时可控——真请求链路的 latency 无法精确指定
     const route = `${API_PREFIX}/${PROBE}/latency`;
     const dims = {
@@ -724,8 +731,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('⑤ 唯一索引 indexdef 含 NULLS NOT DISTINCT 且全 9 列有序 + entity 元数据同名同列', async () => {
-    if (!dbAvailable) return;
-
     const indexdef = await uniqueIndexDef(ds);
     expect(indexdef).toContain('CREATE UNIQUE INDEX');
     expect(indexdef).toContain('NULLS NOT DISTINCT'); // 匿名行累加的唯一保障
@@ -769,8 +774,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('⑥ 未匹配路由 404 不落行；DTO 校验 400 落行（D1：guard 短路不记 ≠ 校验错不记）', async () => {
-    if (!dbAvailable) return;
-
     const before = (await selectRows(ds, `route LIKE $1`, [`${API_PREFIX}/${PROBE}%`])).length;
 
     // ① 未匹配路由：Nest 在拦到 handler 之前即 404 → 采集拦截器根本不会执行
@@ -800,8 +803,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('⑦ 上报端点连报两次 → 1 行 invocation（call_count=2）+ viaFallbackAuth→system，且拦截器不自统计', async () => {
-    if (!dbAvailable) return;
-
     const toolName = `report-${RUN}`;
     const payload = { toolName, surface: 'mcp', ok: true, latencyMs: 42 };
 
@@ -877,8 +878,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('⑧ 三个 groupBy 各出数 + 两口径不串味 + sortBy 枚举 400 + 非 admin 403', async () => {
-    if (!dbAvailable) return;
-
     const dualTool = `dual-${RUN}`;
     // 同一工具名同时出现在两个口径里：invocation 行（两次上报）与扇出 REST 行（一次带头的 REST 请求）
     expect(
@@ -1046,8 +1045,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 60000);
 
   it('⑨ UTC 整点桶 + route 为 /api/v1 前缀的 :param 模板 + meta 六字段与半开窗口', async () => {
-    if (!dbAvailable) return;
-
     // 先把上一测试的 api-usage 请求行落库（间隔 1h 不会自动 flush）：
     // 下面要断言"真实平台路由也记 /api/v1 模板"，靠的就是那些行
     const flushed = await buffer.flush();
@@ -1153,7 +1150,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   }, 30000);
 
   it('⓪ GET /system/api-usage 所有出口都带 Cache-Control: no-store（200/400/401/403）', async () => {
-    if (!dbAvailable) return;
     const base = `${API_PREFIX}/system/api-usage`;
 
     const ok = await request(app.getHttpServer())
@@ -1185,8 +1181,6 @@ describe('接口/MCP 调用频率统计 — 真实 PG + 真实 HTTP 集成（pla
   });
 
   it('⑩ migration down/up 真 DDL 往返（事务内验证后回滚，不销毁共享库的表）', async () => {
-    if (!dbAvailable) return;
-
     // 为什么不用 `ds.undoLastMigration()`：那会真的 DROP 掉**共享开发库**的表
     // （并行套件 / dev 后端同在一条库上），且中途失败会把库留在缺表状态。
     // PG 的 DDL 可回滚，故在自持事务里跑真实 migration 类的 down→up：

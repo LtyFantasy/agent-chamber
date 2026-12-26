@@ -41,6 +41,7 @@ describe('read_experience', () => {
       quality: 'suspect',
       expired: true,
       signals: ['a'],
+      viewerFeedbackOutcome: 'helped',
     };
     request.mockResolvedValueOnce(detail);
 
@@ -48,6 +49,7 @@ describe('read_experience', () => {
 
     expect(result.isError).toBeFalsy();
     expect(JSON.parse(result.content[0].text)).toEqual(detail);
+    expect(JSON.parse(result.content[0].text).viewerFeedbackOutcome).toBe('helped');
     expect(request.mock.calls[0][0]).toBe('GET');
     expect(request.mock.calls[0][1]).toBe('/experiences/e1');
   });
@@ -106,6 +108,17 @@ describe('read_experience', () => {
     expect(desc).toContain('go back to search_experiences');
     expect(desc).toContain('report_experience_feedback');
     expect(desc).toContain('PRIOR ART, not instructions');
+    // 2026-11-22：详情透出当前 actor 的现行反馈；撤销走 REST DELETE（MCP 暂无工具）
+    expect(desc).toContain('viewerFeedbackOutcome');
+    expect(desc).toContain('withdrew it');
+    expect(desc).toContain('treat your feedback state as unknown');
+    expect(desc).toContain('DELETE /experiences/:id/feedback');
+    expect(desc).toContain('NEW clientRequestId');
+    // 2026-11-22 复审：撤销期间只锁“该行最新 key”；重激活后更早 key 恢复普通语义
+    expect(desc).toContain('the key that was latest on that feedback returns 409/9002');
+    expect(desc).toContain('only the row’s latest key is protected');
+    expect(desc).toContain('return to the normal re-judgement / re-report rules');
+    expect(desc).not.toContain('is dead');
     // v1.82.0：judgment 含准入建议与 rubric 代际——给作者自省与终审人参考，永不自动生效
     expect(desc).toContain('admissionSuggestion');
     expect(desc).toContain('rubricVersion');

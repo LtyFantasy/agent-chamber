@@ -1,12 +1,12 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
- *   - 主文档: .kimi/plans/miss-martian-polaris-superboy.md §Step 4
- *   - 补充: .kimi/plans/miss-martian-polaris-superboy.md §核心映射规则
- *
- * [踩坑索引] -
+ * [功能概念] AutoMCP 请求体映射
+ * [代码职责] 验证 HTTP 请求代理的参数还原与响应转发。
+ * [权威文档] DocSpace Agent Chamber / docs/integrations/automcp.md §3.2、§3.3
+ * [关键不变量] 仅根值包装标记 wholeBody。对象的 body 字段和其它具名字段同等处理。
+ * [关联代码] mapper/tool-mapper.ts、types.ts、proxy/http-proxy.ts、proxy/request-body.http.spec.ts
  *
  * [铁律关联] #7(编译优先) #11(注释强制)
  *
@@ -244,7 +244,7 @@ describe('HttpProxy', () => {
           responses: {},
         },
         paramLocations: {
-          body: { in: 'body', name: 'body' },
+          body: { in: 'body', name: 'body', wholeBody: true },
         },
       });
 
@@ -274,7 +274,7 @@ describe('HttpProxy', () => {
           responses: {},
         },
         paramLocations: {
-          body: { in: 'body', name: 'body' },
+          body: { in: 'body', name: 'body', wholeBody: true },
         },
       });
 

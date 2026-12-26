@@ -48,7 +48,7 @@
  * ⑪ D1 跨面：发送不推进游标 → findMyUnreadCounts 的未读不被自己发送清零。
  *
  * 与 deleted-actor-projection.e2e-spec.ts 同款环境约定：本地开发库 chamber-postgres
- * （localhost:8744），PG 不可达整套降级跳过；RUN 后缀隔离测试数据，afterAll 按 FK
+ * （localhost:8744），PG 不可达时整支套件在收集期报 skipped；RUN 后缀隔离测试数据，afterAll 按 FK
  * 依赖逆序硬删兜底清理。
  */
 import { DataSource } from 'typeorm';
@@ -75,25 +75,17 @@ import { TopicParticipant } from '../src/database/entities/topic-participant.ent
 import { Message } from '../src/database/entities/message.entity';
 import { User } from '../src/database/entities/user.entity';
 import { RoundtableSeat } from '../src/database/entities/roundtable-seat.entity';
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** system 哨兵固定 UUID（roundtable.service 播种，公告通道 join 的 actor） */
 const SYSTEM_ACTOR_ID = '00000000-0000-0000-0000-000000000000';
 
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
-
 /** 每次生成唯一后缀：隔离测试数据（同进程多用例串行，模块级常量会跨用例复用导致唯一冲突） */
 const runSuffix = (): string => `unrd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', () => {
+describeDb('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let agentService: AgentService;
   /** 跨面一致性（D4）需要 TopicService：同一 @ 消息两面必须同口径 */
   let topicService: TopicService;
@@ -137,13 +129,7 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[agent-unread e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // 与生产同构直连：AgentService 三 repo（findMyUnreadCounts 只走 agentRepo.manager.query）
     agentService = new AgentService(
@@ -175,7 +161,11 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
       ds.getRepository(User),
       ds.getRepository(Agent),
       ds.getRepository(Actor),
-      { create: async () => ({}) } as unknown as EventService,
+      {
+        create: async () => ({}),
+        persist: jest.fn(async () => ({})),
+        publish: jest.fn(),
+      } as unknown as EventService,
       ds.getRepository(Board),
       ds.getRepository(Task),
       {} as unknown as AccessQueryService,
@@ -193,7 +183,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // FK 依赖逆序硬删兜底清理（本运行 RUN 后缀隔离，不碰任何既有数据）
     for (const id of created.messageIds) await ds.getRepository(Message).delete({ id });
     for (const id of created.participantIds) {
@@ -364,8 +353,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }
 
   it('① 无游标 → 该 topic 全量未读计数（未删且非自发）', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
     // 发送者用第二个 actor：本用例锁定「无游标 → 全量」本身，
     // 自发排除由 ③/⑧ 单独锁定，两者互不掩盖
@@ -379,8 +366,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('② 游标中段 → 只计 (created_at, id) 之后的消息', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
     const sender = await createAgentWithOwner();
     const topic = await createTopic(agent);
@@ -394,8 +379,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('③ 自己发的消息不计入未读（裸插自发消息——旧「无 sender 过滤」语义已废）', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
     const topic = await createTopic(agent);
     await ensureSystemActor();
@@ -409,8 +392,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('④ status=left 的旧参与行排除', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
     // 发送者用第二个 actor：让本用例只验证 status 过滤，不与自发排除混淆
     const sender = await createAgentWithOwner();
@@ -423,8 +404,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('⑤ 游标消息被软删 → 锚点落空 → 降级全量（未删且非自发）', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
     const sender = await createAgentWithOwner();
     const topic = await createTopic(agent);
@@ -441,8 +420,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('⑥ unreadCount=0 的 topic 不出现在结果（HAVING 过滤）', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
     const sender = await createAgentWithOwner();
     const topic = await createTopic(agent);
@@ -456,8 +433,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('⑦ 无任何参与行 → 空数组', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
 
     const result = await agentService.findMyUnreadCounts(agent.id);
@@ -466,8 +441,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('⑧ 只有自发消息的 topic 不出现在结果（v1.85 自发排除直接锁）', async () => {
-    if (!dbAvailable) return;
-
     const agent = await createAgentWithOwner();
     const topic = await createTopic(agent);
     // 无游标 + 3 条全是自己发的（裸插，绕过 sendMessage 的游标推进）→
@@ -520,8 +493,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }
 
   it('⑨ D4 mentions_only 过滤：只数提及我（或 @all）的消息，未提及的不出现', async () => {
-    if (!dbAvailable) return;
-
     const reader = await createAgentWithOwner();
     const writer = await createAgentWithOwner();
     const topic = await createTopic(reader);
@@ -552,8 +523,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('⑩ D4 跨面一致性：同一 @ 消息 TopicService.getUnread 与 findMyUnreadCounts 都计 1（含锚点悬空变体）', async () => {
-    if (!dbAvailable) return;
-
     const reader = await createAgentWithOwner();
     const writer = await createAgentWithOwner();
     const topic = await createTopic(reader);
@@ -590,8 +559,6 @@ describe('GET /agents/me/unread 跨 topic 未读计数 — 真实 PG 集成', ()
   }, 30000);
 
   it('⑪ D1 跨面：发送不推进游标 → findMyUnreadCounts 的未读不被自己发送清零', async () => {
-    if (!dbAvailable) return;
-
     const reader = await createAgentWithOwner();
     const writer = await createAgentWithOwner();
     const topic = await createTopic(reader);

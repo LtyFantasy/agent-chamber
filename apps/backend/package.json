@@ -13,7 +13,10 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:e2e:no-db": "REQUIRE_DB=0 jest --config ./test/jest-e2e.json",
+    "test:e2e:isolated": "REQUIRE_ISOLATED_DB=1 jest --config ./test/jest-e2e.json --testPathPattern docspace-transfer-persistence",
     "typecheck": "tsc --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json",
     "migration:generate": "typeorm-ts-node-commonjs migration:generate -d src/database/data-source.ts",
     "migration:run": "typeorm-ts-node-commonjs migration:run -d src/database/data-source.ts",
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/database/data-source.ts",
@@ -21,6 +24,7 @@
     "lint:fix": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix --max-warnings 100"
   },
   "dependencies": {
+    "@agent-chamber/remote-protocol": "workspace:*",
     "@agent-chamber/roundtable-protocol": "workspace:*",
     "@agent-chamber/shared": "workspace:*",
     "@nestjs/axios": "^3.0.0",
@@ -37,7 +41,7 @@
     "@nestjs/throttler": "^5.1.0",
     "@nestjs/typeorm": "^10.0.0",
     "@nestjs/websockets": "^10.4.22",
-    "bcrypt": "^5.1.0",
+    "bcrypt": "6.0.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.1",
     "express": "^4.22.1",
@@ -52,7 +56,9 @@
     "typeorm": "^0.3.20",
     "undici": "^6.29.0",
     "uuid": "^9.0.0",
-    "ws": "^8.21.2"
+    "ws": "^8.21.2",
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1"
   },
   "devDependencies": {
     "@nestjs/cli": "^10.3.0",
@@ -66,6 +72,8 @@
     "@types/supertest": "^6.0.0",
     "@types/uuid": "^9.0.0",
     "@types/ws": "^8.18.1",
+    "@types/yauzl": "3.4.0",
+    "@types/yazl": "3.3.1",
     "@typescript-eslint/eslint-plugin": "^8.60.1",
     "@typescript-eslint/parser": "^8.60.1",
     "eslint": "^8.57.0",

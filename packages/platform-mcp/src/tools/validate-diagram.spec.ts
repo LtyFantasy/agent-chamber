@@ -6,6 +6,7 @@
  * 422 diagnostics 透传（details 键）、dry-run 零写端点断言（只发 POST validate）。
  */
 
+import { spacePage } from './_space-page.fixture';
 import type { CustomToolContext } from '@agent-chamber/automcp';
 import { validateDiagramTool } from './validate-diagram';
 import { PlatformApiClient, PlatformApiError } from '../platform-client';
@@ -35,9 +36,7 @@ const OK_IR = { schema_version: 1, diagram_type: 'architecture', components: [{ 
 describe('validate_diagram', () => {
   it('模式 (a) 裸 ir：spaceName 解析 + POST validate {ir}，ok=false 诊断透传', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       ok: false,
       stage: 'geometry',
@@ -91,9 +90,7 @@ describe('validate_diagram', () => {
 
   it('模式 (b) path + spaceName：patches 预演直透', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       ok: true,
       diagnostics: [],
@@ -133,9 +130,9 @@ describe('validate_diagram', () => {
 
   it('模式 (b) docId + spaceName：用 spaceName 解析空间', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-2', name: 'Other Space', slug: 'other-space' }],
-    });
+    request.mockResolvedValueOnce(
+      spacePage([{ id: 'sp-2', name: 'Other Space', slug: 'other-space' }]),
+    );
     request.mockResolvedValueOnce({
       ok: true,
       diagnostics: [],
@@ -204,9 +201,7 @@ describe('validate_diagram', () => {
 
   it('422 diagnostics 在工具结果 details 键下原样可读（R5 回归）', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockRejectedValueOnce(
       new PlatformApiError({
         status: 422,
@@ -245,9 +240,7 @@ describe('validate_diagram', () => {
 
   it('dry-run 零副作用：只发 POST validate，不出现任何写端点调用', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       ok: true,
       diagnostics: [],
@@ -269,9 +262,7 @@ describe('validate_diagram', () => {
 
   it('紧凑 JSON', async () => {
     const request = mockRequest();
-    request.mockResolvedValueOnce({
-      items: [{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }],
-    });
+    request.mockResolvedValueOnce(spacePage([{ id: 'sp-1', name: 'My Docs', slug: 'my-docs' }]));
     request.mockResolvedValueOnce({
       ok: true,
       diagnostics: [],

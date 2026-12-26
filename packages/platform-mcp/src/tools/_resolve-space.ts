@@ -26,8 +26,7 @@
  *   - packages/platform-mcp/src/tools/list-docs.ts — 消费方（清单）
  *   - packages/platform-mcp/src/tools/list-doc-tree.ts — 消费方（目录树）
  *   - packages/platform-mcp/src/tools/get-doc-facets.ts — 消费方（空间体检）
- *   - 同目录其余工具（append-doc / create-task / delete-doc 等）仍有本地拷贝，
- *     未纳入本次抽取——迁移时按本文件口径替换即可（勿反向改本文件迁就旧拷贝）
+ *   - 同目录文档读写、批量导入与图表工具共用 resolveSpaceId，禁止仅看首页。
  *
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -37,6 +36,7 @@
  * =============================================================================
  */
 
+import type { PaginatedResponse } from '@agent-chamber/shared';
 import type { ToolCallResult } from '@agent-chamber/automcp';
 import { PlatformApiClient } from '../platform-client';
 import { handlePlatformError } from './get-my-briefing';
@@ -110,6 +110,49 @@ function resolutionFailureResult(body: Record<string, unknown>): ToolCallResult 
 }
 
 /**
+ * 名称不是唯一键。即使本页已有精确命中，下一页仍可能有同名空间。
+ * 服务端按创建时间和 ID 稳定倒序。总数变化、页面重复或截断时停止，
+ * 让调用方用稳定 ID 重试，避免在残缺集合上降级到前缀匹配。
+ */
+async function listVisibleSpaces(client: PlatformApiClient): Promise<DocSpaceListItem[]> {
+  const pageSize = 100;
+  const spaces: DocSpaceListItem[] = [];
+  const seen = new Set<string>();
+  let total: number | undefined;
+  for (let page = 1; ; page++) {
+    const result = await client.request<PaginatedResponse<DocSpaceListItem>>('GET', '/doc-spaces', {
+      params: page === 1 ? { pageSize } : { page, pageSize },
+    });
+    total ??= result.total;
+    const remaining = total - spaces.length;
+    if (
+      !Number.isSafeInteger(total) ||
+      total < 0 ||
+      result.total !== total ||
+      result.page !== page ||
+      result.pageSize !== pageSize ||
+      result.totalPages !== Math.ceil(total / pageSize) ||
+      result.hasNext !== remaining > pageSize ||
+      result.hasPrev !== page > 1 ||
+      !Array.isArray(result.items) ||
+      result.items.length !== Math.min(remaining, pageSize)
+    ) {
+      throw new Error('Incomplete or changed DocSpace list. Retry the lookup or use a stable ID.');
+    }
+    for (const item of result.items) {
+      if (!item?.id || typeof item.name !== 'string' || seen.has(item.id)) {
+        throw new Error(
+          'Invalid or duplicate DocSpace entry. Retry the lookup or use a stable ID.',
+        );
+      }
+      seen.add(item.id);
+      spaces.push(item);
+    }
+    if (!result.hasNext) return spaces;
+  }
+}
+
+/**
  * 解析目标 DocSpace ID（**spaceId 直传优先，否则 spaceName 三层匹配**）。
  *
  * 单源抽取理由（v1.92.0-dev 3 期）：get_doc_facets 引入本模式后，rename_doc_tags /
@@ -150,10 +193,7 @@ export async function resolveSpaceId(
 
   let spaces: DocSpaceListItem[];
   try {
-    const resp = await client.request<{ items: DocSpaceListItem[] }>('GET', '/doc-spaces', {
-      params: { pageSize: 100 }, // 后端上限 100；空间数超 100 时较老空间解析不到（已知取舍）
-    });
-    spaces = resp.items ?? [];
+    spaces = await listVisibleSpaces(client);
   } catch (err: unknown) {
     return { ok: false, result: handlePlatformError(err, 'list_doc_spaces') };
   }

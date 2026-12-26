@@ -16,6 +16,12 @@ describe('convertSchemaToInternal()', () => {
     });
   });
 
+  it('preserves a string pattern on the MCP wire and ignores malformed metadata', () => {
+    const schema = { type: 'string', pattern: '^(?:all|todo(?:,done)?)$' };
+    expect(toWireSchema(convertSchemaToInternal(schema))).toEqual(schema);
+    expect(convertSchemaToInternal({ type: 'string', pattern: 1 })).not.toHaveProperty('pattern');
+  });
+
   it('should fall back to object when type is missing and no properties/enum', () => {
     expect(convertSchemaToInternal({ description: 'x' }).type).toBe('object');
   });

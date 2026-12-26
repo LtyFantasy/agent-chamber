@@ -27,7 +27,7 @@
  *
  * 与 docspace-patch.e2e-spec.ts 同款基建：打本地开发库 chamber-postgres，
  * 直接实例化 DocSpaceService/DocService/DocRouteService/DocBundleService
- * （真 TypeORM repo + 真 chunker/重建管线）。PG 不可达时整套降级跳过。
+ * （真 TypeORM repo + 真 chunker/重建管线）。PG 不可达时整支套件在收集期报 skipped。
  *
  * 覆盖（验收标准 4）：
  * ① roundtrip 无损：导出 → 导入新空间后 docs（全文 content 逐字节相等 + 策展元数据）、
@@ -91,15 +91,8 @@ import { ActorProfileService } from '../src/common/services/actor-profile.servic
 import type { ResourceValidator } from '../src/common/resource-validator';
 import type { AuditService } from '../src/modules/audit/audit.service';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀：隔离测试数据，防与开发库真实文档互相污染 */
 const RUN = `bundle-e2e-${Date.now()}`;
@@ -152,9 +145,8 @@ const mediaActor = { id: '00000000-0000-4000-8000-0000000000b5', type: ActorType
 /** 固定回归标题：裸 §3.2 属于标题正文，不得被误当作 headingPath 层级分隔符 */
 const specialHeading = '2.1 TTK 目标区间（以 `numeric-equations.md` §3.2 为准）';
 
-describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () => {
+describeDb('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () => {
   let ds: DataSource;
-  let dbAvailable = false;
   let minioAvailable = false;
   let minioClient: Minio.Client;
 
@@ -201,7 +193,8 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
     const saved = await repo.save(
       repo.create({
         name,
-        slug: `${name}-${RUN}`.slice(0, 128),
+        // Prefix survives truncation and isolates repeated same-name fixtures within this run.
+        slug: `${randomUUID()}-${name}-${RUN}`.slice(0, 128),
         description: null,
         creatorId: spaceCreator,
         settings: {},
@@ -340,19 +333,14 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      // PG 不可达 → 整套降级跳过（本套件是环境依赖型集成测试）
-      console.warn(
-        `[docspace-bundle e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     // ── Service 装配：真 repo + 打桩的 Event/RouteHealth/AccessQuery/ResourceValidator ──
-    const eventStub = { create: jest.fn().mockResolvedValue({}) } as unknown as EventService;
+    const eventStub = {
+      create: jest.fn().mockResolvedValue({}),
+      persist: jest.fn(async () => ({})),
+      publish: jest.fn(),
+    } as unknown as EventService;
     const routeHealthStub = {
       recheckSpace: jest.fn().mockResolvedValue({ rechecked: 0, broken: 0 }),
     } as unknown as RouteHealthService;
@@ -641,8 +629,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 120000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
-
     // 硬删兜底清理（sections 走 CASCADE，显式删更直白；路由/分类先行防 FK 逻辑残留）
     for (const id of [...tgtRouteIds, ...srcRouteIds]) {
       await ds.getRepository(DocRoute).delete({ id });
@@ -731,8 +717,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   // ─── ① roundtrip 无损 ───────────────────────────────────────
 
   it('roundtrip 无损：导出→导入新空间，docs 全文+元数据 / categories / routes 内容一致', async () => {
-    if (!dbAvailable) return;
-
     const bundle = await bundleService.exportBundle(srcSpaceId);
     expect(bundle.formatVersion).toBe(2);
     expect(bundle.docs).toHaveLength(3);
@@ -891,8 +875,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }
 
   it('pathPrefix 部分快照：docs/categories 收窄、routes 按 primary 筛、secondary 照实输出（不写 null）', async () => {
-    if (!dbAvailable) return;
-
     const { spaceId, pathA, pathB } = await seedPrefixSpace();
     const bundle = await bundleService.exportBundle(spaceId, `tmp/${RUN}-pfx-A/`);
 
@@ -911,8 +893,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('pathPrefix 零命中：空 bundle + appliedFilters.matchedDocs=0（200 成功，非错误）', async () => {
-    if (!dbAvailable) return;
-
     const { spaceId } = await seedPrefixSpace();
     const missPrefix = `tmp/${RUN}-pfx-none/`;
     const bundle = await bundleService.exportBundle(spaceId, missPrefix);
@@ -927,8 +907,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('pathPrefix 部分快照同空间回导：routes 的 secondaryDocId 未被破坏（部分链完整）', async () => {
-    if (!dbAvailable) return;
-
     const { spaceId, pathA, pathB, intent } = await seedPrefixSpace();
     const bundle = await bundleService.exportBundle(spaceId, `tmp/${RUN}-pfx-A/`);
     // 前提自证：次级文档确实在包外（bundle.docs 里没有它），但导出侧照实给了真 path
@@ -963,8 +941,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
    * 清理由 afterAll 兜底 A（path LIKE `tmp/${RUN}-%`）+ 兜底 B（name LIKE `%${RUN}`）覆盖。
    */
   it('findAll sort=updatedAt_desc/asc 真排序 + updatedAfter 含边界（真 PG，生产 500 回归）', async () => {
-    if (!dbAvailable) return;
-
     const spaceId = await makeSpace(`DocListSort ${RUN}`);
     const paths = [`tmp/${RUN}-lst-a.md`, `tmp/${RUN}-lst-b.md`, `tmp/${RUN}-lst-c.md`];
     for (const [i, p] of paths.entries()) {
@@ -1021,8 +997,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   // ─── ② per-doc 失败不中止 ───────────────────────────────────
 
   it('per-doc 失败不中止：source 冲突文档该篇 failed，其余文档照常 created', async () => {
-    if (!dbAvailable) return;
-
     const bundle = await bundleService.exportBundle(srcSpaceId);
     // 目标空间预先放一篇 source='git:' 的同路径文档（真实冲突：native 导入必 409 DOC_SOURCE_MISMATCH）
     const conflictPath = `tmp/${RUN}-a.md`;
@@ -1072,8 +1046,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   // ─── ③ 幂等再导入 ───────────────────────────────────────────
 
   it('幂等再导入：重复导入同一 bundle 不重复创建（计数不变、docs unchanged/updated）', async () => {
-    if (!dbAvailable) return;
-
     const bundle = await bundleService.exportBundle(srcSpaceId);
     if (!tgtSpaceId) {
       tgtSpaceId = await makeSpace(`BundleTgt ${RUN}`);
@@ -1110,8 +1082,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   // ─── ④ formatVersion 校验 ───────────────────────────────────
 
   it('formatVersion 不匹配 → 400 VALIDATION_ERROR，零写入', async () => {
-    if (!dbAvailable) return;
-
     const bundle = await bundleService.exportBundle(srcSpaceId);
     const bad = { ...bundle, formatVersion: 99 };
     const probeSpace = await makeSpace(`BundleProbe ${RUN}`);
@@ -1131,8 +1101,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   // ─── ⑤ overwriteSpaceMeta ───────────────────────────────────
 
   it('overwriteSpaceMeta：默认关闭零写；显式开启覆盖 name/description/settings，保留 slug/creator', async () => {
-    if (!dbAvailable) return;
-
     const bundle = await bundleService.exportBundle(srcSpaceId);
     const metaSpace = await makeSpace(`BundleMeta ${RUN}`);
     const metaRepo = ds.getRepository(DocSpace);
@@ -1166,8 +1134,6 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('overwriteSpaceMeta：bundle 携带词表随包走；脏形状词表键剔除且不阻断导入（code-review F1）', async () => {
-    if (!dbAvailable) return;
-
     const bundle = await bundleService.exportBundle(srcSpaceId);
     const metaSpace = await makeSpace(`BundleVocab ${RUN}`);
     const metaRepo = ds.getRepository(DocSpace);
@@ -1240,8 +1206,17 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
 
   // ─── ⑥ 媒体段 roundtrip（P2 批 5，真 PG + 真 MinIO）──────────
 
+  // 前置硬门槛（与 attachments.e2e-spec.ts 的 `expect(dbAvailable && minioAvailable).toBe(true)`
+  // 同口径）：媒体段的核心命题是"字节真的过去了"，MinIO 不可达时下列用例首行
+  // `if (!minioAvailable) return` 会让 6 条媒体断言全部以「零断言 passed」记绿——假绿。
+  // 本机没有 MinIO 的机器本来也跑不了真对象存储断言（attachments 套件同口径已如此），
+  // 故把门槛前移成一条显式红：失败点收敛在此，不级联污染其它文档用例。
+  it('前置：真 MinIO 可用（媒体用例硬门槛，与 attachments 套件同口径）', () => {
+    expect(minioAvailable).toBe(true);
+  });
+
   it('媒体 roundtrip：导出打包附件字节（含缩略图）→ 导入新空间：行回绑 + 正文用新 id + 授权读取字节一致', async () => {
-    if (!dbAvailable || !minioAvailable) return;
+    if (!minioAvailable) return;
 
     const bundle = await bundleService.exportBundle(mediaSrcSpaceId);
     expect(bundle.formatVersion).toBe(2);
@@ -1317,7 +1292,7 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('同 bundle 二导：附件行数/对象数不变 + docs unchanged（复用键命中，不重复落对象）', async () => {
-    if (!dbAvailable || !minioAvailable) return;
+    if (!minioAvailable) return;
 
     const bundle = await bundleService.exportBundle(mediaSrcSpaceId);
     const newDocBefore = await findDocByPath(mediaTgtSpaceId, mediaDocPath);
@@ -1353,7 +1328,7 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('复用 tie-break（真 PG ORDER BY created_at,id）：同 sha 两候选取更早的一行', async () => {
-    if (!dbAvailable || !minioAvailable) return;
+    if (!minioAvailable) return;
 
     // 独立空间：先做一次导入拿到 R1（绑定目标 doc），再插一条 docId NULL 的更早 R0
     const tieSpace = await makeSpace(`BundleTie ${RUN}`);
@@ -1400,7 +1375,7 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('v1 兼容：formatVersion=1 包导入 → 跳 media（全零值形状）、正文保留旧 URL、零附件行', async () => {
-    if (!dbAvailable || !minioAvailable) return;
+    if (!minioAvailable) return;
 
     const v2 = await bundleService.exportBundle(mediaSrcSpaceId);
     const v1 = { ...v2, formatVersion: 1, media: undefined, mediaOmitted: undefined };
@@ -1428,7 +1403,7 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('导出守卫：单项超 6MiB → too_large；docs≥3MB 联合预算下超剩余额度 → budget_exceeded（均不读对象）', async () => {
-    if (!dbAvailable || !minioAvailable) return;
+    if (!minioAvailable) return;
 
     const readSpy = jest.spyOn(attachmentService, 'readObjectBytes');
     try {
@@ -1458,7 +1433,7 @@ describe('DocBundleService 导出→回导 roundtrip — 真实 PG 集成', () =
   }, 60000);
 
   it('手改包防御：伪造 mime + 脚本字节 → 该项 failed 且零落行（真 ORM 的 XSS 回归证据）', async () => {
-    if (!dbAvailable || !minioAvailable) return;
+    if (!minioAvailable) return;
 
     const bundle = await bundleService.exportBundle(mediaSrcSpaceId);
     const scriptBytes = Buffer.from('<script>alert(1)</script>');

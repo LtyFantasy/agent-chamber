@@ -54,4 +54,19 @@ describe('QueryBoardDto', () => {
     const dto = plainToInstance(QueryBoardDto, {});
     expect(dto.mine).toBeUndefined();
   });
+
+  it.each([['true', true], ['false', false], [undefined, undefined]])(
+    'parses includeSummary=%s with the same boolean rules as mine',
+    async (value, expected) => {
+      const dto = plainToInstance(QueryBoardDto, { includeSummary: value });
+      expect(dto.includeSummary).toBe(expected);
+      expect(await validate(dto)).toHaveLength(0);
+    },
+  );
+
+  it.each([['1'], ['True'], [['true', 'false']]])('rejects includeSummary=%s', async (value) => {
+    const dto = plainToInstance(QueryBoardDto, { includeSummary: value });
+    const errors = await validate(dto);
+    expect(errors.some((error) => error.property === 'includeSummary' && error.constraints?.isBoolean)).toBe(true);
+  });
 });

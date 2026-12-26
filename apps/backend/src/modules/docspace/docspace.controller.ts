@@ -1,7 +1,12 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
+ * [功能概念] DocSpace资源业务与持久传输内部写面。
+ * [代码职责] 保留普通API，transfer内部入口使用同一fenced manager。
+ * [权威文档] 线上 docs/api-definition.md §16.4、§16.8（DocSpace 图例窄写与概览 hash）。
+ * [传输文档]
+ *   - 线上 Agent Chamber docs/modules/docspace-transfer.md；plans/docspace-unified-zip.md v1.1。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2 (DocSpace 模块)
  *   - 补充: plan §4.3 (W2 空间/分类/成员 API)
@@ -32,6 +37,7 @@
  *   □ 如需修复 bug，先执行完整的根因分析流程（影响面评估 → 测试覆盖 → 验证）
  * =============================================================================
  */
+
 import {
   Controller,
   Get,
@@ -50,7 +56,9 @@ import {
   HttpCode,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery, ApiParam, ApiResponse } from '@nestjs/swagger';
+import { PatchDocSpaceDescriptionDto } from './dto/patch-doc-space-description.dto';
 import { DocSpaceService } from './docspace.service';
+import { DocSpaceDescriptionService } from './docspace-description.service';
 import { DocBundleService } from './doc-bundle.service';
 import { PermissionService } from '../../common/services/permission.service';
 import { OwnerProxyService } from '../../common/services/owner-proxy.service';
@@ -83,6 +91,7 @@ import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
 export class DocSpaceController {
   constructor(
     private readonly docSpaceService: DocSpaceService,
+    private readonly descriptions: DocSpaceDescriptionService,
     private readonly docBundleService: DocBundleService,
     private readonly boardService: BoardService,
     private readonly permService: PermissionService,
@@ -189,6 +198,43 @@ export class DocSpaceController {
     const space = await this.docSpaceService.findById(id);
     await this.permService.ensureCan(space, actor, 'read');
     return this.docSpaceService.enrich(space);
+  }
+
+  /** 线上 docs/api-definition.md §16.4。权限与幂等均在服务内使用同一写事务。 */
+  @UseGuards(JwtOrApiKeyGuard)
+  @Patch(':id/description')
+  @ApiOperation({
+    summary: 'Patch only the DocSpace legend',
+    description:
+      'Requires space write access. Provide either description (null clears) with expectedDescriptionHash from the overview, or oldString + newString for one literal match. An optional clientRequestId allows safe retries.',
+  })
+  @ApiParam({ name: 'id', type: String, description: 'DocSpace ID (UUID)' })
+  @ApiResponse({
+    status: 200,
+    description: 'spaceId, description, descriptionHash, updatedAt and optional idempotentReplay',
+  })
+  @ApiResponse({ status: 400, description: 'Invalid fields, mode or length' })
+  @ApiResponse({ status: 403, description: 'Space write access required' })
+  @ApiResponse({ status: 404, description: 'Space or fragment not found' })
+  @ApiResponse({ status: 409, description: 'Stale hash, ambiguous match or request key conflict' })
+  async patchDescription(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PatchDocSpaceDescriptionDto,
+    @CurrentActor() actor: UnifiedActor,
+  ) {
+    const result = await this.descriptions.patch(id, dto, actor);
+    // 沿用空间 UPDATE 审计白名单，正文与重放均不记入。
+    if (!result.idempotentReplay) {
+      await this.auditService.log({
+        action: AuditAction.UPDATE,
+        entityType: AUDIT_ENTITY_TYPE.DOC_SPACE,
+        entityId: id,
+        actorId: actor.id,
+        newData: { spaceId: id },
+        source: 'api',
+      });
+    }
+    return result;
   }
 
   @UseGuards(JwtOrApiKeyGuard)
@@ -566,6 +612,7 @@ export class DocSpaceController {
       'Return a compact overview map: categories (sorted by sortOrder) → docs[{path,title,summary,docType,tags,tokenEstimate}] ' +
       '+ uncategorized docs. Total token estimate is capped at ~20000 (overridable via maxTokens, 500–50000); ' +
       'if exceeded, truncation sets `truncated:true`. ' +
+      'Always returns descriptionHash for PATCH /doc-spaces/:id/description, even if the legend is omitted. ' +
       'The response includes spaceDescription (space legend) in full by default; legend tokens are reported ' +
       'separately as legendTokenEstimate and do not consume the maxTokens budget (pass includeDescription=false to omit). ' +
       'Configurable filters (v1.38): type/excludeType/category/excludeCategory (comma-separated, include+exclude = ' +
@@ -704,6 +751,17 @@ export class DocSpaceController {
   ) {
     const space = await this.docSpaceService.findById(id);
     await this.permService.ensureCan(space, actor, 'write');
+    // Opt-in import can change visibility: the same creator-equivalent gate as PATCH applies before any stage writes.
+    if (
+      overwriteSpaceMeta === true &&
+      actor.role !== UserRole.ADMIN &&
+      !(await this.isCreatorOf(space, actor))
+    ) {
+      throw new ForbiddenException({
+        code: ErrorCode.PERMISSION_DENIED,
+        message: 'Space metadata overwrite requires creator permission',
+      });
+    }
     return this.docBundleService.importBundle(id, dto, actor, overwriteSpaceMeta === true);
   }
 }

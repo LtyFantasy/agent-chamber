@@ -2,7 +2,7 @@
 
 DeepSeek Harness（dsh）的 Agent Chamber 插件 bundle：在 dsh 会话中获得与 kimi-code 插件等价的工作环境——SessionStart 简报、PreCompact 提醒、协作规范 system section、chamber skills。本仓路径 `plugins/dsh/`，与 `plugins/kimi-code/` 对称（复用资产全部来自后者，零拷贝漂移）。
 
-- 包名：`dsh-agent-chamber`，版本 `0.1.0`
+- 包名：`dsh-agent-chamber`，版本见 [package.json](./package.json)
 - 形态：Cordis 插件（`lib/index.mjs` 导出 `name`/`inject`/`apply`）+ bundle patch（`cordis.patch.yml`）
 - 目标 dsh 版本：本机实测 `0.1.5-rc.1`（一切以该版编译产物为准）
 
@@ -13,12 +13,18 @@ DeepSeek Harness（dsh）的 Agent Chamber 插件 bundle：在 dsh 会话中获�
 | SessionStart 简报（`[agent-chamber]` 身份/任务/未读/nextUp） | ✅ | 两段式：`session-start` 存 spawn promise → 首个 `pre-step` waterfall 注入。**「首轮必达」的前提 = 简报脚本 ≤2s（pre-step 预算）内返回**；超时不算失败：槽位保留，后续每个 pre-step 最多再等 2s，直到 spawn 硬超时封顶（`SPAWN_TIMEOUT_MS=10s`，届时 `briefing=timeout-dropped` 清槽） |
 | PreCompact 提醒 | ✅（语义折扣） | 提醒经 `agent.inject` 进压缩**之后**的上下文，不参与本次摘要（投递时点限制，见下） |
 | SYSTEM.md 协作规范 section | ✅ | `order=100`（persona 之后、策略段之前），含 `{{` 保守自检 |
-| chamber skills（7 个束） | ✅ | 由 `cordis.patch.yml` 的 `dsh-skill-filesystem` provider 挂载 |
+| chamber skills | ✅ | 由 `cordis.patch.yml` 的 `dsh-skill-filesystem` provider 挂载，含 [远程会话接入](../kimi-code/skills/agent-chamber/remote-harness/SKILL.md) |
 | 项目 AGENTS.md 链 | ✅（dsh 原生） | dsh 原生读项目 AGENTS.md，本插件不碰 |
 | UserPromptSubmit prompt-briefing | ❌ 本批不做 | kimi-code 侧的逐轮简报 hook，dsh 无对应事件面 |
 | sessionStart.skill 自动加载 | ❌ 本批不做 | kimi-code 的 `session-start` skill 唤醒机制，dsh 侧以 catalog 可见性替代 |
 | 12 人格 agents/ | ❌ 本批不做 | 后续候选 |
 | 平台 MCP | ❌ 本批不做 | REST-only（用户已拍板 D-MCP） |
+
+## 任务面板
+
+面板预览前 50 个可见看板，每板最多 100 条活跃任务。超出首页时会提示已加载范围，点「查看全部看板」或「查看看板」进入完整列表。某个看板读取失败时，其余看板仍可用。点击任务行会在当前部署打开对应看板的任务详情。
+
+每 30 秒检查更新，同一绑定的成功结果缓存 60 秒。换站点或换 Key 后重新读取身份，只有任务受派人 ID 与当前 Agent ID 相同才标「我」。读不到身份时保留任务并提示，暂不标记。
 
 ## 安装
 
@@ -51,7 +57,7 @@ dsh plugin --profile chamber add /path/to/agent-chamber/plugins/dsh
 
 1. **bundle patch 改动需重启 dsh**——web profile 的 `patchReload: live` 只 watch profile patch，不 watch bundle patch。
 2. 若 profile patch 里还留着阶段一的绝对路径行，add 后 `--dump-config` 应见 **4 行 / 2 个重复 id**（两层都活的证据，非失败）；撤掉阶段一的行后应恰好 2 行。失败三层机制：duplicate loader entry id（最先炸）→ provider 重名 → section 重名。
-3. `dsh.plugin.add` 前确认本包 `package.json` **没有 `exports` 字段**——bundle patch 的 `!!js` 用 `createRequire(...).resolve('dsh-agent-chamber/package.json')`，写了 exports 就必须含 `./package.json` 子路径，否则解析炸 boot。
+3. `dsh.plugin.add` 前确认本包的 `exports` 保留 `./package.json` 子路径。bundle patch 的 `!!js` 要用 `createRequire(...).resolve('dsh-agent-chamber/package.json')` 找到安装目录。
 
 ## 配置
 
@@ -114,7 +120,7 @@ agent-default-model:
 1. `dsh --profile chamber --dump-config | grep agent-chamber` → 两行。
 2. 起 web（UI 选本项目目录为 workspace）→ 新会话 → transcript 里 `[agent-chamber]` 简报的 `user/message`（`source.plugin=agent-chamber`）**seq < 首个 assistant/message**，且 `session.header.cwd` == 项目根。
 3. 端到端 oracle：问模型「我的活跃任务几条/未读多少/项目叫什么」→ 答案与简报数字一致。
-4. skills：会话的 skill catalog 含 agent-chamber 系条目（`agent-chamber`、`session-start`、`diagrams`、`docs`、`roundtable`、`taskboard`、`topics`）。
+4. 核对会话的 skill catalog 能找到 `agent-chamber`、`session-start` 和 `remote-harness` 等子目录中的技能。加载技能本身不会安装或配对设备。
    > 注意：插件 apply 内的 `checkSkillDirs` 自检只验证**目录布局**（isDirectory + 含 SKILL.md 束），**不覆盖 `cordis.patch.yml` 里 `!!js` 表达式的求值**——`--dump-config` 不求值 `!!js`，表达式正确性只能 boot 后由本项 skills 可见性实测兜住（v1.2.1 §6）。
    > 预期警告：双扫描根（扁平 `skills/` + 束 `skills/agent-chamber/`）会让 `agent-chamber` 被重复发现一次（扁平根发现束目录、束根再扫自身子束），boot 日志出现 `ignored because a higher-priority skill already exists` 属**预期**，不影响功能。
 5. system prompt 装配含协作规范（「会话冷启动三连」等段落在场）。
@@ -160,9 +166,16 @@ agent-default-model:
 | `skills-dir missing / not-a-directory / has-no-skill-bundle` | skills 目录布局自检失败 | 查 `plugins/kimi-code/skills` 布局 |
 | `feature=<name> setup-failed` | 某功能装配期异常（其余功能不受影响） | 报修，附日志 |
 
+## 许可
+
+本插件的自有代码按 [MIT](./LICENSE) 分发。DeepSeek Harness、宿主提供的运行时模块及第三方构建依赖各自保留原许可。私有包设置保持不变。
+
 ## 开发
 
 ```bash
+# 面板改动需重新生成并提交 lib/client.js
+(cd plugins/dsh && npm ci && npm run build)
+
 # 测试（仓根执行；零依赖，纯 node 内置模块）
 node --test plugins/dsh/tests/*.test.mjs
 ```

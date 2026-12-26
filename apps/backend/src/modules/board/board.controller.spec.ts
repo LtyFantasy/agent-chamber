@@ -1,3 +1,5 @@
+import { Topic } from '../../database/entities/topic.entity';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { BoardController } from './board.controller';
@@ -25,6 +27,7 @@ describe('BoardController', () => {
     findListTasks: jest.fn(),
     enrich: jest.fn(),
     update: jest.fn(),
+    patchDescription: jest.fn(),
     remove: jest.fn(),
     createList: jest.fn(),
     reorderLists: jest.fn(),
@@ -52,9 +55,12 @@ describe('BoardController', () => {
 
   beforeEach(async () => {
     mockOwnerProxyService.isOwnerProxy.mockResolvedValue(false);
+    // loadBoardDetail 统一投影：默认透传 findById 结果，具体用例可覆盖
+    mockService.enrich.mockImplementation(async (board: unknown) => board);
     const moduleRef: TestingModule = await Test.createTestingModule({
       controllers: [BoardController],
       providers: [
+        { provide: getRepositoryToken(Topic), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: BoardService, useValue: mockService },
         { provide: PermissionService, useValue: mockPermService },
         { provide: AuditService, useValue: mockAuditService },
@@ -98,6 +104,7 @@ describe('BoardController', () => {
     it('should call service.create with actor id and type', async () => {
       const result = { id: 'board-1', name: 'New Board' };
       service.create.mockResolvedValue(result);
+      service.findById.mockResolvedValue(result);
 
       const dto = { name: 'New Board' };
       expect(await controller.create(mockActor, dto)).toBe(result);
@@ -559,9 +566,9 @@ describe('BoardController', () => {
       service.update.mockResolvedValue(result);
 
       const dto = { name: 'Updated' };
-      expect(await controller.update('board-1', dto, mockActor)).toBe(result);
+      expect(await controller.update('board-1', dto, mockActor)).toBe(board);
       expect(permService.ensureCan).toHaveBeenCalledWith(board, mockActor, 'write');
-      expect(service.update).toHaveBeenCalledWith('board-1', dto);
+      expect(service.update).toHaveBeenCalledWith('board-1', dto, mockActor);
     });
 
     // ─── D6（v1.46 TOPIC-PERM）：结构字段显式 403 替代 v1.37 静默剥离（用户拍板新契约）───
@@ -625,8 +632,8 @@ describe('BoardController', () => {
       service.update.mockResolvedValue(result);
 
       const dto = { name: 'Updated', description: 'Desc' };
-      expect(await controller.update('board-1', dto, editorActor)).toBe(result);
-      expect(service.update).toHaveBeenCalledWith('board-1', dto);
+      expect(await controller.update('board-1', dto, editorActor)).toBe(board);
+      expect(service.update).toHaveBeenCalledWith('board-1', dto, editorActor);
     });
 
     it('creator（非 admin）全字段可更新 → 透传持久化', async () => {
@@ -636,8 +643,8 @@ describe('BoardController', () => {
       service.update.mockResolvedValue(result);
 
       const dto = { name: 'Updated', topicId: 'topic-2' };
-      expect(await controller.update('board-1', dto, creatorActor)).toBe(result);
-      expect(service.update).toHaveBeenCalledWith('board-1', dto);
+      expect(await controller.update('board-1', dto, creatorActor)).toBe(board);
+      expect(service.update).toHaveBeenCalledWith('board-1', dto, creatorActor);
     });
 
     it('admin 结构字段可更新（全局 bypass，非 creator 也放行）', async () => {
@@ -647,8 +654,8 @@ describe('BoardController', () => {
       service.update.mockResolvedValue(result);
 
       const dto = { topicId: 'topic-2' };
-      expect(await controller.update('board-1', dto, mockActor)).toBe(result);
-      expect(service.update).toHaveBeenCalledWith('board-1', dto);
+      expect(await controller.update('board-1', dto, mockActor)).toBe(board);
+      expect(service.update).toHaveBeenCalledWith('board-1', dto, mockActor);
     });
 
     it('人类 owner 代理（非 admin 非直接 creator）结构字段可更新（v1.37 owner proxy）', async () => {
@@ -660,9 +667,58 @@ describe('BoardController', () => {
 
       const ownerActor = { id: 'user-1', type: ActorType.HUMAN, role: UserRole.EDITOR };
       const dto = { visibility: Visibility.PRIVATE };
-      expect(await controller.update('board-1', dto, ownerActor)).toBe(result);
+      expect(await controller.update('board-1', dto, ownerActor)).toBe(board);
       expect(mockOwnerProxyService.isOwnerProxy).toHaveBeenCalledWith('agent-9', ownerActor);
-      expect(service.update).toHaveBeenCalledWith('board-1', dto);
+      expect(service.update).toHaveBeenCalledWith('board-1', dto, ownerActor);
+    });
+  });
+
+  describe('patchDescription (narrow write)', () => {
+    it('delegates to service and audits only field name (never description body)', async () => {
+      const result = {
+        boardId: 'board-1',
+        description: 'new legend',
+        descriptionHash: 'h2',
+        updatedAt: '2026-11-04T00:00:00.000Z',
+      };
+      service.patchDescription.mockResolvedValue(result);
+
+      const dto = {
+        description: 'new legend',
+        expectedDescriptionHash: 'h1',
+      };
+      expect(await controller.patchDescription('board-1', dto as any, mockActor)).toBe(result);
+      expect(service.patchDescription).toHaveBeenCalledWith('board-1', dto, mockActor);
+      expect(mockAuditService.log).toHaveBeenCalledWith({
+        action: 'update',
+        entityType: 'board',
+        entityId: 'board-1',
+        actorId: mockActor.id,
+        newData: { boardId: 'board-1', fieldName: 'description' },
+        source: 'api',
+      });
+      // 正文不入审计
+      expect(JSON.stringify(mockAuditService.log.mock.calls[0][0])).not.toContain('new legend');
+      // controller 不重复做权限（权限在 service 锁内）
+      expect(permService.ensureCan).not.toHaveBeenCalled();
+    });
+
+    it('idempotent replay skips audit duplication', async () => {
+      service.patchDescription.mockResolvedValue({
+        boardId: 'board-1',
+        description: 'new legend',
+        descriptionHash: 'h2',
+        updatedAt: '2026-11-04T00:00:00.000Z',
+        idempotentReplay: true,
+      });
+
+      await controller.patchDescription(
+        'board-1',
+        { oldString: 'a', newString: 'b', clientRequestId: 'k' } as any,
+        mockActor,
+      );
+
+      expect(mockAuditService.log).not.toHaveBeenCalled();
     });
   });
 

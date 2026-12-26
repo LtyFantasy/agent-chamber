@@ -99,22 +99,15 @@ import {
   type MemoryNominationResult,
   type MemoryReadResult,
   type MemoryRecallResult,
-  type NominateMemoryInput,
-  type RecallMemoryInput,
 } from '../src/modules/memory/engines/memory-engine.interface';
 import { MEMORY_CONFIG } from '../src/modules/memory/engines/memory-engine.factory';
 import { MEMORY_USAGE_CLOCK } from '../src/modules/memory/memory-usage.service';
 import { FakeEngine } from '../src/modules/memory/engines/fake.engine';
 import { NotifyOrchestrator } from '../src/modules/notifications/notify-orchestrator.service';
 import type { MemoryConfig } from '../src/config/memory.config';
+import { DB_CONFIG, MAINTENANCE_DB_NAME } from './db-config';
+import { describeDb } from './require-db.guard';
 
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
 const JWT_SECRET = 'memory-usage-e2e-secret';
 const RUN = `musage-${Date.now().toString(36)}`;
 /** Usage 必须能诊断历史共享态；在独立旧 schema 中保留这些负例，绝不拆共享 dev 索引。 */
@@ -136,6 +129,8 @@ function makeMemoryConfig(): MemoryConfig {
     operatorBindingId: 'binding-ops-chamber',
     provisioningTenantId: 'chamber',
     healthProbeEnabled: false,
+    // Preserve default automatic bootstrap behavior; the dedicated pause gate supplies false explicitly.
+    startupRecoveryEnabled: true,
     warnings: [],
   };
 }
@@ -188,6 +183,13 @@ class ScriptedUsageEngine implements MemoryEngine {
   nominate(t: never, i: never): Promise<MemoryEngineResult<MemoryNominationResult>> {
     return this.inner.nominate(t, i);
   }
+  /** Stored-proof port is forwarded independently from scripted nomination outcomes. */
+  inspectStoredAdmission(
+    target: Parameters<MemoryEngine['inspectStoredAdmission']>[0],
+    input: Parameters<MemoryEngine['inspectStoredAdmission']>[1],
+  ) {
+    return this.inner.inspectStoredAdmission(target, input);
+  }
   inspectNomination(
     t: never,
     i: InspectNominationInput,
@@ -214,6 +216,12 @@ class ScriptedUsageEngine implements MemoryEngine {
     q: HumentMemoryGraphViewQuery,
   ): Promise<MemoryEngineResult<HumentMemoryGraphView>> {
     return this.inner.getGraphView(t, q);
+  }
+  getGroupDirectory(...args: Parameters<MemoryEngine['getGroupDirectory']>) {
+    return this.inner.getGroupDirectory(...args);
+  }
+  getGroupView(...args: Parameters<MemoryEngine['getGroupView']>) {
+    return this.inner.getGroupView(...args);
   }
   getMemoryView(
     t: never,
@@ -324,11 +332,10 @@ interface UsageBody {
   usageCaveat: string;
 }
 
-describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => {
+describeDb('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => {
   let app: INestApplication;
   let ds: DataSource;
   let jwtService: JwtService;
-  let dbAvailable = false;
   /** 维护连接只建/删本 run 的临时库，afterAll 即使 setup 失败也清理。 */
   let adminDs: DataSource;
   let tempDbCreated = false;
@@ -531,7 +538,7 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
     adminDs = new DataSource({
       type: 'postgres',
       ...DB_CONFIG,
-      database: process.env.TEST_DB_MAINTENANCE_DATABASE ?? 'postgres',
+      database: MAINTENANCE_DB_NAME,
       entities: [],
       migrations: [],
       logging: false,
@@ -539,8 +546,8 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
     try {
       await adminDs.initialize();
     } catch (err) {
-      console.warn(`[memory usage e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
+      // This owned legacy-snapshot suite is a real PG gate, never a silent early-return pass.
+      throw new Error(`Memory Usage E2E PostgreSQL unavailable: ${(err as Error).message}`);
     }
     await adminDs.query(`CREATE DATABASE "${TEMP_DB_NAME}"`);
     tempDbCreated = true;
@@ -556,8 +563,11 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
     // 历史共享的 active/archived 夹具只在加固前快照出现，测试不篡改新设计数据。
     const legacyMigrations = ds.migrations.filter(
       (migration) =>
-        Number((migration.name ?? migration.constructor.name).slice(-13)) < 1792500000000,
+        Number((migration.name ?? migration.constructor.name).slice(-13)) < 1792500000000 ||
+        Number((migration.name ?? migration.constructor.name).slice(-13)) === 1792700000000,
     );
+    // Add phase-A additive execution/proof columns while retaining the pre-hardening shared-identity negatives;
+    // full migration-chain compatibility is gated separately by reform/schema/drift/rebinding/claims suites.
     // DataSource.migrations 属性只读，数组本身可变；保留真实入口已加载的迁移实例。
     ds.migrations.splice(0, ds.migrations.length, ...legacyMigrations);
     await ds.runMigrations();
@@ -572,7 +582,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
       'memory_nominations',
       'memory_projects',
     ]);
-    dbAvailable = true;
 
     const agentA = await createAgentWithKey(1);
     agentAId = agentA.agentId;
@@ -642,7 +651,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('summary 200：engine 无 target / 外层 camelCase target / usageCaveat / no-store', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
     for (let i = 0; i < 4; i += 1) await nominate(projectId, `summary-${i}-${RUN}`);
 
@@ -687,7 +695,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('trace 200：limit 1 分页 / totals 与页大小无关 / null 与 0 三态保留', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
     for (let i = 0; i < 4; i += 1) await nominate(projectId, `trace-${i}-${RUN}`);
 
@@ -730,7 +737,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('过滤缩小全匹配集（providerOperation=generation ⇒ 2 条）', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
     for (let i = 0; i < 4; i += 1) await nominate(projectId, `filter-${i}-${RUN}`);
 
@@ -748,7 +754,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('默认时间窗：省略 since/until ⇒ 7 天绝对窗口经 engine.filter 回声（窗口零记录也 200）', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
 
     const summary = await req(agentAKey).get(usagePath(projectId, 'summary', {}));
@@ -770,7 +775,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('默认窗口首页 → 用 engine.filter 的绝对 since/until + cursor 取第二页：不重算 now、不 409', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
     for (let i = 0; i < 4; i += 1) await nominate(projectId, `default-cursor-${i}-${RUN}`);
 
@@ -813,7 +817,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('游标双通道：改 limit ⇒ 400 invalid_argument；数据变 ⇒ 409 conflict；平台都落 502 + cursor_reset_required', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
     for (let i = 0; i < 3; i += 1) await nominate(projectId, `cursor-${i}-${RUN}`);
 
@@ -870,7 +873,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('权限矩阵：非成员 404 / 部分可读 403 / 零绑定 creator 403 / admin 200', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
 
     // ① B 不是 private topic 参与者 ⇒ 非治理 + 全不可读 ⇒ 404
@@ -918,8 +920,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('共享/claim：活跃/软删同三元组、claim 缺失或他人占用 ⇒ 409 + 引擎 0 调用', async () => {
-    if (!dbAvailable) return;
-
     // ① 活跃重复行（同三元组）
     const shared = await createProject();
     const row = (await ds.query(
@@ -1004,8 +1004,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('archived：当前项目 archived 仍可读；active+archived / active+软删重复行都 409 且引擎 0 调用', async () => {
-    if (!dbAvailable) return;
-
     async function tripleOf(projectId: string) {
       const rows = (await ds.query(
         `SELECT engine, engine_workspace_id, engine_actor_id, engine_credential_ref
@@ -1085,8 +1083,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('503：项目未绑引擎 / 旧 Hub 404（version unsupported）；400 DTO 也 no-store', async () => {
-    if (!dbAvailable) return;
-
     // ① 项目 engine=none ⇒ 503 project_engine_unbound
     const none = await createProject({
       engine: 'none',
@@ -1130,7 +1126,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('429：上游 Retry-After ⇒ 平台 429 + Retry-After 头 + no-store', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
     scriptedEngine.summaryQueue.push({
       ok: false,
@@ -1152,7 +1147,6 @@ describe('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () => 
   });
 
   it('canReadUsage：项目列表/详情按「admin 或全绑定可读」投影（不是 canReadContent）', async () => {
-    if (!dbAvailable) return;
     const projectId = await createProject();
     const partial = await createProject();
     await ds.query(`UPDATE memory_projects SET bindings = $2::jsonb WHERE id = $1`, [

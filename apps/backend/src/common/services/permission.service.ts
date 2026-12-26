@@ -1,8 +1,12 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
+ * [功能概念] 统一授权门面
+ * [代码职责] 分发资源策略，并向 Task/Board/DocSpace 策略透传已有事务 manager。
+ * [关键不变量] 锁内 Task 与图例写权限读取复用同一事务连接；权限谓词和非事务默认行为不变。
+ * [权威文档]
+ *   - docs/api-definition.md §16.4（图例锁内复核）
  *   - 主文档: docs/architecture.md §7.2 (统一权限模型)
  *
  * [踩坑索引] D5(统一权限重构) D5-E2E(mock instanceof) B-50(列表权限过滤)
@@ -18,12 +22,14 @@
  *          IN 过滤，Controller 只透传 actor。见 Plan §2.5。
  *
  * [修改检查]
- *   □ 已读 [设计文档] 确认修改符合设计意图
- *   □ 如果设计文档已过时，同步更新文档（铁律 #12）
- *   □ 修复 Bug 见 change-checklists.md §8
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对关键不变量与关联调用的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步文档侧 AGENT-DOC-HOOK
+ *   □ 修复缺陷已完成根因、风险匹配测试与验证
  * =============================================================================
  */
 import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { EntityManager } from 'typeorm';
 import { Topic } from '../../database/entities/topic.entity';
 import { Board } from '../../database/entities/board.entity';
 import { DocSpace } from '../../database/entities/doc-space.entity';
@@ -67,8 +73,9 @@ export class PermissionService {
     actor: UnifiedActor | null,
     action: ResourceAction,
     context?: Record<string, unknown>,
+    manager?: EntityManager,
   ): Promise<void> {
-    const allowed = await this.can(resource, actor, action, context);
+    const allowed = await this.can(resource, actor, action, context, manager);
     if (!allowed) {
       // read 操作返回 404（安全 through obscurity，不泄露私密资源存在性）
       if (action === 'read') {
@@ -92,13 +99,15 @@ export class PermissionService {
     actor: UnifiedActor | null,
     action: ResourceAction,
     context?: Record<string, unknown>,
+    manager?: EntityManager,
   ): Promise<boolean> {
     if (this.isTopic(resource))
       return this.topicPolicy.can(actor, resource as Topic, action, context);
-    if (this.isBoard(resource)) return this.boardPolicy.can(actor, resource as Board, action);
+    if (this.isBoard(resource))
+      return this.boardPolicy.can(actor, resource as Board, action, manager);
     if (this.isDocSpace(resource))
-      return this.docSpacePolicy.can(actor, resource as DocSpace, action);
-    if (this.isTask(resource)) return this.taskPolicy.can(actor, resource as Task, action);
+      return this.docSpacePolicy.can(actor, resource as DocSpace, action, manager);
+    if (this.isTask(resource)) return this.taskPolicy.can(actor, resource as Task, action, manager);
     if (this.isAgent(resource)) return this.agentPolicy.can(actor, resource as Agent, action);
     return false;
   }

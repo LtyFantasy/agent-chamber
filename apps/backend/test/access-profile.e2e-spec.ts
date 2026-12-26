@@ -53,23 +53,15 @@ import { AccessQueryService } from '../src/common/services/access-query.service'
 import { OwnerProxyService } from '../src/common/services/owner-proxy.service';
 import { SnakeNamingStrategy } from '../src/database/snake-naming.strategy';
 import type { UnifiedActor } from '../src/common/types/actor.types';
-
-/** 本地开发库连接（既有真 PG e2e 惯例；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀（隔离本套件写入的数据） */
 const RUN = `ap-${Date.now().toString(36)}`;
 
-describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与语义守卫', () => {
+describeDb('资源访问剖面（Notifications 二期）— 真实 PG 等价性与语义守卫', () => {
   let ds: DataSource;
   let service: AccessQueryService;
-  let dbAvailable = false;
 
   /** 播种出来的 id（afterAll 硬删兜底） */
   const actorIds: string[] = [];
@@ -140,13 +132,7 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
       logging: false,
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[access-profile e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
-    dbAvailable = true;
+    await ds.initialize();
 
     const boardRepo = ds.getRepository(Board);
     const spaceRepo = ds.getRepository(DocSpace);
@@ -257,7 +243,6 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   });
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // 硬删兜底（顺序：成员 → 资源 → agent → user → actor）
     await ds.query(`DELETE FROM board_members WHERE board_id = ANY($1)`, [boardIds]);
     await ds.query(`DELETE FROM doc_space_members WHERE space_id = ANY($1)`, [spaceIds]);
@@ -274,8 +259,6 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   // ══════════════════════════════════════════════════════════════════
 
   it('① board 等价性：u ∈ getAccessibleBoardIds(u) ⇔ u ∈ resolveBoardAccess(board,[u]).readableUserIds', async () => {
-    if (!dbAvailable) return;
-
     const allBoards = [
       openBoardByOther,
       privateBoardByU,
@@ -310,8 +293,6 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   // ══════════════════════════════════════════════════════════════════
 
   it('② 语义：open 全员可读 / private 仅 creator(含 owner-proxy)+member / admin 安全层放行', async () => {
-    if (!dbAvailable) return;
-
     const read = async (boardId: string, actorId: string) =>
       (await service.resolveBoardAccess(boardId, [actorId]))!.readableUserIds.has(actorId);
 
@@ -337,8 +318,6 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   });
 
   it('② memberUserIds 只含该资源的成员（不是"能读的人"）', async () => {
-    if (!dbAvailable) return;
-
     const profile = await service.resolveBoardAccess(privateBoardMemberU, [
       u.id,
       other.id,
@@ -358,8 +337,6 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   // ══════════════════════════════════════════════════════════════════
 
   it('③ space 等价性：u ∈ getAccessibleDocSpaceIds(u) ⇔ u ∈ resolveSpaceAccess(space,[u]).readableUserIds', async () => {
-    if (!dbAvailable) return;
-
     const allSpaces = [openSpaceByOther, privateSpaceByU, privateSpaceMemberU, privateSpaceByOther];
     const candidates = [u, other, admin];
 
@@ -379,8 +356,6 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   });
 
   it('③ withDeleted 变体：软删空间默认读不到（null），withDeleted=true 时按删除前可见性判定', async () => {
-    if (!dbAvailable) return;
-
     // 默认（不带 withDeleted）：空间行已软删 ⇒ 剖面为 null（资源不存在）
     expect(await service.resolveSpaceAccess(softDeletedPrivateSpaceByU, [u.id])).toBeNull();
 
@@ -400,8 +375,6 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   });
 
   it("m10 边界：`visibility=''`（空串）**不是 open**——与白名单族 SQL 逐条对齐", async () => {
-    if (!dbAvailable) return;
-
     // 剖面族：creator 可读、无关者不可读（空串 ≠ 'open'）
     const profile = await service.resolveBoardAccess(emptyVisibilityBoardByOther, [other.id, u.id]);
     expect(profile).not.toBeNull();
@@ -420,15 +393,11 @@ describe('资源访问剖面（Notifications 二期）— 真实 PG 等价性与
   });
 
   it('③ 资源不存在 ⇒ null（铁律 #22 判空）', async () => {
-    if (!dbAvailable) return;
-
     expect(await service.resolveBoardAccess(randomUUID(), [u.id])).toBeNull();
     expect(await service.resolveSpaceAccess(randomUUID(), [u.id])).toBeNull();
   });
 
   it('③ 空候选集 / 无 row 的候选 id 不炸（不查 users 也不进任何集合）', async () => {
-    if (!dbAvailable) return;
-
     const empty = await service.resolveBoardAccess(privateBoardByU, []);
     expect([...empty!.readableUserIds]).toEqual([]);
 

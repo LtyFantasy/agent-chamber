@@ -25,7 +25,7 @@
  * [铁律关联] #23(ORM/jsonb 语义须真 PG 覆盖) #17(测试契约) #18(不变量检查) #22(findOne 判空)
  *
  * [环境约定]（同 agent-deletion-impact / admin-user-delete 套件）
- *   - 本地开发库 chamber-postgres（localhost:8744）；PG 不可达整套降级跳过（打印 dbAvailable）。
+ *   - 本地开发库 chamber-postgres（localhost:8744）；PG 不可达时整支套件在收集期报 skipped（describeDb）。
  *   - RUN 后缀隔离测试数据；afterAll 按 FK 依赖逆序硬删兜底。
  *   - ⚠️ 本套件**不 import test-setup** ⇒ crypto 为真实现（哈希与真库一致），
  *     且 bcrypt 未被 mock（本套件不涉及密码）。
@@ -54,15 +54,8 @@ import { DiagramController } from '../src/modules/docspace/diagram.controller';
 import { AttachmentController } from '../src/modules/attachments/attachment.controller';
 import { TopicController } from '../src/modules/topic/topic.controller';
 import { UsageEventsController } from '../src/modules/usage-stats/usage-events.controller';
-
-/** 本地开发库连接（docker-compose 默认值；env 覆盖便于换环境跑） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本次运行的唯一后缀（隔离测试数据 + 清理范围） */
 const RUN = `akscope-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -107,7 +100,7 @@ function makeHttpContext(req: Record<string, unknown>, handler: any): any {
   };
 }
 
-describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
+describeDb('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   let ds: DataSource;
   let dbAvailable = false;
   let apiKeyAuth: ApiKeyAuthService;
@@ -140,12 +133,7 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
       namingStrategy: new SnakeNamingStrategy(),
     });
 
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(`[api-key-scopes e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await ds.initialize();
     dbAvailable = true;
     // 证据行：报告里必须能看到本套件真的连上了库（而不是静默跳过）
     console.log(`[api-key-scopes e2e] dbAvailable=${dbAvailable} RUN=${RUN}`);
@@ -170,7 +158,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }, 30000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     // ① 审计行（2026-10-16 code-review m4）：`revokeKey` 的 service 层插桩会写
     //    audit_logs（action=DELETE / entity_type='api_key'，见 agent.service.ts 的
     //    auditService.log 调用）。清理范式照 audit-instrumentation*.e2e-spec.ts：
@@ -238,7 +225,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }
 
   it('只读 key：真库落行 → authenticate 透传 → 守卫 GET 通 / POST 拒 1011 / 5 豁免端点通', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgentRow('ro');
 
     const created_ = await agentService.createKey(agentId, {
@@ -297,7 +283,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }, 30000);
 
   it('双权 key（存量形态）：真库落行 + 守卫全方法通（回归防误伤）', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgentRow('full');
     const { apiKey } = await agentService.createKey(agentId, { name: 'Full Key' });
     const payload = await apiKeyAuth.authenticate(apiKey);
@@ -313,7 +298,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }, 30000);
 
   it('resetKey 交集继承（混合 scope）：read + read-write 两把 → 重置后仅 read，且旧 key 全吊销', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgentRow('reset');
     const ro = await agentService.createKey(agentId, { name: 'RO', scopes: ['read'] });
     const full = await agentService.createKey(agentId, { name: 'Full', scopes: ['read', 'write'] });
@@ -347,7 +331,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }, 30000);
 
   it('resetKey 顺序不变量（鉴别性用例）：单把双权 key → 新 key 仍是双权，而非回落只读', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgentRow('reset-full');
     // 唯一活跃 key = 双权 key。这是**唯一**能区分两种实现的用例：
     //   · 正确（UPDATE **之前**读活跃 key）→ 交集 = ['read','write']；
@@ -371,7 +354,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }, 30000);
 
   it('buildKeyPermissions：显式空数组 → 400（不是"缺省双权"；缺省只认 undefined）', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgentRow('empty-scopes');
     // 服务层直调（绕过 DTO 的 @ArrayNotEmpty）——`[]` 的字面意思是"无权限"，
     // 归一成双权 = 写侧静默加宽（fail-open）；正确姿态是明确拒绝。
@@ -395,7 +377,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }, 30000);
 
   it('BOLA：agent A 用自己凭证吊销 agent B 的 keyId → 404 且 B 的 key 未被吊销（原缺陷）', async () => {
-    if (!dbAvailable) return;
     const agentA = await createAgentRow('bola-a');
     const agentB = await createAgentRow('bola-b');
     const keyOfB = await agentService.createKey(agentB, { name: 'B Key' });
@@ -434,7 +415,6 @@ describe('API Key scopes + key 生命周期 — 真实 PG 集成', () => {
   }, 30000);
 
   it('响应投影白名单：真行经 findKeys 不含 keyHash / ipWhitelist（含 scopes）', async () => {
-    if (!dbAvailable) return;
     const agentId = await createAgentRow('proj');
     await agentService.createKey(agentId, { name: 'P1', scopes: ['read'] });
 

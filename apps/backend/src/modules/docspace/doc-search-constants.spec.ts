@@ -52,6 +52,7 @@ import {
 } from '../../common/utils/search/search-tuning';
 import {
   PG_CONNECTION_EXTRA,
+  PG_RUNTIME_TIMEOUT_PROFILE,
   PG_TRGM_SIMILARITY_THRESHOLD,
 } from '../../database/pg-session-defaults';
 
@@ -108,9 +109,25 @@ describe('DocSearch 预过滤常量不变量（阈值 / 权重 / 地板三角）
   it('阈值只经连接级 options 下发，且 options 串与常量同源（防字面量漂移）', () => {
     // 连接级（建连即 SET）是唯一可靠形态：事后 SET / set_limit 会随连接归还污染连接池，
     // 无事务 SET LOCAL 只 WARNING 不生效（静默收窄召回）——详见 pg-session-defaults.ts
-    expect(Object.keys(PG_CONNECTION_EXTRA)).toEqual(['options']);
-    expect(PG_CONNECTION_EXTRA.options).toBe(
+    //
+    // 2026-11-12（B0202b）起同一个 `options` 串还承载运行时超时 GUC（libpq 的 options 是
+    // **一个**启动串，多 GUC 只能空格分隔拼在一起）。故这条断言改为**全等重建**：
+    // 期望串由同一批常量拼出，顺序 = builder 的真实装配顺序（trgm → statement_timeout →
+    // idle_in_transaction）。不用 `toContain`：它放得过「同一 GUC 被追加第二次、后者覆盖
+    // 前者」这类漂移（`...threshold=0.3 ...threshold=0.05` 照样通过），而后者恰恰会静默
+    // 收窄召回。
+    const expectedOptions = [
       `-c pg_trgm.similarity_threshold=${PG_TRGM_SIMILARITY_THRESHOLD}`,
-    );
+      `-c statement_timeout=${PG_RUNTIME_TIMEOUT_PROFILE.statementTimeoutMillis}`,
+      `-c idle_in_transaction_session_timeout=${PG_RUNTIME_TIMEOUT_PROFILE.idleInTransactionTimeoutMillis}`,
+    ].join(' ');
+    expect(PG_CONNECTION_EXTRA.options).toBe(expectedOptions);
+    expect(Object.keys(PG_CONNECTION_EXTRA).sort()).toEqual([
+      'connectionTimeoutMillis',
+      'idleTimeoutMillis',
+      'options',
+    ]);
+    // 同一口径的容量反向守卫（extra.max 会覆盖顶层 poolSize，见 pg-session-defaults.ts）
+    expect(PG_CONNECTION_EXTRA).not.toHaveProperty('max');
   });
 });

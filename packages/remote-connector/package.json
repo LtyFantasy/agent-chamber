@@ -1,0 +1,39 @@
+{
+  "name": "@agent-chamber/remote-connector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native Rust device agent. The historical Node implementation is a test oracle only.",
+  "bin": {
+    "chamber-connector": "scripts/connector.cjs"
+  },
+  "scripts": {
+    "build": "node rust/scripts/schema.cjs --check && pnpm run build:rust",
+    "build:reference": "tsc",
+    "build:rust": "cargo build --manifest-path rust/Cargo.toml --locked",
+    "test:rust": "cargo test --manifest-path rust/Cargo.toml --locked --no-fail-fast",
+    "package:linux": "node scripts/package-linux.cjs",
+    "package:macos": "node scripts/package-macos.cjs",
+    "package:windows": "node scripts/package-windows.cjs",
+    "typecheck": "cargo check --manifest-path rust/Cargo.toml --locked --all-targets && tsc --noEmit",
+    "test": "pnpm run test:rust && node --test --test-concurrency=1 scripts/package-windows.test.cjs && pnpm run test:reference",
+    "test:reference": "pnpm run build:reference && node --test --test-concurrency=1 test/*.test.cjs"
+  },
+  "devDependencies": {
+    "@agent-chamber/remote-protocol": "workspace:*",
+    "@agent-chamber/harness-core": "workspace:*",
+    "@anthropic-ai/claude-agent-sdk": "0.2.83",
+    "js-yaml": "4.2.0",
+    "jsonc-parser": "3.3.1",
+    "qrcode": "1.5.4",
+    "ws": "^8.21.2",
+    "esbuild": "0.28.0",
+    "@types/qrcode": "1.5.6",
+    "@types/ws": "^8.5.10",
+    "@types/node": "^20.12.0",
+    "typescript": "^5.4.5"
+  },
+  "engines": {
+    "node": ">=22.15"
+  },
+  "license": "MIT"
+}

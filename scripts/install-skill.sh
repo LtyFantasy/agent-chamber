@@ -129,12 +129,53 @@ if [[ "${DRY_RUN}" == "1" ]]; then
   exit 0
 fi
 
+# 安装目录、子目录和文件都不能指向其他位置。包括尾部带 / 的目录和悬空链接。
+assert_unlinked() {
+  if [[ -L "$1" ]]; then
+    echo "Error: refusing to write through link: $1" >&2
+    exit 1
+  fi
+}
+
+# 旧版没有本地受管清单。仅按官方 raw 文件内容识别 1.0.1–1.0.6，
+# 不凭目录名、frontmatter 或版本号删除用户修改，保留同目录其他文件。
+retire_legacy_subskill() {
+  local dir="$TARGET_DIR/roundtable" file="$TARGET_DIR/roundtable/SKILL.md" digest
+  if [[ -L "$dir" || -L "$file" ]]; then
+    echo "Warning: skipping linked sub-skill: $file" >&2
+    return 0
+  fi
+  [[ -f "$file" ]] || return 0
+  local hash=(sha256sum)
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    hash=(shasum -a 256)
+  fi
+  digest="$(sed $'s/\r$//' "$file" | "${hash[@]}")"
+  case "${digest%% *}" in
+    6564cdcf82bc380dd18e03347deec89f2c5d476cc5df63b08945e3627b6a46a7|\
+    e0283dabca0975c930842bd7637216852f6d889548528b9b2cfd44c41887a7ac|\
+    b76d2e492f29a5feaf16183f9e1a3d79de68075417f5843f7d0ff12d6b4328ba|\
+    9e20c30de41be4e4f2b52b5e46dffec279b48e508b29dc9dfd759de42cf99e76|\
+    926d33717247917839ee6a6e3e52f1790374a0fe9baa242b4ef8a2c6fd72448a|\
+    69d392da65adc4b7d59412aa4f2f3bf9bb38465d72052bd9e7dfbea2f0f47937)
+      rm -- "$file"
+      echo "Retired obsolete sub-skill: $file" ;;
+    *) echo "Warning: keeping unrecognized sub-skill: $file" >&2 ;;
+  esac
+}
+
 # 创建目标目录
+while [[ "$TARGET_DIR" != / && "$TARGET_DIR" == */ ]]; do
+  TARGET_DIR="${TARGET_DIR%/}"
+done
+assert_unlinked "$TARGET_DIR"
+assert_unlinked "$TARGET_FILE"
 mkdir -p "${TARGET_DIR}"
 
 # 备份已存在的 Skill 文件
 if [[ -f "${TARGET_FILE}" ]]; then
   BACKUP_FILE="${TARGET_FILE}.bak.$(date +%s)"
+  assert_unlinked "$BACKUP_FILE"
   cp "${TARGET_FILE}" "${BACKUP_FILE}"
   echo "Backed up existing skill to ${BACKUP_FILE}"
 fi
@@ -171,12 +212,23 @@ else
   if [[ -z "${SUBS}" ]]; then
     echo "No sub-skills found for '${SKILL_NAME}'."
   else
-    echo "Installing sub-skills of '${SKILL_NAME}': ${SUBS//$'\n'/ }"
+    echo "Installing sub-skills of '${SKILL_NAME}'..."
     for SUB in ${SUBS}; do
+      # 更新时即使列表缓存尚未刷新，也不要重新下载已退役的入口。
+      if [[ "$SKILL_NAME" == agent-chamber && "$(printf '%s' "$SUB" | tr '[:upper:]' '[:lower:]')" == roundtable ]]; then
+        continue
+      fi
       SUB_FILE="${TARGET_DIR}/${SUB}/SKILL.md"
+      assert_unlinked "$TARGET_DIR/$SUB"
+      assert_unlinked "$SUB_FILE"
       mkdir -p "$(dirname "${SUB_FILE}")"
       curl -fsSL "${PLATFORM_URL}/api/v1/skills/${SKILL_NAME}/${SUB}?format=raw" -o "${SUB_FILE}"
       echo "  [sub] ${SUB} -> ${SUB_FILE}"
     done
   fi
+fi
+
+# 仅处理本产品成功安装后的旧副本，dry-run、下载错误和其他技能不受影响。
+if [[ "$SKILL_NAME" == agent-chamber ]]; then
+  retire_legacy_subskill
 fi

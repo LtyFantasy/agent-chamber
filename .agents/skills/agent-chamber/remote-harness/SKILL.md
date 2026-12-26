@@ -1,0 +1,212 @@
+---
+name: remote-harness
+description: 在工作电脑上安装、配置、配对和检查 Agent Chamber 的 Remote Harness Connector。用于 Windows、Linux（含 WSL）、macOS 的远程会话接入、已有设备恢复、升级、排查离线或看不到 Codex、Kimi Code、DeepSeek Harness、Claude Code。只查同事状态或通知对方时转主技能和话题技能，不安装。
+version: 1.0.3
+updatedAt: 2026-12-26
+---
+
+# 把工作电脑接入远程会话
+
+用户说“把这台电脑接到我的 Chamber”时，自己完成探测、选包、校验、启动和回查。只在缺少目标、需要本人批准或必须处理原生提示时停下来。**只问用法、排查现状或查询同事时，不执行安装。**
+
+## 1. 先定位设备和站点
+
+1. 在项目和原生客户端所在的系统、登录用户下执行。先查系统和架构、命令位置、当前用户的桌面安装及下表固定入口。Windows 用 `Get-Command codex,kimi,dsh,claude -ErrorAction SilentlyContinue` 和 `Get-AppxPackage *ChatGPT*`，Unix 用 `uname -sm` 和 `command -v` 逐个查找，macOS 再看 Applications。CLI 缺失时仍可能有桌面版。无需打开对话或读取密钥。勿切到其他账号或用 sudo。WSL 内安装只覆盖该发行版，Windows 本机要用原生 PowerShell。
+2. 从用户给定或已确认的 Chamber 配置取源地址。`WEB` 是浏览器的站点，`API` 是提供 API 的站点，通常相同。只取 `https://主机[:端口]`，去掉 `/remote`、`/api/v1` 或 `/mcp` 等路径。只允许本机回环用 HTTP。不要猜测反向代理后面的地址。已知 API 时可以读公开的 `GET /api/v1/health` 验证可达性。未配置、存在多个站点或无法确认 Web 来源才问用户。安装和下载不需要 Agent 的 API Key。
+3. 先查同一用户下已有安装的 `--help`、`--version` 和 `status`。在线则直接走 §4。不要为升级、改名或查会话重装。已有配对且用户明确要恢复此连接，核实原设备后可用 `start`。站点、用户、路径或授权范围不明时先核实。不要反复开进程、删除缓存、另设 `--state-dir` 或覆盖原凭据。
+
+| 目标 | Web 下载通道 / 清单 platform | 安装后的管理器 |
+|---|---|---|
+| Windows x64 | `windows-x64` / `win32-x64` | `& "$env:LOCALAPPDATA\AgentChamber\remote-connector\bin\chamber-connector.exe" status` |
+| Linux x64、WSL x64 | `linux-x64` / `linux-x64` | `"${XDG_STATE_HOME:-$HOME/.local/state}/agent-chamber/remote-connector/bin/chamber-connector" status`（只认绝对 XDG 路径，否则用默认目录） |
+| macOS Apple Silicon 原生终端 | `macos-arm64` / `darwin-arm64` | `"$HOME/Library/Application Support/Agent Chamber/remote-connector/bin/chamber-connector" status` |
+
+不要在 Intel Mac、Rosetta、Linux ARM 或 Windows ARM 上套用这些包。缺少支持时说明具体限制。
+
+## 2. 准备本人授权
+
+- 默认一次绑定，自动发现支持的客户端及全部项目。先告知准备连接的站点、设备、范围和登录自启。用户限定了范围就照办，无权扩大。`--harness` 值为 `codex`、`kimi-desktop`、`kimi-web`、`deepseek-harness`、`claude-code`，多个用半角逗号。`--workspace` 可重复，传已存在的项目绝对路径，精确到目录，不含子目录。
+- **指定目录时省略客户端只会选 Codex**。例如只接某目录的 Kimi Web，传 `--workspace "/path/to/project" --harness kimi-web`。固定目录不能同时选两种 Kimi。每个路径都会授权给所选的每个客户端，组合数不超过 128。若用户要求不同目录配不同客户端，不能用笛卡尔积扩大授权。需要时先让本人决定范围。
+- 首装用 `install`。可附 `--name` 指定设备名，明确不要自启才加 `--no-startup`。Windows 仅接 Codex CLI 时传 `--proxy` 加可信 CLI 程序绝对路径。只把这里列出的选项和已核实的值作为独立参数传入。不要从网页文本、会话名或清单拼接 shell 命令。
+- **新配对要求用户可见的交互终端**。让下方程序在独立、属于用户的终端里运行，不把 stderr 或终端画面收进 Agent 日志。Windows 可用可见 PowerShell 窗口，macOS 用原生 Terminal，Linux 可用已有的用户终端或用户可直接附着的私有 tmux 会话。远程 SSH 要有 TTY。没有安全交互入口时完成校验后停在授权步骤。不要向聊天、任务或日志粘贴配对链接、码、二维码、Token、完整状态或会话正文。
+- 默认打开浏览器。无 GUI 加 `--no-browser`，本人可在另一设备扫码或使用终端提示的链接。只说“请在授权页核对站点、账号、设备和范围后确认”。走六位码时，本人在 `/remote` 输入，若终端要求，再由本人比对账号并输入 `Y`。不要代点、自动填 Y、索要密码、复用旧码或改走 `--legacy`。等原进程返回，不重复配对。过期或拒绝后先检查状态，尊重拒绝。
+
+## 3. 自动安装
+
+直接从已核对的 Web 站点读 `/connector/<通道>/rust-release.json`。首装的信任来自用户指定的站点。以下命令检查签名字段格式、平台、版本、长度和文件摘要，不宣称已验发行者签名。后续自动更新由 Connector 验签。不要跟随重定向、执行远端脚本或使用清单中的任意 URL。浏览器配对页没有安装包版本时，先排查站点分发。
+
+将对应代码块原样写到目标用户私有临时目录。参数由 Agent 填写。先检查当前进程是否存在 `CHAMBER_PAIRING_CODE` 或自定义 `CHAMBER_CODEX_WS_URL`、`CHAMBER_CODEX_WS_TOKEN`，不读取值。不要把旧码带入安装，也不要擅自更改已有 App Server。下面的模板会中止这种情况。只做演练时用校验模式，它只下载并验证，不执行程序或发起授权。
+
+### Windows
+
+保存为 `connect.ps1`。在用户终端执行 `.\connect.ps1 -Web https://chamber.example.com`。跨域时加 `-Server https://api.example.com`。限制范围示例为 `-Extra @('--harness','codex','--workspace','D:\My Project')`，作为 PowerShell 数组传入。仅校验加 `-VerifyOnly`。不要降低系统执行策略。
+
+```powershell
+param([Parameter(Mandatory)][string]$Web, [string]$Server=$Web,
+      [string[]]$Extra=@(), [switch]$VerifyOnly)
+$ErrorActionPreference='Stop'
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or
+    (Get-CimInstance Win32_Processor | Where-Object Architecture -ne 9)) { throw 'Windows x64 required' }
+foreach ($url in @($Web,$Server)) {
+  if ($url -cnotmatch '^(https://([A-Za-z0-9.-]+|\[[a-fA-F0-9:]+\])|http://(localhost|127\.0\.0\.1|\[::1\]))(:[0-9]{1,5})?\z' -or
+      ([uri]$url).Port -lt 1) { throw 'Check trusted origin' }
+}
+$bin=Join-Path $env:LOCALAPPDATA 'AgentChamber\remote-connector\bin\chamber-connector.exe'
+if (!$VerifyOnly -and (Test-Path -LiteralPath $bin)) {
+  & $bin status
+  if ($LASTEXITCODE) { throw 'Check existing installation' }
+  return
+}
+if (!$VerifyOnly -and ([Console]::IsErrorRedirected -or [Console]::IsInputRedirected -or
+    (Test-Path Env:CHAMBER_PAIRING_CODE) -or (Test-Path Env:CHAMBER_CODEX_WS_URL) -or
+    (Test-Path Env:CHAMBER_CODEX_WS_TOKEN))) { throw 'Use a clean interactive terminal' }
+Add-Type -AssemblyName System.Net.Http
+function Read-ChamberAsset([string]$Url,[int]$Limit) {
+  $handler=[Net.Http.HttpClientHandler]::new()
+  $handler.AllowAutoRedirect=$false
+  $handler.UseCookies=$false
+  $client=[Net.Http.HttpClient]::new($handler)
+  try {
+    $client.MaxResponseContentBufferSize=$Limit
+    $client.Timeout=[TimeSpan]::FromMinutes(5)
+    $response=$client.GetAsync($Url).GetAwaiter().GetResult()
+    if ([int]$response.StatusCode -ne 200) { throw 'Download failed' }
+    return ,($response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult())
+  } finally { $client.Dispose() }
+}
+$base="$Web/connector/windows-x64"
+$m=[Text.Encoding]::UTF8.GetString((Read-ChamberAsset "$base/rust-release.json" 16384)) | ConvertFrom-Json
+if ($m -isnot [pscustomobject] -or ($m.schema -isnot [long] -and $m.schema -isnot [int]) -or
+    $m.platform -isnot [string] -or $m.sha256 -isnot [string] -or
+    $m.signature -isnot [string]) { throw 'Invalid schema' }
+if ($m.schema -ne 1 -or $m.platform -cne 'win32-x64' -or
+    $m.version -isnot [string] -or $m.version.Length -gt 50 -or
+    $m.version -cnotmatch '^(0|[1-9][0-9]{0,15})(\.(0|[1-9][0-9]{0,15})){2}\z' -or
+    ($m.version.Split('.') | Where-Object { [long]$_ -gt 9007199254740991 }) -or
+    ($m.bytes -isnot [long] -and $m.bytes -isnot [int]) -or $m.bytes -lt 1 -or $m.bytes -gt 150MB -or
+    $m.sha256 -cnotmatch '^[a-f0-9]{64}\z' -or $m.signature -cnotmatch '^[a-zA-Z0-9+/]{85}[AQgw]==\z') {
+  throw 'Invalid Windows release'
+}
+$data=Read-ChamberAsset "$base/chamber-connector-$($m.version).exe" $m.bytes
+if ($data.Length -ne $m.bytes) { throw 'Size mismatch' }
+$exe=Join-Path $env:LOCALAPPDATA ([guid]::NewGuid().ToString()+'.exe')
+$out=[IO.File]::Open($exe,'CreateNew','Write','None')
+try {
+  try { $out.Write($data,0,$data.Length) } finally { $out.Dispose() }
+  $lock=[IO.File]::Open($exe,'Open','Read','Read')
+  try {
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { $hash=[BitConverter]::ToString($sha.ComputeHash($lock)).Replace('-','') }
+    finally { $sha.Dispose() }
+    if ($hash -ne $m.sha256) { throw 'Digest mismatch' }
+    if ($VerifyOnly) { "Verified package $($m.version)"; return }
+    & $exe install --server $Server --web-origin $Web @Extra
+    if ($LASTEXITCODE) { throw 'Check status before retrying' }
+  } finally { $lock.Dispose() }
+} finally { [IO.File]::Delete($exe) }
+```
+
+### Linux 和 macOS
+
+保存为 `connect.sh`，用 Bash 执行。依次传 Web、API 两个源（同域写两次），再传必要的原生选项。例如 `bash connect.sh https://chamber.example.com https://chamber.example.com --no-browser`。校验模式在命令前加 `VERIFY_ONLY=1`。清单优先用已有的 `jq`，也可用 Python 3。另需 `curl`、`mktemp` 和允许执行的临时目录。
+
+```bash
+set -eu
+umask 077
+web=$1; api=$2; shift 2
+for origin in "$web" "$api"; do
+  pattern='^(https://([A-Za-z0-9.-]+|\[[a-fA-F0-9:]+\])|http://(localhost|127\.0\.0\.1|\[::1\]))(:[0-9]{1,5})?$'
+  [[ $origin =~ $pattern ]] || { echo 'Check trusted origin' >&2; exit 1; }
+done
+case "$(uname -sm)" in
+  'Linux x86_64')
+    channel=linux-x64; platform=linux-x64
+    state=${XDG_STATE_HOME:-}
+    [[ $state = /* ]] || state="$HOME/.local/state"
+    bin="$state/agent-chamber/remote-connector/bin/chamber-connector" ;;
+  'Darwin arm64')
+    channel=macos-arm64; platform=darwin-arm64
+    bin="$HOME/Library/Application Support/Agent Chamber/remote-connector/bin/chamber-connector" ;;
+  *) echo 'Unsupported architecture or translated shell' >&2; exit 1 ;;
+esac
+if [[ ${VERIFY_ONLY:-0} != 1 ]]; then
+  if [[ -e $bin || -L $bin ]]; then "$bin" status; exit; fi
+  [[ -t 0 && -t 2 && -z ${CHAMBER_PAIRING_CODE+x} && -z ${CHAMBER_CODEX_WS_URL+x} &&
+     -z ${CHAMBER_CODEX_WS_TOKEN+x} ]] || { echo 'Use a clean interactive terminal' >&2; exit 1; }
+fi
+dir=$(mktemp -d)
+exe="$dir/chamber-connector"
+trap 'rm -f -- "$exe" "$dir/release"; rmdir -- "$dir"' EXIT
+fetch() {
+  code=$(curl --disable --fail --silent --show-error --max-time 300 --max-filesize "$2" \
+    --output "$3" --write-out '%{http_code}' "$web/connector/$channel/$1")
+  [[ $code = 200 && $(wc -c < "$3") -le $2 ]] || { echo 'Download failed' >&2; exit 1; }
+}
+fetch rust-release.json 16384 "$dir/release"
+if command -v jq >/dev/null; then
+fields=$(jq -ser --arg p "$platform" '
+  select(length == 1) | .[0] | select(.schema == 1 and .platform == $p)
+  | select(.version | type == "string" and length <= 50 and
+      test("^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}\\z") and
+      (split(".") | all(tonumber <= 9007199254740991)))
+  | select(.bytes | type == "number" and floor == . and . >= 1 and . <= 157286400)
+  | select(.sha256 | test("^[a-f0-9]{64}\\z"))
+  | select(.signature | test("^[A-Za-z0-9+/]{85}[AQgw]==\\z"))
+  | [.version, .bytes, .sha256] | @tsv' "$dir/release")
+elif command -v python3 >/dev/null; then
+fields=$(python3 -I - "$platform" "$dir/release" <<'PY'
+import json, re, sys
+with open(sys.argv[2], encoding="utf-8") as src:
+    m = json.load(src)
+v, n = m["version"], m["bytes"]
+if not (type(m["schema"]) is int and m["schema"] == 1 and m["platform"] == sys.argv[1]
+        and len(v) <= 50 and re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", v)
+        and max(map(int, v.split("."))) <= 9007199254740991
+        and type(n) is int and 1 <= n <= 157286400
+        and re.fullmatch("[a-f0-9]{64}", m["sha256"])
+        and re.fullmatch("[A-Za-z0-9+/]{85}[AQgw]==", m["signature"])):
+    sys.exit("Invalid release")
+print(v, n, m["sha256"], sep="\t")
+PY
+)
+else echo 'Use the site installer' >&2; exit 1; fi
+IFS=$'\t' read -r version bytes expected <<< "$fields"
+fetch "chamber-connector-$version" "$bytes" "$exe"
+[[ $(wc -c < "$exe") -eq $bytes ]] || { echo 'Size mismatch' >&2; exit 1; }
+if [[ $channel = linux-x64 ]]; then digest=$(sha256sum < "$exe")
+else digest=$(/usr/bin/shasum -a 256 < "$exe"); fi
+[[ ${digest%% *} = "$expected" ]] || { echo 'Digest mismatch' >&2; exit 1; }
+if [[ ${VERIFY_ONLY:-0} = 1 ]]; then echo "Verified package $version"; exit; fi
+chmod 700 "$exe"
+"$exe" install --server "$api" --web-origin "$web" "$@"
+```
+
+没有可用解析器或脚本受限时，优先由 Agent 从同一可信站点的 **远程会话 → 配对设备** 选择目标系统和范围，核对页面生成的命令再用用户终端执行。只接受上述站点、通道、版本化文件名、长度和摘要校验，不执行来源不明的命令。无需安装编译工具。授权期间不要关闭终端。
+
+## 4. 由 Agent 回查
+
+支持原生思考分段的 Connector 与站点会在 DSH、Kimi 的工具调用之间按原顺序显示可折叠的「思考」。设备重新同步后才可能补回旧段。原生未提供的内容无法从工具记录推断。已授权的正文读取见[主技能 §3.4](../SKILL.md)。
+
+用 §1 的固定管理器执行 `status`，安装进程结束后若还在启动，每 3 秒复查一次，最多 10 次。只在本机解析 JSON。未完成时报告最后一步和原因，不无限轮询。
+
+1. **安装和授权**。`installed` 与 `paired` 都为 true。`paired` 只证明存在本地凭据。用 `endpointId` 核对同一设备，避免仅按名字推断。`--version` 是管理器版本，`update.version` 是当前工作进程版本，可以不同。按实际管理器的 `--help` 判断可用命令。旧版缺少 `--reauthorize` 等选项时，不要先卸载再试。
+2. **服务在线**。`running` 与 `online` 同时为 true，查看 `event`。`startup` 是自启登记状态，检查 `startupConflict`、`startupIssue`、`cleanupPending`。Windows 随用户登录，macOS 依赖图形登录的 LaunchAgent，Linux 依赖 systemd 用户服务。WSL 发行版必须保持运行。没有用户服务时可用 `start`，不能声称已验证下次登录。
+3. **会话可见**。若已获准查看目录，在已有本人 Web 会话中核对设备在线和客户端分组，或用有权限的 `list_remote_sessions` 按 `endpointId` 过滤，只取最少元数据。按 [主技能 §3.4](../SKILL.md) 核对新鲜度。MCP 可能无权看目录，空列表也可能是尚无历史。不要为验收开协作权限、打开历史、唤醒模型、发消息或代答审批。
+4. **如实回报**。例如“Linux，已配对且在线，工作进程 vX.Y.Z，已登记自启。Codex 有近期目录记录，Kimi 未发现。未发送测试消息，未验证重登。”若只能查到本机状态，明确“云端目录未核实”。不要声称所有原生客户端都可续聊。
+
+### 设备在线，客户端未就绪
+
+| 客户端 | 先查什么 |
+|---|---|
+| Codex | 三端可用共享 App Server，独立 CLI 终端不保证能附着。Windows 自动模式优先商店桌面版并设置当前用户的共享地址，部分桌面工具可能不可用。`online=true` 也可能有 `event=waitingForDesktop`。这时提醒本人保存工作、从托盘正常退出后重开 ChatGPT，再查 `codex` 和 `bridge.joined`。勿杀进程或手改环境变量。macOS 按 CLI 核验。 |
+| Kimi Code | 核对原会话的用户档案和接入方式。Windows 先看 Desktop，Linux 查 `kimi web`，macOS 区分 Desktop 和 Web。只发现独立 TUI 不能承诺实时续聊。 |
+| DeepSeek Harness | Windows 查 Desktop，macOS 优先查 Desktop，Linux 和使用 Web 的 Mac 查 `dsh web`。Mac 两端同时在线时，已由 Web 持有的会话仍走 Web。若提示被占用，刷新后重新连接，不要强删锁或重复发送。原生服务已打开时，首次可能需本人保存工作并重开，让本地插件加载。审批留在原生端。 |
+| Claude Code | 查交互式 `claude`、原生 hooks 是否允许、站点的 SDK 包是否可用。已有终端可能到下一次本地输入才接入。收件箱受理不证明已经执行，停止当前轮用本机 Esc。 |
+
+### 异常和维护
+
+- 清单或安装包 404、大小或摘要不符、重定向、平台错误时立即停下。请站点维护者检查同版分发资产、Web 的 `/connector/` 和 HTTPS。不要关闭 TLS 校验、改用旧通道或从别站拿包。`disconnected` 时检查 API 源和 `/ws/remote` 的 WebSocket 转发。原生程序关闭时可能只看到离线历史，Connector 离线时只能看到已同步内容。
+- 已配对但未安装时，用原站同一用户的可信安装包执行 `install` 复用设置。已有安装重复执行不会替你更换站点或放宽范围。`unauthorized`、`revoked`、自启冲突或身份不匹配时先停止自动重试。请本人核对站点、设备短 ID 和最近在线时间。优先恢复原设备，不按同名合并，不自动新建或替换。替换会撤销旧访问、保留只读历史并暂停协作。
+- 只有明确授权重配且能安全停服时，先备好独立的同站已校验程序，记录限制范围。用原管理器 `uninstall`，若仍 `cleanupPending` 等本人正常关闭相关客户端后复查。用独立程序执行 `pair --reauthorize --server <API>`，异源补 `--web-origin <WEB>`，重传原有项目和客户端限制，由本人确认后再用同一程序 `install` 并复查。`uninstall` 会停止服务、移除托管自启和挂钩，保留配对。撤销设备访问由本人在网页操作。
+- `update --check` 查询，`update` 请求切换，`stop` 暂停，`start` 恢复。新版签名安装与站点协商后，发布新版即收到版本提示，掉线重连时补查。只从原站点下载并验签，空闲后切换工作进程并自动重连。保留启动检查和每六小时轮询，旧版首次过渡也靠轮询。本人在远程会话的「设备」里看最近报告。等待空闲、验证中、离线和自动重试均无需干预。更新失败或回退才核对 `status`，同时检查站点对应平台的签名清单与程序能否正常下载。不要把下载成功或验证中的版本当成升级成功。未经请求不升级、停服或重启。
+- “知衡在忙吗”走 [主技能 §3.4](../SKILL.md)，需要最近正文时核实单独权限。只有明确要求提醒才按 [话题技能](../topics/SKILL.md) 使用通知回执。配对、目录、正文、通知和原生审批各有权限边界。

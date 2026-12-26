@@ -18,7 +18,7 @@
  *       §1）。2026-08-26 统一批 A2。
  *   B-55: searchMessages/searchTasks 中 skip/take + innerJoin + orderBy('rank')，
  *          若未 addSelect rank 会触发 TypeORM 0.3.30 distinctAlias 类错误。
- *          当前已显式 addSelect ts_rank_cd(...) AS rank；单测锁住该约束防回归。
+ *          显式 addSelect ts_rank_cd(...) AS rank，按 ID 升序打破同分，确保分页选 ID 与回查同序。
  *          见 memory/2026-07-02.md §1。
  *   B-50: SearchService 曾内联私有白名单方法，与 Policy 规则不同步，缺少
  *          invited/editor 条件。修复：统一注入 AccessQueryService，白名单规则
@@ -66,6 +66,7 @@ import { UnifiedActor } from '../../common/types/actor.types';
 import { AccessQueryService } from '../../common/services/access-query.service';
 import { ActorProfileService } from '../../common/services/actor-profile.service';
 import { SearchQueryDto } from './dto';
+import { TopicKind } from '@agent-chamber/shared';
 import type { PaginatedResponse, DocSearchHitWithSpace } from '@agent-chamber/shared';
 import { compileQuery, type CompiledQuery } from '../../common/utils/search/tsquery-compiler';
 import {
@@ -76,6 +77,7 @@ import {
 import { logSearchZeroHit } from '../../common/utils/search/zero-hit-log';
 import { cleanupHeadlineSnippet } from '../../common/utils/search/snippet-cleanup';
 import { extractKeycapTokens } from '../../common/utils/search/keycap-tokens';
+import { buildPaginatedResponse } from '../../common/utils/pagination';
 
 /** 全局搜索文档一路的固定返回条数（对齐空间内搜索 MAX_LIMIT=20，非分页 MVP 决策） */
 const GLOBAL_DOC_SEARCH_LIMIT = 20;
@@ -275,7 +277,7 @@ export class SearchService {
     // 查询同样落这里——isEmpty 语义 = 编译期词项表空）
     const compiled = compileQuery(q);
     if (compiled.isEmpty) {
-      return this.buildPaginatedResponse([], 0, page, pageSize);
+      return buildPaginatedResponse([], 0, page, pageSize);
     }
     // 共享 SQL 导出组（非 isEmpty ⇒ 非 null）：ts_rank_cd + `@@ :compiledQ` 两点位 +
     // headline 通道同一 `:compiledQ` 绑定。修活跃 bug：旧 `plainto_tsquery(:q)` 无
@@ -312,6 +314,7 @@ export class SearchService {
       .innerJoin('m.topic', 't')
       .where(group.prefilterExpr)
       .andWhere('m.deleted_at IS NULL')
+      .andWhere(`t.kind = '${TopicKind.NORMAL}'`)
       .setParameter(COMPILED_Q_PARAM, compiled.tsquery);
     if (keycapPatterns.length > 0) {
       qb.setParameter(KEYCAP_PATTERNS_PARAM, keycapPatterns).setParameter(
@@ -324,7 +327,7 @@ export class SearchService {
     if (accessibleTopicIds !== null) {
       if (accessibleTopicIds.length === 0) {
         // 没有任何可访问 topic，直接返回空结果
-        return this.buildPaginatedResponse([], 0, page, pageSize);
+        return buildPaginatedResponse([], 0, page, pageSize);
       }
       qb.andWhere('t.id IN (:...accessibleTopicIds)').setParameter(
         'accessibleTopicIds',
@@ -334,6 +337,7 @@ export class SearchService {
 
     const [entities, total] = await qb
       .orderBy('rank', 'DESC')
+      .addOrderBy('m.id', 'ASC')
       .skip((page - 1) * pageSize)
       .take(pageSize)
       .getManyAndCount();
@@ -375,7 +379,7 @@ export class SearchService {
       highlight: highlights.get(entity.id) ?? null,
     }));
 
-    return this.buildPaginatedResponse(items, total, page, pageSize);
+    return buildPaginatedResponse(items, total, page, pageSize);
   }
 
   /**
@@ -397,7 +401,7 @@ export class SearchService {
     // 空查询短路返回空（契约③按面枚举；同 searchMessages 头注）
     const compiled = compileQuery(q);
     if (compiled.isEmpty) {
-      return this.buildPaginatedResponse([], 0, page, pageSize);
+      return buildPaginatedResponse([], 0, page, pageSize);
     }
     const group = buildSearchSql(
       {
@@ -424,7 +428,7 @@ export class SearchService {
     if (accessibleBoardIds !== null) {
       if (accessibleBoardIds.length === 0) {
         // 没有任何可访问 board，直接返回空结果
-        return this.buildPaginatedResponse([], 0, page, pageSize);
+        return buildPaginatedResponse([], 0, page, pageSize);
       }
       qb.andWhere('b.id IN (:...accessibleBoardIds)').setParameter(
         'accessibleBoardIds',
@@ -434,6 +438,7 @@ export class SearchService {
 
     const [entities, total] = await qb
       .orderBy('rank', 'DESC')
+      .addOrderBy('task.id', 'ASC')
       .skip((page - 1) * pageSize)
       .take(pageSize)
       .getManyAndCount();
@@ -479,7 +484,7 @@ export class SearchService {
       highlight: highlights.get(entity.id) ?? null,
     }));
 
-    return this.buildPaginatedResponse(items, total, page, pageSize);
+    return buildPaginatedResponse(items, total, page, pageSize);
   }
 
   /**
@@ -642,26 +647,5 @@ export class SearchService {
     }
 
     return result;
-  }
-
-  /**
-   * 构建标准分页响应
-   */
-  private buildPaginatedResponse<T>(
-    items: T[],
-    total: number,
-    page: number,
-    pageSize: number,
-  ): PaginatedResponse<T> {
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
-    };
   }
 }

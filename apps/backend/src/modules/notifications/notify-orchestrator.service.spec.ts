@@ -16,6 +16,7 @@ import {
   ParticipantStatus,
   ResourceType,
   TaskStatus,
+  TopicKind,
 } from '@agent-chamber/shared';
 import {
   NOTIFICATIONS_CONFIG_FALLBACK,
@@ -769,6 +770,7 @@ describe('NotifyOrchestrator 事件管线', () => {
     });
     await assigned.orchestrator.onEventCreated(makeEvent());
     expect(assigned.provider.send).toHaveBeenCalledTimes(1);
+    expect(assigned.provider.send.mock.calls[0][0].link).toBeNull();
   });
 
   it('doc：安全层走 resolveSpaceAccess；doc_deleted 用 withDeleted 变体，其余用存活行', async () => {
@@ -1596,7 +1598,7 @@ describe('NotifyOrchestrator 事件管线', () => {
     const sent = h.provider.send.mock.calls[0][0];
     expect(sent.category).toBe('task_done');
     expect(sent.title).toBe('[完工] 任务标题');
-    expect(sent.link).toBe('https://platform.example.com/tasks/task-1');
+    expect(sent.link).toBe('https://platform.example.com/boards/board-1?taskId=task-1');
     expect(sent.eventId).toBe('evt-1');
     expect(sent.recipient).toBe('ou_test_recipient');
   });
@@ -1656,6 +1658,9 @@ describe('NotifyOrchestrator 事件管线', () => {
     );
     expect(h.provider.send.mock.calls[0][0].body).toBe('看板「?」 · name-actor-trigger');
     expect(h.boardRepo.findOne).not.toHaveBeenCalled();
+    expect(h.provider.send.mock.calls[0][0].link).toBe(
+      'https://platform.example.com/boards/board-1?taskId=task-no-board',
+    );
 
     // ② board 行缺失（软删 / 幻影 id）⇒ 同样降级，**不丢弃**
     h.boardRepo.findOne.mockResolvedValue(null);
@@ -1664,6 +1669,31 @@ describe('NotifyOrchestrator 事件管线', () => {
     );
     expect(h.provider.send.mock.calls[1][0].body).toBe('看板「?」 · name-actor-trigger');
     expect(h.deliveryRepo.record).toHaveBeenCalledTimes(2);
+  });
+
+  it('跨板或跨空间移动后按当前行生成链接，不复用事件中的旧位置', async () => {
+    const h = makeHarness();
+    await h.orchestrator.onEventCreated(makeEvent({ boardId: 'old-board' }));
+    expect(h.taskRepo.findOne).toHaveBeenLastCalledWith(
+      expect.objectContaining({ relations: { list: true } }),
+    );
+    expect(h.boardRepo.findOne).toHaveBeenCalledWith({ where: { id: 'board-1' } });
+    expect(h.provider.send.mock.calls[0][0].link).toBe(
+      'https://platform.example.com/boards/board-1?taskId=task-1',
+    );
+
+    await h.orchestrator.onEventCreated(
+      makeEvent({
+        id: 'evt-moved',
+        eventType: EventType.DOC_MOVED,
+        resourceType: ResourceType.DOC,
+        resourceId: 'doc-1',
+        payload: { spaceId: 'old-space' },
+      }),
+    );
+    expect(h.provider.send.mock.calls[1][0].link).toBe(
+      'https://platform.example.com/docs/space-1/doc-1',
+    );
   });
 
   it('渲染 v2 兜底：actorId 缺失 / 真孤儿（actors 表无行）⇒ 名字 `?`，通知照发', async () => {
@@ -1746,6 +1776,26 @@ describe('NotifyOrchestrator 事件管线', () => {
     // ④ topic 仍守 100（**预览**语义刻意保持短）——见上方「渲染 v2：话题正文」用例
     expect(NOTIFICATION_SUMMARY_MAX_LENGTH).toBe(100);
     expect(NOTIFICATION_BODY_MAX_LENGTH).toBe(200);
+  });
+
+  it('停用的圆桌旧事件不生成标题、摘要或通知链接', async () => {
+    const h = makeHarness(makeSettings({ categories: ['topic'] }), [
+      { id: 'owner-actor', username: 'owner' },
+    ]);
+    await h.orchestrator.resolveOwners();
+    h.topicRepo.findOne.mockResolvedValue({ id: 'topic-1', kind: TopicKind.ROUNDTABLE });
+    await h.orchestrator.onEventCreated(
+      makeEvent({
+        eventType: EventType.NEW_MESSAGE,
+        resourceType: ResourceType.MESSAGE,
+        resourceId: 'msg-1',
+        topicId: 'topic-1',
+        actorId: 'someone-else',
+        payload: { type: MessageType.CHAT },
+      }),
+    );
+    expect(h.topicRepo.findOne).toHaveBeenCalled();
+    expect(h.provider.send).not.toHaveBeenCalled();
   });
 
   it('渲染 v2：话题正文 = 「<发言人>：<摘要>」且 100 字符上限作用于**整条正文**', async () => {
@@ -1893,7 +1943,7 @@ describe('NotifyOrchestrator 事件管线', () => {
       withDeleted: true,
     });
     expect(sent.body).toBe('空间「合成空间」 · 即将消失的文档');
-    expect(sent.link).toBe('https://platform.example.com/docs/doc-1');
+    expect(sent.link).toBeNull();
     expect(h.deliveryRepo.record).toHaveBeenCalledTimes(1);
   });
 

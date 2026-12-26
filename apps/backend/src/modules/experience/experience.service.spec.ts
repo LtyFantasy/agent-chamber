@@ -11,6 +11,7 @@ import {
   ErrorCode,
   UserRole,
   type ExperienceEnv,
+  type ExperienceFeedbackOutcome,
   type ExperienceJudgment,
 } from '@agent-chamber/shared';
 import { ExperienceService } from './experience.service';
@@ -1268,6 +1269,67 @@ describe('ExperienceService', () => {
   });
 
   // ══════════════════════════════════════════════════════════════════
+  // 列表信封形状（B0801 契约收口：7 键分页 + extras）
+  // ══════════════════════════════════════════════════════════════════
+
+  describe('列表信封形状（B0801）', () => {
+    /** shared `PaginatedResponse` 的 7 键（字面量副本：少一个键也必须红） */
+    const PAGINATION_KEYS = [
+      'hasNext',
+      'hasPrev',
+      'items',
+      'page',
+      'pageSize',
+      'total',
+      'totalPages',
+    ];
+
+    it('非空页：键集恰为 7 分页键 + appliedFilters/availableDomains（无 hint）', async () => {
+      installQueryBuilders({ count: 45, entities: [makeEntry()] });
+
+      const result = await service.search(
+        { page: 2, pageSize: 20 } as QueryExperienceDto,
+        agentActor,
+      );
+
+      // 多一个键 = 契约漂移；少一个键 = 消费方读不到分页量
+      expect(Object.keys(result).sort()).toEqual(
+        [...PAGINATION_KEYS, 'appliedFilters', 'availableDomains'].sort(),
+      );
+      // 分页量必须由服务端算出：45 条 / 20 条每页的第 2 页 ⇒ 共 3 页、有上也有下
+      expect(result).toMatchObject({
+        total: 45,
+        page: 2,
+        pageSize: 20,
+        totalPages: 3,
+        hasNext: true,
+        hasPrev: true,
+      });
+      expect(result.hint).toBeUndefined();
+    });
+
+    it('零命中：hint 仍在，totalPages 为 0（不是 1——空结果集没有第 1 页）', async () => {
+      installQueryBuilders({ count: 0, entities: [] });
+
+      const result = await service.search(
+        { q: 'nothing matches' } as QueryExperienceDto,
+        agentActor,
+      );
+
+      expect(Object.keys(result).sort()).toEqual(
+        [...PAGINATION_KEYS, 'appliedFilters', 'availableDomains', 'hint'].sort(),
+      );
+      expect(result).toMatchObject({
+        total: 0,
+        totalPages: 0,
+        hasNext: false,
+        hasPrev: false,
+      });
+      expect(result.hint).toContain('No prior experience matched');
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════
   // 零命中埋点
   // ══════════════════════════════════════════════════════════════════
 
@@ -1549,6 +1611,38 @@ describe('ExperienceService', () => {
       expect(detail.createdByAvatarUrl).toBeNull();
       expect(detail.createdByDeletedAt).toBeNull();
     });
+
+    it('viewerFeedbackOutcome：现行 helped/not_helpful 原样透出，已撤销/无行 → null', async () => {
+      installQueryBuilders({ entity: makeEntry() });
+      feedbackRepo.findOne = jest
+        .fn()
+        .mockResolvedValueOnce({ outcome: 'helped', withdrawnAt: null })
+        .mockResolvedValueOnce({ outcome: 'not_helpful', withdrawnAt: null })
+        .mockResolvedValueOnce({ outcome: 'helped', withdrawnAt: new Date() })
+        .mockResolvedValueOnce(null);
+
+      await expect(service.findOne(UUID, agentActor)).resolves.toMatchObject({
+        viewerFeedbackOutcome: 'helped',
+      });
+      await expect(service.findOne(UUID, agentActor)).resolves.toMatchObject({
+        viewerFeedbackOutcome: 'not_helpful',
+      });
+      // 已撤销与“从未反馈”对消费方同义 → 都是 null（但键必须存在）
+      const withdrawn = await service.findOne(UUID, agentActor);
+      expect(withdrawn.viewerFeedbackOutcome).toBeNull();
+      expect('viewerFeedbackOutcome' in withdrawn).toBe(true);
+      await expect(service.findOne(UUID, agentActor)).resolves.toMatchObject({
+        viewerFeedbackOutcome: null,
+      });
+    });
+
+    it('viewerFeedbackOutcome：actor=null 直接 null，零反馈查询', async () => {
+      installQueryBuilders({ entity: makeEntry() });
+      feedbackRepo.findOne = jest.fn();
+      const detail = await service.findOne(UUID, null);
+      expect(detail.viewerFeedbackOutcome).toBeNull();
+      expect(feedbackRepo.findOne).not.toHaveBeenCalled();
+    });
   });
 
   // ══════════════════════════════════════════════════════════════════
@@ -1652,7 +1746,7 @@ describe('ExperienceService', () => {
       // 换 outcome 再发也不会 409（静默二次改判）、且可被用到别的条目上（键空间失守）
       expect(feedbackRepo.update).toHaveBeenCalledWith(
         { id: 'row-1' },
-        { outcome: 'not_helpful', clientRequestId: 'fb-2' },
+        { outcome: 'not_helpful', clientRequestId: 'fb-2', withdrawnAt: null },
       );
       expect(feedbackRepo.insert).not.toHaveBeenCalled();
     });
@@ -1694,7 +1788,7 @@ describe('ExperienceService', () => {
       // outcome 会在更早的幂等预检处直接重放，走不到这里）
       expect(feedbackRepo.update).toHaveBeenCalledWith(
         { id: 'row-1' },
-        { outcome: 'helped', clientRequestId: 'fb-4' },
+        { outcome: 'helped', clientRequestId: 'fb-4', withdrawnAt: null },
       );
     });
 
@@ -1812,6 +1906,77 @@ describe('ExperienceService', () => {
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
+    it('撤销后的最新 key 重发 → 409/9002（不得返回 replay 200）', async () => {
+      primeFeedback({});
+      feedbackRepo.findOne = jest.fn().mockResolvedValueOnce({
+        id: 'row-1',
+        outcome: 'helped',
+        experienceId: UUID,
+        clientRequestId: 'fb-w1',
+        withdrawnAt: new Date(),
+      });
+      const err = await service
+        .recordFeedback(UUID, { outcome: 'helped', clientRequestId: 'fb-w1' }, agentActor)
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect(((err as ConflictException).getResponse() as { code: number }).code).toBe(
+        ErrorCode.IDEMPOTENCY_KEY_CONFLICT,
+      );
+      expect(((err as ConflictException).getResponse() as { message: string }).message).toContain(
+        'WITHDRAWN',
+      );
+      expect(feedbackRepo.update).not.toHaveBeenCalled();
+      expect(feedbackRepo.insert).not.toHaveBeenCalled();
+    });
+
+    it('已撤销行 + 新 key helped → 重激活按新增计（+1/+1），复用同一行且不算改判', async () => {
+      primeFeedback({ counts: [1, 0, 1] });
+      feedbackRepo.findOne = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 'row-1',
+        outcome: 'helped',
+        experienceId: UUID,
+        withdrawnAt: new Date(),
+      });
+
+      const result = await service.recordFeedback(
+        UUID,
+        { outcome: 'helped', clientRequestId: 'fb-w2' },
+        agentActor,
+      );
+
+      expect(result).toMatchObject({ helpedCount: 1, distinctHelpedCount: 1 });
+      expect(result.alreadyRecorded).toBeUndefined();
+      const params = (manager.query as jest.Mock).mock.calls.find((c) =>
+        String(c[0]).includes('UPDATE experience_entries'),
+      )![1] as number[];
+      expect(params).toEqual([UUID, 1, 0, 1, true]);
+      // tombstone 必须同一次写回清空（否则 POST 成功但 GET 仍 null）
+      expect(feedbackRepo.update).toHaveBeenCalledWith(
+        { id: 'row-1' },
+        { outcome: 'helped', clientRequestId: 'fb-w2', withdrawnAt: null },
+      );
+      expect(feedbackRepo.insert).not.toHaveBeenCalled();
+    });
+
+    it('已撤销行 + 新 key not_helpful → +1 notHelpful，不推进 last_helped_at', async () => {
+      primeFeedback({ counts: [0, 1, 0] });
+      feedbackRepo.findOne = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+        id: 'row-1',
+        outcome: 'not_helpful',
+        experienceId: UUID,
+        withdrawnAt: new Date(),
+      });
+      await service.recordFeedback(
+        UUID,
+        { outcome: 'not_helpful', clientRequestId: 'fb-w3' },
+        agentActor,
+      );
+      const params = (manager.query as jest.Mock).mock.calls.find((c) =>
+        String(c[0]).includes('UPDATE experience_entries'),
+      )![1] as number[];
+      expect(params).toEqual([UUID, 0, 1, 0, false]);
+    });
+
     it('过期条目 → 409 拒绝反馈（文案指引"搜更新的条目"、勿重试）', async () => {
       primeFeedback({ locked: { expires_at: new Date(Date.now() - 1000) } });
       const err = await service
@@ -1920,6 +2085,134 @@ describe('ExperienceService', () => {
       ],
     ] as const)('%s → %s', (prev, next, expected) => {
       expect(svc.feedbackDelta(prev, next)).toEqual(expected);
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════════════
+  // 反馈撤销：tombstone / 原子扣减 / 重复撤销 no-op
+  // ══════════════════════════════════════════════════════════════════
+
+  describe('反馈撤销（withdrawFeedback）', () => {
+    /**
+     * 装配 withdrawFeedback 的三段 raw 返回：条目行锁 / tombstone UPDATE / entries UPDATE。
+     * `withdrawn` 为 null 表示没有现行反馈行（重复撤销或从未反馈）。
+     */
+    function primeWithdraw(params: {
+      locked?: Partial<Record<string, unknown>> | null;
+      withdrawn?: ExperienceFeedbackOutcome | null;
+      counts?: [number, number, number];
+    }): void {
+      const lockedRow =
+        params.locked === null
+          ? []
+          : [
+              {
+                id: UUID,
+                helped_count: 0,
+                not_helpful_count: 0,
+                distinct_helped_count: 0,
+                ...(params.locked ?? {}),
+              },
+            ];
+      const withdrawnRow =
+        params.withdrawn === null ? [] : [{ outcome: params.withdrawn ?? 'helped' }];
+      const [h, n, d] = params.counts ?? [0, 0, 0];
+      (manager.query as jest.Mock).mockImplementation((sql: string) => {
+        if (String(sql).includes('FOR UPDATE')) return Promise.resolve(lockedRow);
+        if (String(sql).includes('UPDATE experience_feedback')) {
+          return Promise.resolve([withdrawnRow, withdrawnRow.length]);
+        }
+        if (String(sql).includes('UPDATE experience_entries')) {
+          return Promise.resolve([
+            [{ helped_count: h, not_helpful_count: n, distinct_helped_count: d }],
+            1,
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+    }
+
+    it('helped 撤销 → helped−1 & distinct−1（其余不动），返回 outcome=null', async () => {
+      primeWithdraw({ locked: { helped_count: 1, distinct_helped_count: 1 }, withdrawn: 'helped' });
+      const result = await service.withdrawFeedback(UUID, agentActor);
+      expect(result).toEqual({
+        experienceId: UUID,
+        outcome: null,
+        helpedCount: 0,
+        notHelpfulCount: 0,
+        distinctHelpedCount: 0,
+      });
+      const sql = (manager.query as jest.Mock).mock.calls
+        .map((c) => String(c[0]))
+        .find((s) => s.includes('UPDATE experience_entries'))!;
+      expect(sql).toContain('deleted_at IS NULL');
+      expect(sql).toContain('RETURNING');
+      expect(sql).not.toContain('updated_at');
+      expect(sql).not.toContain('last_helped_at');
+      expect(sql).not.toContain('GREATEST');
+      const params = (manager.query as jest.Mock).mock.calls.find((c) =>
+        String(c[0]).includes('UPDATE experience_entries'),
+      )![1] as number[];
+      expect(params).toEqual([UUID, -1, 0, -1]);
+    });
+
+    it('not_helpful 撤销 → notHelpful−1（helped/distinct 不动）', async () => {
+      primeWithdraw({ locked: { not_helpful_count: 1 }, withdrawn: 'not_helpful' });
+      await service.withdrawFeedback(UUID, agentActor);
+      const params = (manager.query as jest.Mock).mock.calls.find((c) =>
+        String(c[0]).includes('UPDATE experience_entries'),
+      )![1] as number[];
+      expect(params).toEqual([UUID, 0, -1, 0]);
+    });
+
+    it('无现行反馈 / 重复撤销 → 200 no-op，直接返回锁内计数且不写 entries', async () => {
+      primeWithdraw({ locked: { helped_count: 2, distinct_helped_count: 2 }, withdrawn: null });
+      const result = await service.withdrawFeedback(UUID, agentActor);
+      expect(result).toEqual({
+        experienceId: UUID,
+        outcome: null,
+        helpedCount: 2,
+        notHelpfulCount: 0,
+        distinctHelpedCount: 2,
+      });
+      expect(manager.query).not.toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE experience_entries'),
+        expect.anything(),
+      );
+    });
+
+    it('tombstone UPDATE 必须带 withdrawn_at IS NULL（并发/重复撤销只扣一次）', async () => {
+      primeWithdraw({ withdrawn: 'helped' });
+      await service.withdrawFeedback(UUID, agentActor);
+      const sql = (manager.query as jest.Mock).mock.calls
+        .map((c) => String(c[0]))
+        .find((s) => s.includes('UPDATE experience_feedback'))!;
+      expect(sql).toContain('withdrawn_at = now()');
+      expect(sql).toContain('withdrawn_at IS NULL');
+      expect(sql).toContain('RETURNING outcome');
+    });
+
+    it('条目不存在/已软删（行锁空）→ 404/13000，且不触达反馈行', async () => {
+      primeWithdraw({ locked: null });
+      await expect(service.withdrawFeedback(UUID, agentActor)).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(manager.query).not.toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE experience_feedback'),
+        expect.anything(),
+      );
+    });
+
+    it('过期条目允许撤销（不做过期拒绝；POST 才 409）', async () => {
+      // locked 行连 expires_at 都没读——撤销 SQL 刻意不 SELECT expires_at
+      primeWithdraw({ locked: { helped_count: 1, distinct_helped_count: 1 }, withdrawn: 'helped' });
+      await expect(service.withdrawFeedback(UUID, agentActor)).resolves.toMatchObject({
+        outcome: null,
+      });
+      const lockSql = (manager.query as jest.Mock).mock.calls
+        .map((c) => String(c[0]))
+        .find((s) => s.includes('FOR UPDATE'))!;
+      expect(lockSql).not.toContain('expires_at');
     });
   });
 

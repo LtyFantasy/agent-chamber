@@ -897,6 +897,25 @@
       "visibilityPublic": "Public",
       "visibilityPrivate": "Private",
       "editorHint": "Structural fields (visibility) can only be modified by the creator"
+    },
+    "search": {
+      "label": "Find tasks in this board",
+      "placeholder": "Task title, description or full ID",
+      "clear": "Back to board",
+      "status": "Task status",
+      "milestone": "Milestone",
+      "labels": "Labels",
+      "scope": "{board} · {status}",
+      "empty": "No tasks under the current filters.",
+      "allStatuses": "View all statuses",
+      "clearFilters": "Clear filters",
+      "resultCount": "{count} matching tasks",
+      "updated": "Updated {date}",
+      "previous": "Previous",
+      "next": "Next",
+      "page": "{page} / {pages}",
+      "loaded": "{count} loaded",
+      "leftResults": "Task no longer matches the current filters."
     }
   },
   "docs": {
@@ -1121,112 +1140,103 @@
     },
     "bundle": {
       "export": {
-        "title": "Export the current space snapshot (JSON)",
-        "editingTitle": "Exports the server-side version, excluding unsaved edits",
-        "failed": "Export failed, please retry",
-        "tooLarge": "This bundle exceeds the 10MiB request-body limit and cannot be re-imported through web or API — split the space or use a file channel",
-        "zipFailed": "Failed to build the human-readable export, please retry",
-        "menu": {
-          "trigger": "Export",
-          "jsonLabel": "Export bundle (JSON)",
-          "jsonDesc": "Full snapshot: all documents + attachment bytes, restorable into the platform",
-          "zipLabel": "Export human-readable (ZIP)",
-          "zipDesc": "docs directory tree + original attachment files, open directly"
-        },
-        "readme": {
-          "title": "%space% (human-readable export)",
-          "exportedAt": "Exported at: %time%",
-          "docs": "Documents: %count%",
-          "attachments": "Original attachment files: %count%",
-          "unpacked": "Attachments referenced but not packed: %count% (references kept as-is, still reachable online)",
-          "linksRewritten": "Attachment links in document bodies were rewritten to relative paths, so local Markdown preview shows images directly",
-          "invalidTitle": "Documents with invalid paths",
-          "invalidHint": "These documents had illegal paths (containing `..`, empty segments or backslashes) and were renamed into `__invalid-path__/`:",
-          "invalidItem": "`%from%` → `%to%`",
-          "restoreHint": "This ZIP is for reading and moving files only and **cannot be imported back**; to restore, use “Export bundle (JSON)”."
-        }
+        "button": "Export ZIP",
+        "title": "Export a readable, restorable ZIP",
+        "editingTitle": "Exports the server-side version, excluding unsaved edits"
       },
       "import": {
-        "button": "Import bundle",
-        "title": "Restore documents from an export file",
+        "button": "Import backup",
+        "title": "Restore from ZIP or a historical JSON backup",
         "disabledEditing": "Finish or cancel editing before import"
-      },
-      "cancel": "Cancel",
-      "done": "Done",
-      "backToSelect": "Select another file",
-      "retry": "Retry",
-      "dialog": {
-        "title": "Import a space bundle",
-        "description": "A bundle is the platform's full JSON export (docs + categories + routes + media); use Batch upload for per-file markdown",
-        "selectFile": "Choose bundle file",
-        "noFileHint": "No file selected (.json)",
-        "importing": "Importing... large spaces can take 1-2 minutes",
-        "importingHint": "Do not close while importing; even if interrupted, re-importing the same file is safe",
-        "importingProgress": "Importing..."
-      },
-      "errors": {
-        "fileTooLargeToRead": "This file exceeds the 32 MB read limit and was not read",
-        "tooLarge": "This bundle exceeds the server's 10MiB request-body limit — no HTTP/MCP channel can import it; split the space or contact ops for a file channel",
-        "invalidJson": "This file is not valid JSON and could not be parsed",
-        "missingSpace": "This file has no space information — not a valid bundle",
-        "unsupportedVersion": "Unsupported bundle version (only formatVersion 1 or 2)",
-        "docsNotArray": "This file is not a platform export bundle"
-      },
+      }
+    },
+    "transfer": {
+      "title": "Space import and export",
+      "description": "Export a readable, restorable ZIP, or import a ZIP or historical JSON backup.",
+      "backgroundHint": "You can close this panel. Background work continues; reopen it to restore a recent job.",
+      "startExport": "Create ZIP export",
+      "chooseFile": "Choose ZIP or JSON file",
+      "reselect": "Reselect the original file: {name} ({bytes} bytes)",
+      "resumeUpload": "Resume upload",
+      "fileMismatch": "Select the original file with the same name and size to resume this upload.",
+      "invalidCheckpoint": "The upload checkpoint could not be used. Refresh the job before trying again.",
+      "invalidFile": "Choose a nonempty .zip or .json file.",
+      "requestFailed": "Could not reach the transfer service. Refresh this job to check its progress.",
+      "networkHint": "A connection problem does not cancel or fail background work. Refresh before starting another job.",
+      "recentFailed": "Could not load recent jobs.",
+      "downloadFailed": "Download failed. Use Download ZIP to retry this same export.",
+      "itemsFailed": "Could not load item results.",
+      "refresh": "Refresh job",
+      "download": "Download ZIP",
+      "retryFailed": "Retry failed items",
+      "newTransfer": "Start another transfer",
+      "recent": "Your recent jobs",
+      "refreshRecent": "Refresh recent jobs",
+      "loading": "Loading…",
+      "noRecent": "No recent jobs.",
+      "source": "Source: {name}",
+      "sourceId": "Source space ID: {id}",
+      "sourceUnknown": "Source space ID is unknown in this historical JSON backup.",
+      "target": "Target: {name} ({id})",
+      "sourceVisibility": "Source visibility: {visibility}",
+      "targetVisibility": "Target visibility: {visibility}",
+      "differentSource": "This package comes from another space. Document and attachment IDs will be mapped into this target.",
+      "documents": "Documents: {added} new, {existing} existing paths",
+      "structure": "Categories: {categories} · Routes: {routes} · Included attachments: {attachments}",
+      "references": "Omitted items: {omitted} · External references: {external}",
+      "partial": "This is a partial package. Omitted items are not restored; external references are not fetched.",
+      "overwrite": "Also replace the target space name, legend, visibility and settings (off by default).",
+      "confirmImport": "Confirm import",
+      "visibilityConfirmTitle": "Change target space visibility?",
+      "visibilityConfirm": "Importing this space metadata changes visibility from {from} to {to}. Continue?",
+      "receipts": "Work items across phases: {succeeded} succeeded · {failed} failed · {total} total",
+      "bytes": "Uploaded: {uploaded} bytes · Processed: {processed} bytes",
+      "failedOnly": "Show failed items only",
+      "itemsPage": "Results page {page} of {pages} · {total} matching items",
+      "previous": "Previous",
+      "next": "Next",
+      "close": "Close",
       "visibility": {
-        "open": "Public",
+        "open": "Open",
         "private": "Private"
       },
-      "preview": {
-        "sourceMismatch": "Source space \"{source}\" differs from the current space \"{target}\" — make sure this is the bundle you want to restore",
-        "notDeleting": "Import only adds or overwrites documents inside the bundle; it never deletes existing documents",
-        "mediaBroken": "{count} media files were not packed — those images will be broken links after import, and this page cannot fetch them",
-        "emptyBundle": "This bundle contains no documents",
-        "coverageLoading": "Checking what will be overwritten...",
-        "coverageUnknown": "Could not verify the overwrite scope — use \"Select another file\" to try again",
-        "coverageExact": "{total} documents will be written, {overwrite} of them overwriting existing content",
-        "coverageAtLeast": "{total} documents will be written, overwriting at least {overwrite} (space has {spaceTotal} documents; only the first {checked} were checked)",
-        "counts": "Categories {categories} · Routes {routes} · Docs {docs} · Media {media} (skipped {mediaSkipped}) · Unpacked attachments {mediaOmitted}",
-        "source": "Source space: {name}",
-        "exportedAt": "Exported at: {time}",
-        "formatVersion": "Format version: v{version}",
-        "concurrency": "If someone is editing the same document, their save will overwrite this import's body text — re-importing restores it"
+      "kind": {
+        "export": "Export",
+        "import": "Import"
       },
-      "overwrite": {
-        "label": "Also overwrite space metadata (name / legend / settings / visibility)",
-        "scopeTitle": "What will actually be written:",
-        "scopeName": "Name and legend (replaced wholesale)",
-        "scopeSettings": "settings replaced as a whole object (all existing keys lost)",
-        "scopeVisibility": "Visibility may be changed to the bundle's value",
-        "visibilityChange": "Visibility: currently {from} → after import {to}",
-        "visibilityConfirmTitle": "Space visibility will change",
-        "visibilityConfirmDesc": "Currently {from} → after import {to}. Continue?",
-        "confirm": "Confirm import",
-        "confirmDanger": "Confirm import (overwrite {overwrite})",
-        "confirmDangerAtLeast": "Confirm import (overwrite ≥{overwrite})"
-      },
-      "result": {
-        "title": "Import result",
-        "emptyDocs": "This bundle contains no documents",
-        "docsSection": "Documents",
-        "categoriesSection": "Categories",
-        "routesSection": "Routes",
-        "mediaSection": "Media",
-        "spaceMetaSection": "Space metadata",
-        "created": "Created",
-        "updated": "Updated",
-        "unchanged": "Unchanged",
+      "status": {
+        "uploading": "Waiting for upload",
+        "queued": "Queued",
+        "running": "In progress",
+        "awaiting_confirmation": "Awaiting your confirmation",
+        "completed": "Completed",
+        "completed_with_errors": "Completed with errors",
         "failed": "Failed",
-        "reused": "Reused",
-        "skipped": "Skipped",
-        "spaceMetaUpdated": "Overwritten",
-        "spaceMetaSkipped": "Not modified",
-        "failuresTitle": "Failed items ({count})",
-        "failuresHint": "Failed items appear as broken links or missing content; re-importing the same file fixes them without creating duplicates"
+        "expired": "Expired"
       },
-      "error": {
-        "partialWarning": "The failure may have happened after some content was already written; re-importing the same file is safe (idempotent)",
-        "fallback": "Import request failed"
-      }
+      "phase": {
+        "upload": "Upload",
+        "validate": "Validate package",
+        "snapshot": "Capture documents",
+        "attachments": "Attachments",
+        "archive": "Build ZIP",
+        "categories": "Categories",
+        "documents": "Documents",
+        "bind_attachments": "Bind attachments",
+        "routes": "Routes",
+        "space_meta": "Space metadata",
+        "done": "Done"
+      },
+      "itemStatus": {
+        "pending": "Pending",
+        "succeeded": "Succeeded",
+        "failed": "Failed",
+        "skipped": "Skipped"
+      },
+      "referencesHint": "Omitted items are not restored; external references are not fetched.",
+      "cancel": "Cancel",
+      "noItems": "No matching item results.",
+      "retryExport": "Retry export"
     }
   },
   "monitoring": {

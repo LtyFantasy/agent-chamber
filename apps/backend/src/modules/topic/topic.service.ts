@@ -13,12 +13,19 @@
  *     附件引用校验（validateAttachmentsForMessage）、投影（projectAttachments）、
  *     remove（连带软删附件）
  *
- * [设计文档]
- *   - 主文档: docs/api-definition.md §6.11
+ * [关键不变量] 话题状态只按锁内的当前值流转。状态、消息各自与持久事件同事务，提交后发布。
+ * [关联代码] topic.controller.ts 五个动作和 PATCH、event.service.ts persist/publish。
+ * [关键不变量] 已读位置只前进。首次建行不覆盖冲突者，加入与标记已读按同一参与者行串行化。
+ * [关联代码] test/unread-cursor.e2e-spec.ts，topic-participant.entity.ts。
+ * [权威文档]
+ *   - docs/api-definition.md §6.2、§6.4–6.8、§6.15、§6.22、§8.2；docs/architecture.md §3.2.2。
+ * [关键不变量] 顶层 visibility 优先于兼容的 config.visibility。合并 DTO 不能清除私密标记。
+ * [关联代码] test/topic-status.e2e-spec.ts（ValidationPipe、PG 持久化和非成员读权限）。
+ *   - docs/api-definition.md §6.9、§6.14（参与者初始化和显式推进）
+ *   - 主文档: docs/api-definition.md §6.11（闭区间校验与过滤均按数据库微秒全序）
  *   - 补充: docs/architecture.md §3.2.2 (Topic / Message), docs/spec.md §3.2 MessageType
  *   - 圆桌: docs/modules/roundtable-design.md §6/§7（seatLabel 单键透传 / wakePolicy effective 派生）
- *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（sendMessageInternal 是
- *     全仓唯一 messageRepo.create 点，roundtable 经它写系统消息 → service 层插桩决策 2；
+ *   - 活动日志插桩: plan shadowcat-sunspot-catwoman.md Phase 2（sendMessage 统一处理用户与系统消息；
  *     幂等 replay 不重复记；newData 白名单 {messageId, topicId, topicTitle}，content 黑名单）
  *   - 消息附件绑定: plan wiccan-carnage-rocket.md §4.1 + P1 投影（sendMessage 前置校验
  *     attachmentIds——全部存在(404/12000) + 上传者=发送者 + 绑定本 topic(403/12004)，
@@ -47,8 +54,7 @@
  *
  * [铁律关联] #21(双层校验) #22(findOne 判空) #11(注释) #17(测试契约) #18(不变量检查) #4(文档优先) #12(文档联动)
  *
- * [凭证扫描挂点]（v1.94.0-dev，卡 349d337e）**两条**写路径各一处：幂等路径（事务 resolve
- *   之后）+ `sendMessageInternal`（无幂等路径，也是圆桌座位/系统消息的写口 ⇒ 那些消息同样被扫）。
+ * [凭证扫描挂点] sendMessage 在事务成功后扫描一次，含无键和系统消息。
  *   replay 分支在 catch 中提前返回 ⇒ 天然不扫；命中只落告警行 + 领域事实，正文不进观测面。
  *
  * [详细踩坑]（最多 5 条，按严重/最近排序）
@@ -143,6 +149,7 @@
  *   □ 修复 Bug 见 change-checklists.md §8
  * =============================================================================
  */
+import { isRoundtableEnabled } from '../../common/roundtable-availability';
 import {
   Injectable,
   NotFoundException,
@@ -152,7 +159,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, DataSource, In } from 'typeorm';
+import { Repository, DataSource, EntityManager, In } from 'typeorm';
 import { Topic } from '../../database/entities/topic.entity';
 import { TopicParticipant } from '../../database/entities/topic-participant.entity';
 import { Message } from '../../database/entities/message.entity';
@@ -200,6 +207,7 @@ import { EventService } from '../event/event.service';
 import { AccessQueryService } from '../../common/services/access-query.service';
 import { OwnerProxyService } from '../../common/services/owner-proxy.service';
 import { ResourceValidator } from '../../common/resource-validator';
+import { buildPaginatedResponse, emptyPaginatedResponse } from '../../common/utils/pagination';
 import { UnifiedActor } from '../../common/types/actor.types';
 import { ActorProfileService, ActorProfile } from '../../common/services/actor-profile.service';
 import { AuditService } from '../audit/audit.service';
@@ -208,9 +216,7 @@ import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
 // ⚠️ 必须 import 平台单例（禁本地 new 一份 ALS——provider 读到的袋会恒为空、提示静默消失）；
 // 无请求袋（定时任务 / 脚本 / 圆桌内部调用）时 emitFact 是 no-op（fail-open）
 import { emitFact } from '../hints/hint-facts';
-// 凭证粘贴扫描（v1.94.0-dev，卡 349d337e）：topic 消息的**两个**写口各一处
-// （幂等路径 + 无幂等路径 sendMessageInternal——两条路径的收件人可能不同，故都要扫；
-// 幂等 replay 分支在 catch 中提前返回，天然不扫）
+// 消息事务提交后扫描，幂等重放不重复扫描。
 import { emitCredentialScanFactIfHit } from '../hints/credential-scan';
 import { AuditAction } from '@agent-chamber/shared';
 
@@ -280,7 +286,7 @@ const AUTO_JOIN_PARTICIPANT_SQL = `
  * - 终态保护：closed/archived 不可经端点任意改回——closed 只能经 open 端点重开
  *   （closed → active），archived 是绝对终态（无出边）；PATCH 直写 status 对
  *   closed/archived 话题一律 409（见 update()）。
- * - 幂等：目标状态 == 当前状态 → 200 no-op（重复 close/pause/resume/archive 不报错）。
+ * - 幂等：目标状态 == 当前状态 → 幂等成功（重复 close/pause/resume/archive 不报错）。
  * - 非法流转 → 409 ConflictException（RESOURCE_CONFLICT）。
  * - 现状语义保留（2026-08-31 拍板「矩阵与现状语义冲突处以现状为准」）：
  *   · archive 允许任意非终态直接归档（历史行为，web 端 archive 按钮对
@@ -370,10 +376,26 @@ export class TopicService {
     return this.actorProfileService.resolveProfiles(actorIds);
   }
 
-  /** 原始查询：按 ID 查找 Topic，不做权限检查 */
+  /** DTO 之外的直接调用同样禁止创建、回放或写入已暂停的配置。 */
+  private assertAvailableConfig(config: CreateTopicDto['config']) {
+    if (
+      !isRoundtableEnabled() &&
+      config &&
+      (config.kind === TopicKind.ROUNDTABLE ||
+        config.wakePolicy !== undefined ||
+        config.maxRoundsWithoutHuman !== undefined)
+    ) {
+      throw new BadRequestException({
+        message: 'Unsupported topic configuration',
+        code: ErrorCode.VALIDATION_ERROR,
+      });
+    }
+  }
+
+  /** 原始查询隐藏暂停的类型，调用方仍须检查普通话题权限。 */
   async findById(id: string): Promise<Topic> {
     const topic = await this.topicRepo.findOne({ where: { id } });
-    if (!topic) {
+    if (!topic || (!isRoundtableEnabled() && topic.kind === TopicKind.ROUNDTABLE)) {
       throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
     }
     return topic;
@@ -398,19 +420,15 @@ export class TopicService {
       : await this.accessQuery.getAccessibleTopicIds(actor);
     // 非 Admin 且白名单为空时直接返回空分页，避免生成空 IN () 导致 SQL 错误
     if (accessibleTopicIds && accessibleTopicIds.length === 0) {
-      return {
-        items: [],
-        total: 0,
-        page: +page,
-        pageSize: +pageSize,
-        totalPages: 0,
-        hasNext: false,
-        hasPrev: false,
-      };
+      // findAll 无显式返回类型注解：泛型取 never，复刻旧字面量 `items: []`（never[]）的推断结果，
+      // 使 union 后的 items 元素类型仍取非空分支的列表投影，而不是退化成 unknown。
+      return emptyPaginatedResponse<never>(+page, +pageSize);
     }
 
     const qb = this.topicRepo.createQueryBuilder('topic').where('topic.deleted_at IS NULL');
 
+    // 管理员的可见集可以为空值，暂停的类型仍应在分页和计数前排除。
+    if (!isRoundtableEnabled()) qb.andWhere('topic.kind = :kind', { kind: TopicKind.NORMAL });
     if (accessibleTopicIds) {
       qb.andWhere('topic.id IN (:...accessibleTopicIds)', { accessibleTopicIds });
     }
@@ -441,16 +459,7 @@ export class TopicService {
       };
     });
 
-    const totalPages = Math.ceil(total / pageSize);
-    return {
-      items: itemsWithVisibility,
-      total,
-      page: +page,
-      pageSize: +pageSize,
-      totalPages,
-      hasNext: +page < totalPages,
-      hasPrev: +page > 1,
-    };
+    return buildPaginatedResponse(itemsWithVisibility, total, +page, +pageSize);
   }
 
   /** 查询 Topic 及其参与者（不做权限检查，由 Controller 层负责） */
@@ -459,7 +468,7 @@ export class TopicService {
       where: { id },
       relations: ['participants'],
     });
-    if (!topic)
+    if (!topic || (!isRoundtableEnabled() && topic.kind === TopicKind.ROUNDTABLE))
       throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
 
     // 批量查询参与者对应的 Actor 公开信息（participantType 已从 DB 列转为内存字段）
@@ -565,6 +574,7 @@ export class TopicService {
   }
 
   async create(creatorId: string, creatorType: ActorType, dto: CreateTopicDto) {
+    this.assertAvailableConfig(dto.config);
     const visibility = dto.visibility ?? dto.config?.visibility ?? Visibility.OPEN;
     const invitedAgentIds = dto.invitedAgentIds || dto.config?.invitedAgentIds || [];
 
@@ -586,8 +596,9 @@ export class TopicService {
     const settings: Record<string, unknown> = {
       allow_agent_proposal: true,
       vote_threshold: 3,
-      visibility,
       ...restConfig,
+      // 转换后的 config 可能自带 visibility: undefined。最后写入已解析的权威值。
+      visibility,
     };
     // 圆桌唤醒策略缺省 'mention'（设计 docs/modules/roundtable-design.md §6 默认：仅 @唤醒，
     // 新桌默认省钱安全）；普通桌 wakePolicy 原样透传（零感知，无路由逻辑消费该值）
@@ -745,7 +756,7 @@ export class TopicService {
           throw err;
         }
         const existing = await this.topicRepo.findOne({ where: { id: record.entityId } });
-        if (!existing) {
+        if (!existing || (!isRoundtableEnabled() && existing.kind === TopicKind.ROUNDTABLE)) {
           throw new NotFoundException({
             message: 'Topic not found for idempotent replay',
             code: ErrorCode.TOPIC_NOT_FOUND,
@@ -757,92 +768,170 @@ export class TopicService {
     }
   }
 
-  async update(id: string, dto: UpdateTopicDto) {
-    const topic = await this.topicRepo.findOne({ where: { id } });
-    if (!topic)
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
-    // 终态保护（review-0831 任务 b916d7cc）：closed/archived 话题整体拒绝 PATCH（409）——
-    // 堵「closed/archived 可经 PATCH 任意改回 active」的洞；状态流转只能走五个专用端点
-    // （close/pause/open/resume/archive，经 changeStatus 矩阵校验）。历史行为：closed 曾
-    // 以 400 TOPIC_CLOSED 拒绝，现统一为 409 RESOURCE_CONFLICT（archived 此前可改，一并收口）。
-    if (topic.status === TopicStatus.CLOSED || topic.status === TopicStatus.ARCHIVED) {
+  /** 邀请只允许插入。如果另一请求刚创建了参与者，不能将其降级或写回旧游标。 */
+  private async insertInvitations(repo: Repository<TopicParticipant>, rows: TopicParticipant[]) {
+    try {
+      await repo.insert(
+        rows.map(({ topicId, participantId, role, status, lastReadMessageId }) => ({
+          topicId,
+          participantId,
+          role,
+          status,
+          lastReadMessageId,
+        })),
+      );
+    } catch (error: unknown) {
+      if ((error as { code?: string })?.code !== '23505') throw error;
       throw new ConflictException({
-        message: topic.status === TopicStatus.CLOSED ? 'Topic is closed' : 'Topic is archived',
+        message:
+          'Topic membership changed during invitation. Review the participant list and retry.',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }
+  }
 
-    // 处理 invitedAgentIds 更新：set invited set via participant table
-    if (dto.invitedAgentIds !== undefined) {
-      const newSet = new Set(dto.invitedAgentIds);
-
-      // Get current invited participant IDs (status='invited')
-      const currentInvited = await this.participantRepo.find({
-        where: { topicId: id, status: ParticipantStatus.INVITED },
+  /**
+   * 内容编辑也必须锁定最新实体，避免整行 save 把另一连接刚提交的终态写回旧值。
+   * 真正的状态变化最后写事件，提交后广播。同值和拒绝均不产生状态事件。
+   */
+  private async writeLockedTopic(
+    id: string,
+    actor: UnifiedActor | undefined,
+    change: (topic: Topic, manager: EntityManager) => boolean | Promise<boolean>,
+  ) {
+    const { saved, event } = await this.dataSource.transaction(async (manager) => {
+      const topics = manager.getRepository(Topic);
+      const topic = await topics.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!topic || (!isRoundtableEnabled() && topic.kind === TopicKind.ROUNDTABLE)) {
+        throw new NotFoundException({
+          message: 'Topic not found',
+          code: ErrorCode.TOPIC_NOT_FOUND,
+        });
+      }
+      const fromStatus = topic.status;
+      if (!(await change(topic, manager))) return { saved: topic, event: null };
+      const saved = await topics.save(topic);
+      if (fromStatus === saved.status) return { saved, event: null };
+      const event = await this.eventService.persist(manager, {
+        eventType: EventType.TOPIC_STATUS_CHANGE,
+        resourceType: ResourceType.TOPIC,
+        resourceId: saved.id,
+        topicId: saved.id,
+        actorId: actor?.id,
+        actorType: actor?.type,
+        payload: { topicId: saved.id, fromStatus, toStatus: saved.status, status: saved.status },
       });
-      const currentSet = new Set(currentInvited.map((p) => p.participantId));
+      return { saved, event };
+    });
+    if (event) this.eventService.publish(event);
+    return saved;
+  }
 
-      // 已有任意状态参与者行的 actor 不得插入 invited 行：
-      // save 按 PK upsert，若不排除会把 active/left 行覆盖降级为 invited（review 发现的回归）
-      const existingRows = await this.participantRepo.find({
-        where: { topicId: id },
-        select: ['participantId'],
+  /** 业务矩阵在拿到当前行后判断，五个专用动作与 PATCH 共用。 */
+  private applyStatusChange(topic: Topic, status: TopicStatus): boolean {
+    if (topic.status === status) return false;
+    const allowed = TOPIC_STATUS_TRANSITIONS[topic.status] ?? [];
+    if (!allowed.includes(status)) {
+      throw new ConflictException({
+        message: `Invalid topic status transition: ${topic.status} -> ${status}`,
+        code: ErrorCode.RESOURCE_CONFLICT,
       });
-      const existingIds = new Set(existingRows.map((p) => p.participantId));
+    }
+    topic.status = status;
+    return true;
+  }
 
-      // 统一批 A2.5（R11）：update 是完整替换语义，只拦"新增" id——已在该 topic
-      // participants 表任何状态（含 left）的 id 跳过软删校验，否则存量含已删 agent
-      // 的话题永远无法保存（存量成员关系保留，契约 docs/spec.md §1 规则 5/6）。
-      // 边界声明：uninvite 后 re-invite 已删 agent 会漏过，可接受（plan R11）。
-      const newIds = [...newSet].filter((aid) => !existingIds.has(aid));
-      if (newIds.length > 0) {
-        await Promise.all(newIds.map((aid) => this.actorProfileService.assertActorUsable(aid)));
+  async update(id: string, dto: UpdateTopicDto, actor?: UnifiedActor) {
+    this.assertAvailableConfig(dto.config);
+    return this.writeLockedTopic(id, actor, async (topic, manager) => {
+      // closed 和 archived 的 PATCH 整体拒绝；重开必须通过专用动作。
+      if (topic.status === TopicStatus.CLOSED || topic.status === TopicStatus.ARCHIVED) {
+        throw new ConflictException({
+          message: topic.status === TopicStatus.CLOSED ? 'Topic is closed' : 'Topic is archived',
+          code: ErrorCode.RESOURCE_CONFLICT,
+        });
       }
 
-      // New IDs not in current: insert invited rows（有意不写 joinedAt，激活时才写入）
-      const toAdd = [...newSet].filter((aid) => !currentSet.has(aid) && !existingIds.has(aid));
-      if (toAdd.length > 0) {
-        // 未读游标初始化（v1.69 D3）：受邀时刻起算未读，邀请前历史不计
-        const inviteAnchor = await this.findLatestMessageId(id);
-        const rows = toAdd.map((agentId) =>
-          this.participantRepo.create({
+      if (dto.status !== undefined) this.applyStatusChange(topic, dto.status);
+      // 必须与话题、事件同一事务，以免邀请先于失败的 PATCH 生效。
+      const participants = manager.getRepository(TopicParticipant);
+      if (dto.invitedAgentIds !== undefined) {
+        const newSet = new Set(dto.invitedAgentIds);
+
+        // Get current invited participant IDs (status='invited')
+        const currentInvited = await participants.find({
+          where: { topicId: id, status: ParticipantStatus.INVITED },
+        });
+        const currentSet = new Set(currentInvited.map((p) => p.participantId));
+
+        // 已有任意状态参与者行的 actor 不得插入 invited 行：
+        // 既有行保留角色和状态，查询后发生的并发加入由 insert 的唯一约束保护。
+        const existingRows = await participants.find({
+          where: { topicId: id },
+          select: ['participantId'],
+        });
+        const existingIds = new Set(existingRows.map((p) => p.participantId));
+
+        // 统一批 A2.5（R11）：update 是完整替换语义，只拦"新增" id——已在该 topic
+        // participants 表任何状态（含 left）的 id 跳过软删校验，否则存量含已删 agent
+        // 的话题永远无法保存（存量成员关系保留，契约 docs/spec.md §1 规则 5/6）。
+        // 边界声明：uninvite 后 re-invite 已删 agent 会漏过，可接受（plan R11）。
+        const newIds = [...newSet].filter((aid) => !existingIds.has(aid));
+        if (newIds.length > 0) {
+          for (const aid of newIds) await this.actorProfileService.assertActorUsable(aid, manager);
+        }
+
+        // New IDs not in current: insert invited rows（有意不写 joinedAt，激活时才写入）
+        const toAdd = [...newSet].filter((aid) => !currentSet.has(aid) && !existingIds.has(aid));
+        if (toAdd.length > 0) {
+          // 未读游标初始化（v1.69 D3）：受邀时刻起算未读，邀请前历史不计
+          const inviteAnchor = await this.findLatestMessageId(id, manager);
+          const rows = toAdd.map((agentId) =>
+            participants.create({
+              topicId: id,
+              participantId: agentId,
+              role: TopicParticipantRole.MEMBER,
+              status: ParticipantStatus.INVITED,
+              lastReadMessageId: inviteAnchor,
+            }),
+          );
+          await this.insertInvitations(participants, rows);
+        }
+
+        // Current IDs not in new: DELETE invited-only rows (don't touch active/left rows)
+        const toRemove = currentInvited.filter((p) => !newSet.has(p.participantId));
+        if (toRemove.length > 0) {
+          await participants.delete({
             topicId: id,
-            participantId: agentId,
-            role: TopicParticipantRole.MEMBER,
+            participantId: In(toRemove.map((row) => row.participantId)),
             status: ParticipantStatus.INVITED,
-            lastReadMessageId: inviteAnchor,
-          }),
+          });
+        }
+      }
+
+      // 处理 visibility / config 更新（合并到 settings，不再包含 invitedAgentIds）
+      if (dto.visibility !== undefined || dto.config !== undefined) {
+        // kind 创建后不可变：update 收到的 kind 一律忽略（normal↔roundtable 互转在
+        // M2 推迟清单）——存量 seat 归属与会话层规则开关都依赖创建时的 kind，
+        // 中途突变会让 topic 生命周期语义漂移。wakePolicy 是运行时可调策略，原样合并。
+        const visibility = dto.visibility ?? dto.config?.visibility;
+        // DTO 自有的 undefined 不是编辑请求。保留未编辑的旧值和显式 false、0。
+        const supplied = Object.entries(dto.config ?? {}).filter(
+          ([key, value]) => key !== 'kind' && key !== 'visibility' && value !== undefined,
         );
-        await this.participantRepo.save(rows);
+        topic.settings = {
+          ...topic.settings,
+          ...Object.fromEntries(supplied),
+          ...(visibility != null && { visibility }),
+        };
       }
 
-      // Current IDs not in new: DELETE invited-only rows (don't touch active/left rows)
-      const toRemove = currentInvited.filter((p) => !newSet.has(p.participantId));
-      if (toRemove.length > 0) {
-        await this.participantRepo.remove(toRemove);
-      }
-    }
+      if (dto.title !== undefined) topic.title = dto.title;
+      if (dto.description !== undefined) topic.description = dto.description;
+      if (dto.agenda !== undefined) topic.agenda = dto.agenda;
 
-    // 处理 visibility / config 更新（合并到 settings，不再包含 invitedAgentIds）
-    if (dto.visibility !== undefined || dto.config !== undefined) {
-      // kind 创建后不可变：update 收到的 kind 一律忽略（normal↔roundtable 互转在
-      // M2 推迟清单）——存量 seat 归属与会话层规则开关都依赖创建时的 kind，
-      // 中途突变会让 topic 生命周期语义漂移。wakePolicy 是运行时可调策略，原样合并。
-      const { kind: _ignoredKind, ...configRest } = dto.config ?? {};
-      void _ignoredKind;
-      topic.settings = {
-        ...topic.settings,
-        ...(dto.visibility !== undefined && { visibility: dto.visibility }),
-        ...configRest,
-      };
-    }
-
-    if (dto.title !== undefined) topic.title = dto.title;
-    if (dto.description !== undefined) topic.description = dto.description;
-    if (dto.status !== undefined) topic.status = dto.status;
-    if (dto.agenda !== undefined) topic.agenda = dto.agenda;
-
-    return this.topicRepo.save(topic);
+      return true;
+    });
   }
 
   /**
@@ -910,30 +999,63 @@ export class TopicService {
    * 起受 TOPIC_STATUS_TRANSITIONS 矩阵约束）。
    *
    * 语义：
-   * - 幂等：目标状态 == 当前状态 → 200 no-op（重复 close/pause/resume/archive 不报错）
+   * - 幂等：目标状态 == 当前状态 → 幂等成功（重复 close/pause/resume/archive 不报错）
    * - 合法流转：目标状态 ∈ 矩阵[当前状态] → 落库
-   * - 非法流转（含 archived 出边、closed 非重开路径）→ 409 ConflictException
+   * - 非法流转（如 archived 出边、closed → paused）→ 409 ConflictException
    *
    * @param id 话题 ID
    * @param status 目标状态
+   * @param actor 当前操作人，写入状态事件
    * @throws NotFoundException 话题不存在
    * @throws ConflictException 非法流转（RESOURCE_CONFLICT）
    */
-  async changeStatus(id: string, status: TopicStatus) {
-    const topic = await this.findById(id);
-    // 幂等：目标 == 当前 → 直接返回（不落库、不报错）
-    if (topic.status === status) {
-      return topic;
-    }
-    const allowed = TOPIC_STATUS_TRANSITIONS[topic.status] ?? [];
-    if (!allowed.includes(status)) {
+  async changeStatus(id: string, status: TopicStatus, actor?: UnifiedActor) {
+    return this.writeLockedTopic(id, actor, (topic) => this.applyStatusChange(topic, status));
+  }
+
+  /**
+   * 已有参与者先取行锁。不存在的行不能靠 FOR UPDATE 锁住，两个首次写者都可能看见空结果。
+   * 创建冲突时不改写对方的角色或游标，在下一条语句中锁定已提交的胜者并重新判断。
+   */
+  private async lockOrCreateParticipant(
+    manager: EntityManager,
+    topicId: string,
+    participantId: string,
+    create: () => TopicParticipant | Promise<TopicParticipant>,
+  ) {
+    const participants = manager.getRepository(TopicParticipant);
+    const locked = () =>
+      participants.findOne({
+        where: { topicId, participantId },
+        lock: { mode: 'pessimistic_write' },
+      });
+    const current = await locked();
+    if (current) return { participant: current, inserted: false };
+    const initial = await create();
+    const rows: { participant_id: string }[] = await manager.query(
+      `INSERT INTO topic_participants
+         (topic_id, participant_id, role, status, joined_at, last_read_message_id)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (topic_id, participant_id) DO NOTHING
+       RETURNING participant_id`,
+      [
+        topicId,
+        participantId,
+        initial.role,
+        initial.status,
+        initial.joinedAt,
+        initial.lastReadMessageId,
+      ],
+    );
+    if (rows.length) return { participant: initial, inserted: true };
+    const concurrent = await locked();
+    if (!concurrent) {
       throw new ConflictException({
-        message: `Invalid topic status transition: ${topic.status} -> ${status}`,
+        message: 'Topic participant changed. Read the current membership and retry.',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }
-    topic.status = status;
-    return this.topicRepo.save(topic);
+    return { participant: concurrent, inserted: false };
   }
 
   /**
@@ -956,66 +1078,49 @@ export class TopicService {
     participantType: ActorType,
     operatorActorId?: string,
   ) {
-    const topic = await this.topicRepo.findOne({ where: { id: topicId } });
-    if (!topic)
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
+    const topic = await this.findById(topicId);
     if (topic.status === TopicStatus.CLOSED) {
       throw new BadRequestException({ message: 'Topic is closed', code: ErrorCode.TOPIC_CLOSED });
     }
 
-    let tp = await this.participantRepo.findOne({
-      where: { topicId, participantId },
-    });
-    const isExistingRow = tp != null;
-
-    if (tp) {
-      // 激活已存在行（invited→active / left→re-join）：刷新 joinedAt 为本次激活时间。
-      // joinedAt 语义 = 最近一次实际激活时间（v1.40），left 行历史 joinedAt 不保留。
-      tp.status = ParticipantStatus.ACTIVE;
-      tp.leftAt = null;
-      tp.joinedAt = new Date();
-    } else {
-      // 新行：显式写 joinedAt（NOT NULL + DB DEFAULT NOW() 已移除，必须由应用写入）
-      tp = this.participantRepo.create({
+    const tp = await this.dataSource.transaction(async (manager) => {
+      const participants = manager.getRepository(TopicParticipant);
+      const { participant, inserted } = await this.lockOrCreateParticipant(
+        manager,
         topicId,
         participantId,
-        participantType,
-        role: TopicParticipantRole.MEMBER,
-        status: ParticipantStatus.ACTIVE,
-        joinedAt: new Date(),
-      });
-    }
+        async () => {
+          const initial = participants.create({
+            topicId,
+            participantId,
+            participantType,
+            role: TopicParticipantRole.MEMBER,
+            status: ParticipantStatus.ACTIVE,
+            joinedAt: new Date(),
+          });
+          initial.lastReadMessageId = await this.findLatestMessageId(topicId, manager);
+          return initial;
+        },
+      );
+      if (inserted) return participant;
 
-    // 未读游标初始化（v1.69 未读游标语义修正 D2）：激活时游标为 null
-    // （全新行 / legacy invited·left 行）→ 初始化为当前最新消息，未读只反映
-    // "加入之后"的增量，历史考古走消息分页/搜索；游标非 null（re-join 或
-    // invite 时已初始化）→ 保留——离开/受邀期间的消息仍是未读，信号语义正确。
-    const cursorInitialized = tp.lastReadMessageId == null;
-    if (cursorInitialized) {
-      tp.lastReadMessageId = await this.findLatestMessageId(topicId);
-    }
-
-    if (isExistingRow) {
-      // ── 既有行：定点 UPDATE，只写本次激活真正改动的列 ──（F1，与 D9 同款修法）
-      // 为什么：整行 save() 会把**读到的整行**（含 notification_settings）全列回写，
-      // 并发 PATCH notification-settings 刚写的收件偏好会被一次 join 静默翻回。
-      // 本次激活语义上只改 3 列（status/leftAt/joinedAt）+ **仅在游标原本为 null 时**
-      // 初始化游标（`cursorInitialized` 为 false 时**不把读到的旧游标写回去**——否则
-      // 并发的 markAsRead 推进会被这次 join 回滚；这是与 notification_settings 同类的
-      // read-modify-write 面）。role 不动（invited/left 行激活不改角色，与 v1.40 一致）。
-      await this.participantRepo.update(
+      // 只初始化空游标。受邀和重新加入时保留已有位置，避免吞掉离开期间的增量。
+      const initialize = participant.lastReadMessageId == null;
+      participant.joinedAt = new Date();
+      if (initialize)
+        participant.lastReadMessageId = await this.findLatestMessageId(topicId, manager);
+      // 只写激活字段，不覆盖角色、通知设置或另一个客户端的已读进度。
+      await participants.update(
         { topicId, participantId },
         {
           status: ParticipantStatus.ACTIVE,
           leftAt: null,
-          joinedAt: tp.joinedAt,
-          ...(cursorInitialized ? { lastReadMessageId: tp.lastReadMessageId } : {}),
+          joinedAt: participant.joinedAt,
+          ...(initialize ? { lastReadMessageId: participant.lastReadMessageId } : {}),
         },
       );
-    } else {
-      // 新行 insert 分支：整行写入（新实体，无并发回写面）
-      await this.participantRepo.save(tp);
-    }
+      return participant;
+    });
 
     await this.eventService.create({
       eventType: EventType.AGENT_JOINED,
@@ -1048,8 +1153,12 @@ export class TopicService {
    * join / inviteAgent / addEditor / update invitedAgentIds 四处复用，
    * 语义统一为「未读 = 进入房间之后的增量」。
    */
-  private async findLatestMessageId(topicId: string): Promise<string | null> {
-    const latest = await this.messageRepo.findOne({
+  private async findLatestMessageId(
+    topicId: string,
+    manager?: EntityManager,
+  ): Promise<string | null> {
+    const messages = manager?.getRepository(Message) ?? this.messageRepo;
+    const latest = await messages.findOne({
       where: { topicId },
       order: { createdAt: 'DESC', id: 'DESC' },
       select: ['id'],
@@ -1242,7 +1351,7 @@ export class TopicService {
     const isForwardMode = !!(after || since || start);
 
     /**
-     * 加载游标锚点消息并校验 topic 归属，返回 (createdAt, id) 用于全序谓词。
+     * 单锚点验证归属与可见性。成对的闭区间锚点由同一条 SQL 校验。
      */
     const fetchAnchor = async (cursorId: string) => {
       const message = await this.messageRepo.findOne({
@@ -1277,13 +1386,35 @@ export class TopicService {
       );
     }
 
+    // 两端的归属、存活和方向一次查清。时间戳回到 Date 将丢失同一毫秒内的微秒顺序。
+    if (start && end) {
+      const [range]: { reversed: boolean }[] = await this.messageRepo.query(
+        `SELECT (a.created_at, a.id) > (b.created_at, b.id) AS reversed
+           FROM messages a JOIN messages b ON b.topic_id = a.topic_id
+          WHERE a.id = $1 AND b.id = $2 AND a.topic_id = $3
+            AND a.deleted_at IS NULL AND b.deleted_at IS NULL`,
+        [start, end, topicId],
+      );
+      if (!range) {
+        throw new NotFoundException({
+          message: 'Message not found in this topic',
+          code: ErrorCode.TOPIC_MESSAGE_NOT_FOUND,
+        });
+      }
+      if (range.reversed) {
+        throw new BadRequestException({
+          message: 'Start message is after end message',
+          code: ErrorCode.VALIDATION_ERROR,
+        });
+      }
+    }
+
     /**
      * Apply start cursor: tie-break 含锚点 >= （子查询行比较）
      * 与 after 的区别：start 包含锚点消息本身，适合"从某条消息开始看"的场景。
      */
-    let startMessage: { createdAt: Date; id: string } | undefined;
     if (start) {
-      startMessage = await fetchAnchor(start);
+      if (!end) await fetchAnchor(start);
       qb.andWhere(
         '(message.created_at, message.id) >= (SELECT am.created_at, am.id FROM messages am WHERE am.id = :startId)',
         { startId: start },
@@ -1294,25 +1425,12 @@ export class TopicService {
      * Apply end cursor: tie-break 含锚点 <= （子查询行比较）
      * 与 before 的区别：end 包含锚点消息本身，适合"向上定位阅读"的场景。
      */
-    let endMessage: { createdAt: Date; id: string } | undefined;
     if (end) {
-      endMessage = await fetchAnchor(end);
+      if (!start) await fetchAnchor(end);
       qb.andWhere(
         '(message.created_at, message.id) <= (SELECT am.created_at, am.id FROM messages am WHERE am.id = :endId)',
         { endId: end },
       );
-    }
-
-    // 闭区间 [start, end] 校验：全序比较 start > end 才报错
-    if (startMessage && endMessage) {
-      const startTime = startMessage.createdAt.getTime();
-      const endTime = endMessage.createdAt.getTime();
-      if (startTime > endTime || (startTime === endTime && startMessage.id > endMessage.id)) {
-        throw new BadRequestException({
-          message: 'Start message is after end message',
-          code: ErrorCode.VALIDATION_ERROR,
-        });
-      }
     }
 
     // Apply since timestamp: fetch messages created strictly after the given ISO timestamp
@@ -1485,9 +1603,7 @@ export class TopicService {
     dto: SendMessageDto,
     senderRole?: UserRole,
   ) {
-    const topic = await this.topicRepo.findOne({ where: { id: topicId } });
-    if (!topic)
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
+    const topic = await this.findById(topicId);
     if (topic.status === TopicStatus.CLOSED) {
       throw new BadRequestException({ message: 'Topic is closed', code: ErrorCode.TOPIC_CLOSED });
     }
@@ -1611,14 +1727,9 @@ export class TopicService {
       );
     }
 
-    // ── 无幂等键：走原路径（零开销） ──
-    if (!clientRequestId) {
-      return this.sendMessageInternal(topicId, senderId, actorType, topic, messageDto, mentions);
-    }
-
-    // ── 有幂等键：事务保护 ──
+    // 无论有无幂等键，消息、自动加入和事件都共用一次提交。
     try {
-      const { saved } = await this.dataSource.transaction(async (manager) => {
+      const { saved, event } = await this.dataSource.transaction(async (manager) => {
         const msgRepo = manager.getRepository(Message);
         const message = msgRepo.create({
           topicId,
@@ -1633,13 +1744,14 @@ export class TopicService {
         });
         const savedMsg = await msgRepo.save(message);
 
-        // 写入幂等记录
-        await manager.getRepository(IdempotencyRecord).save({
-          actorId: senderId,
-          clientRequestId,
-          entityType: 'message',
-          entityId: savedMsg.id,
-        });
+        if (clientRequestId) {
+          await manager.getRepository(IdempotencyRecord).save({
+            actorId: senderId,
+            clientRequestId,
+            entityType: 'message',
+            entityId: savedMsg.id,
+          });
+        }
 
         // 自动 join（事务内，原子条件 upsert 防 PK 冲突 23505；
         // 不覆盖 role/joinedAt——见 AUTO_JOIN_PARTICIPANT_SQL 注释）
@@ -1650,8 +1762,18 @@ export class TopicService {
         // topic 统计（message_count / last_message_at）由 DB trigger
         // trg_topics_message_stats 维护，应用层不写，避免双写。
 
-        return { saved: savedMsg };
+        const event = await this.eventService.persist(manager, {
+          eventType: EventType.NEW_MESSAGE,
+          resourceType: ResourceType.MESSAGE,
+          resourceId: savedMsg.id,
+          topicId,
+          actorId: senderId,
+          actorType,
+          payload: { messageId: savedMsg.id, type: savedMsg.type },
+        });
+        return { saved: savedMsg, event };
       });
+      this.eventService.publish(event);
 
       // 领域事实（hint 阶段二）：**幂等事务 resolve 之后**才写——事务内写会在回滚时留下
       // 假事实；而下面的 replay 分支（catch 中 23505）**绝不 emit**（那不是一次真实写入，
@@ -1666,8 +1788,7 @@ export class TopicService {
         actorId: senderId,
       });
 
-      // 审计（Phase 2）：幂等键路径的真实写成功后记（replay 分支不记——决策 2
-      // 「幂等 replay 不重复记」）；载荷与 sendMessageInternal 一致
+      // 只审计真实写入。重放不重复记，正文不入审计。
       await this.auditService.log({
         action: AuditAction.CREATE,
         entityType: AUDIT_ENTITY_TYPE.MESSAGE,
@@ -1677,7 +1798,7 @@ export class TopicService {
         source: 'api',
       });
 
-      // 事务成功后执行副作用（更新 Agent 活跃时间、触发事件）
+      // 事务成功后更新 Agent 活跃时间
       if (actorType === ActorType.AGENT) {
         const agent = await this.agentRepo.findOne({ where: { id: senderId } });
         if (agent) {
@@ -1686,21 +1807,15 @@ export class TopicService {
         }
       }
 
-      await this.eventService.create({
-        eventType: EventType.NEW_MESSAGE,
-        resourceType: ResourceType.MESSAGE,
-        resourceId: saved.id,
-        topicId: topic.id ?? undefined,
-        actorId: senderId,
-        actorType,
-        payload: { messageId: saved.id, type: saved.type },
-      });
-
       // 查询 sender 信息并构建一致响应（mentions = 本次写时提取结果）
       return await this.buildMessageResponse(saved, senderId, actorType, mentions);
     } catch (err: unknown) {
       const pgErr = err as { code?: string; constraint?: string };
-      if (pgErr.code === '23505' && pgErr.constraint === 'uq_idempotency_actor_key') {
+      if (
+        clientRequestId &&
+        pgErr.code === '23505' &&
+        pgErr.constraint === 'uq_idempotency_actor_key'
+      ) {
         // 幂等重放
         const idempotencyRepo = this.dataSource.getRepository(IdempotencyRecord);
         const record = await idempotencyRepo.findOne({
@@ -1819,91 +1934,6 @@ export class TopicService {
         hasThumbnail: !!attachment.thumbKey,
       };
     });
-  }
-
-  /**
-   * sendMessage 无幂等键时的原路径（提取为独立方法，避免 sendMessage 过于臃肿）。
-   *
-   * @param mentions D3 写时提取的提及列表；undefined = 提取失败（fail-open，不设该列，
-   *   DB default `[]` 兜底——绝不写 null，jsonb NOT NULL 会 23502）
-   */
-  private async sendMessageInternal(
-    topicId: string,
-    senderId: string,
-    actorType: ActorType,
-    topic: Topic,
-    dto: Omit<SendMessageDto, 'clientRequestId'>,
-    mentions?: string[],
-  ) {
-    // --- 3. 保存消息（支持显式 type） ---
-    const message = this.messageRepo.create({
-      topicId,
-      senderId,
-      senderType: actorType,
-      type: dto.type || MessageType.CHAT,
-      content: dto.content,
-      replyToId: dto.replyTo || null,
-      metadata: dto.metadata || {},
-      ...(mentions !== undefined ? { mentions } : {}),
-    });
-    const savedRaw = await this.messageRepo.save(message);
-    const saved = Array.isArray(savedRaw) ? savedRaw[0] : savedRaw;
-
-    // 领域事实（hint 阶段二「该提名了」提示的输入）：本条路径**无事务**——save 成功即
-    // 真实写入，故紧随其后 emit；只带 ID（正文由 provider 回库读，避免正文经事实袋外流）
-    emitFact('topic.message_sent', { topicId, messageId: saved.id });
-
-    // 凭证扫描（v1.94.0-dev）：本条路径**无事务**——save 成功即真实写入，紧随其后扫；
-    // 本方法也是圆桌座位/系统消息的写口，故那些消息同样被扫（它们是真实写入的正文）
-    emitCredentialScanFactIfHit(dto.content, {
-      resourceKind: 'topic_message',
-      resourceId: topicId,
-      actorId: senderId,
-    });
-
-    // 审计（Phase 2）：CREATE + message；service 层（本方法是全仓唯一
-    // messageRepo.create 点，roundtable 经它写座位/系统消息——controller 层会漏掉
-    // 圆桌全部写，plan 决策 2）；newData 契约 = {messageId, topicId, topicTitle(快照)}
-    // ——content 显式黑名单（决策 6），正文永不入审计
-    await this.auditService.log({
-      action: AuditAction.CREATE,
-      entityType: AUDIT_ENTITY_TYPE.MESSAGE,
-      entityId: saved.id,
-      actorId: senderId,
-      newData: { messageId: saved.id, topicId, topicTitle: topic.title },
-      source: 'api',
-    });
-
-    // --- 4. 自动 join（原子条件 upsert 防并发 PK 冲突 23505；
-    //         不覆盖 role/joinedAt——见 AUTO_JOIN_PARTICIPANT_SQL 注释） ---
-    // $3=saved.id 只作用于 INSERT 分支（首发 auto-join 的「加入点即已读点」）；
-    // ON CONFLICT 分支不再推进游标（D1 行为变更：发送不冲未读）
-    await this.participantRepo.query(AUTO_JOIN_PARTICIPANT_SQL, [topicId, senderId, saved.id]);
-
-    // --- 5. topic 统计由 DB trigger trg_topics_message_stats 维护，应用层不写 ---
-
-    // --- 5.5 更新 Agent 最后活跃时间 ---
-    if (actorType === ActorType.AGENT) {
-      const agent = await this.agentRepo.findOne({ where: { id: senderId } });
-      if (agent) {
-        agent.lastActiveAt = new Date();
-        await this.agentRepo.save(agent);
-      }
-    }
-
-    // --- 5.6 触发事件 ---
-    await this.eventService.create({
-      eventType: EventType.NEW_MESSAGE,
-      resourceType: ResourceType.MESSAGE,
-      resourceId: saved.id,
-      topicId: topic.id ?? undefined,
-      actorId: senderId,
-      actorType,
-      payload: { messageId: saved.id, type: saved.type },
-    });
-
-    // --- 6. 查询 sender 信息并构建一致响应（mentions = 本次写时提取结果，undefined 则省略键） ---
-    return this.buildMessageResponse(saved, senderId, actorType, mentions);
   }
 
   /**
@@ -2332,86 +2362,59 @@ export class TopicService {
     // 校验话题存在性
     await this.findById(topicId);
 
-    let messageId = dto.messageId;
-    if (!messageId) {
-      // 取最新消息：全序 (created_at DESC, id DESC) LIMIT 1
-      const latestMessage = await this.messageRepo.findOne({
-        where: { topicId },
-        order: { createdAt: 'DESC', id: 'DESC' },
+    return this.dataSource.transaction(async (manager) => {
+      const messages = manager.getRepository(Message);
+      const participants = manager.getRepository(TopicParticipant);
+      const messageId = dto.messageId ?? (await this.findLatestMessageId(topicId, manager));
+      if (!messageId) return { topicId, lastReadMessageId: null, advanced: false };
+
+      const target = await messages.findOne({
+        where: { id: messageId, topicId },
+        select: ['id'],
+        lock: { mode: 'pessimistic_read' },
       });
-      messageId = latestMessage?.id;
-    }
-
-    if (!messageId) {
-      return { topicId, lastReadMessageId: null, advanced: false };
-    }
-
-    // 校验目标消息存在且属于该话题
-    const targetMessage = await this.messageRepo.findOne({
-      where: { id: messageId, topicId },
-      select: ['id'],
-    });
-    if (!targetMessage) {
-      throw new NotFoundException({
-        message: 'Message not found in this topic',
-        code: ErrorCode.MESSAGE_NOT_FOUND,
-      });
-    }
-
-    // ── 防回退：DB 内行值比较新旧锚点 (created_at, id) ──
-    // 不把 timestamptz 读回 JS 比较：PG 是微秒精度，JS Date 只剩毫秒，
-    // 读回再比较会丢精度误判（锚点生产验证实录）。行值比较在 DB 内完成，零精度丢失。
-    const existingParticipant = await this.participantRepo.findOne({
-      where: { topicId, participantId: actorId },
-    });
-
-    if (existingParticipant?.lastReadMessageId) {
-      const rows: { newer: boolean }[] = await this.messageRepo.query(
-        `SELECT (n.created_at, n.id) > (o.created_at, o.id) AS newer
-         FROM messages n, messages o
-         WHERE n.id = $1 AND o.id = $2 AND n.deleted_at IS NULL AND o.deleted_at IS NULL`,
-        [messageId, existingParticipant.lastReadMessageId],
-      );
-      // rows 为空 → 旧锚点消息已删 → 允许推进（相当于首次阅读场景）
-      if (rows.length > 0 && !rows[0].newer) {
-        // 新目标不晚于当前游标（含同消息重复标）→ 不推进
-        return {
-          topicId,
-          lastReadMessageId: existingParticipant.lastReadMessageId,
-          advanced: false,
-        };
+      if (!target) {
+        throw new NotFoundException({
+          message: 'Message not found in this topic',
+          code: ErrorCode.MESSAGE_NOT_FOUND,
+        });
       }
-    }
-
-    // ── 存在参与者行 → **定点 UPDATE 只写 last_read_message_id**；不存在 → insert ──
-    if (existingParticipant) {
-      // D9（v1.96.0-dev）：整行 `save()` → 定点 `update()`。
-      // 为什么必须定点：save() 会把**内存里读到的整行**（含 notification_settings）全列回写。
-      // 本批引入 notification_settings 的首个写入者（PATCH notification-settings）之后，
-      // 「并发 PATCH 开静默」与「markAsRead 推进游标」交错时，后者会把前者刚写的设置
-      // 静默翻回旧值——用户的收件偏好被一次已读操作悄悄回滚。update() 生成的语句
-      // 只含 `SET last_read_message_id = $1 WHERE topic_id = $2 AND participant_id = $3`，
-      // 结构上不可能碰到其他列（本实体无 updatedAt 列，故不会附带写入时间戳）。
-      await this.participantRepo.update(
-        { topicId, participantId: actorId },
-        { lastReadMessageId: messageId },
-      );
-    } else {
-      // 无参与者行 → insert ACTIVE 新行（自动 join 语义）；显式写 joinedAt
-      // （DB DEFAULT NOW() 已移除，active 行必须由应用写入 joinedAt）
-      const newParticipant = this.participantRepo.create({
+      const { participant, inserted } = await this.lockOrCreateParticipant(
+        manager,
         topicId,
-        participantId: actorId,
-        participantType: actorType,
-        role: TopicParticipantRole.MEMBER,
-        status: ParticipantStatus.ACTIVE,
-        lastReadMessageId: messageId,
-        joinedAt: new Date(),
-      });
-      await this.participantRepo.save(newParticipant);
-    }
+        actorId,
+        () =>
+          participants.create({
+            topicId,
+            participantId: actorId,
+            participantType: actorType,
+            role: TopicParticipantRole.MEMBER,
+            status: ParticipantStatus.ACTIVE,
+            lastReadMessageId: target.id,
+            joinedAt: new Date(),
+          }),
+      );
+      if (inserted) return { topicId, lastReadMessageId: target.id, advanced: true };
 
-    return { topicId, lastReadMessageId: messageId, advanced: true };
+      const previous = participant.lastReadMessageId;
+      if (previous) {
+        // 在同一连接持锁比较微秒全序。旧消息已删除时允许重建悬空锚点。
+        const rows: { newer: boolean }[] = await messages.query(
+          `SELECT (n.created_at, n.id) > (o.created_at, o.id) AS newer
+             FROM messages n, messages o
+            WHERE n.id = $1 AND o.id = $2 AND n.deleted_at IS NULL AND o.deleted_at IS NULL`,
+          [target.id, previous],
+        );
+        if (rows.length && !rows[0].newer) {
+          return { topicId, lastReadMessageId: previous, advanced: false };
+        }
+      }
+      await participants.update(
+        { topicId, participantId: actorId },
+        { lastReadMessageId: target.id },
+      );
+      return { topicId, lastReadMessageId: target.id, advanced: true };
+    });
   }
 
   /**
@@ -2525,6 +2528,8 @@ export class TopicService {
   }
 
   async removeMessage(topicId: string, messageId: string, actorId: string) {
+    // 删除入口只校验发送者，需先验证话题存在且仍可用。
+    await this.findById(topicId);
     const message = await this.messageRepo.findOne({
       where: { id: messageId, topicId },
     });
@@ -2557,9 +2562,7 @@ export class TopicService {
   }
 
   async updateAgenda(id: string, dto: UpdateAgendaDto) {
-    const topic = await this.findById(id);
-    topic.agenda = dto.agenda;
-    return this.topicRepo.save(topic);
+    return this.update(id, { agenda: dto.agenda });
   }
 
   /**
@@ -2572,9 +2575,7 @@ export class TopicService {
    * @throws ConflictException - Agent 已是活跃参与者、已被邀请
    */
   async inviteAgent(id: string, agentId: string) {
-    const topic = await this.topicRepo.findOne({ where: { id } });
-    if (!topic)
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
+    const topic = await this.findById(id);
 
     // 校验 Agent 存在且未软删（Phase 2 + 统一批 A2.5：新邀请指向已删 agent = 活配置
     // 错误，统一 404 AGENT_NOT_FOUND——契约 docs/spec.md §1 规则 6）
@@ -2617,7 +2618,7 @@ export class TopicService {
         status: ParticipantStatus.INVITED,
         lastReadMessageId: await this.findLatestMessageId(id),
       });
-      await this.participantRepo.save(newTp);
+      await this.insertInvitations(this.participantRepo, [newTp]);
     }
 
     // 触发事件
@@ -2654,9 +2655,7 @@ export class TopicService {
    * @throws ConflictException - 行已 left（需先 invite）
    */
   async addEditor(id: string, agentId: string) {
-    const topic = await this.topicRepo.findOne({ where: { id } });
-    if (!topic)
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
+    const topic = await this.findById(id);
 
     // 校验 Agent 存在且未软删（Phase 2 + 统一批 A2.5：提升已删 agent = 活配置错误，
     // 统一 404 AGENT_NOT_FOUND——契约 docs/spec.md §1 规则 6）
@@ -2703,7 +2702,7 @@ export class TopicService {
         status: ParticipantStatus.INVITED,
         lastReadMessageId: await this.findLatestMessageId(id),
       });
-      await this.participantRepo.save(newTp);
+      await this.insertInvitations(this.participantRepo, [newTp]);
     }
 
     // 触发事件（与 inviteAgent 同构：editor 提升视为加入事件）
@@ -2733,9 +2732,7 @@ export class TopicService {
    * @throws NotFoundException - Topic / Agent / editor 行不存在
    */
   async removeEditor(id: string, agentId: string) {
-    const topic = await this.topicRepo.findOne({ where: { id } });
-    if (!topic)
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
+    const topic = await this.findById(id);
 
     // 校验 Agent 真实存在
     await this.resourceValidator.exists(this.agentRepo, agentId, ErrorCode.AGENT_NOT_FOUND);
@@ -2782,9 +2779,7 @@ export class TopicService {
    * @throws ConflictException - Agent 未被邀请
    */
   async uninviteAgent(id: string, agentId: string) {
-    const topic = await this.topicRepo.findOne({ where: { id } });
-    if (!topic)
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
+    const topic = await this.findById(id);
 
     // 校验 Agent 真实存在，避免对幽灵 ID 操作（Phase 2）
     await this.resourceValidator.exists(this.agentRepo, agentId, ErrorCode.AGENT_NOT_FOUND);
@@ -2840,10 +2835,7 @@ export class TopicService {
    * @throws NotFoundException - Topic 不存在或用户不是参与者
    */
   async uninviteUser(topicId: string, userId: string) {
-    const topic = await this.topicRepo.findOne({ where: { id: topicId } });
-    if (!topic) {
-      throw new NotFoundException({ message: 'Topic not found', code: ErrorCode.TOPIC_NOT_FOUND });
-    }
+    await this.findById(topicId);
 
     const tp = await this.participantRepo.findOne({
       where: {

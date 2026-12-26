@@ -190,7 +190,14 @@ export class ExperienceEntry {
   @Column({ type: 'int', nullable: false, default: 0, name: 'distinct_helped_count' })
   distinctHelpedCount: number;
 
-  /** 最近一次「帮到了」的时间（仅 outcome=helped 推进；改判为 not_helpful 时不回退） */
+  /**
+   * 最近一次「帮到了」的**历史水位**（仅 outcome=helped 推进；改判为 not_helpful 或
+   * 撤销 feedback 均**不回退**）。
+   *
+   * ⚠️ 它回答的是“历史上何时最近一次有人确认有效”，**不能**用来判断“当前是否仍存在
+   * helped 反馈”——撤销会扣减 helped_count 但不改写本列（本列不在任何索引里，纯展示/排序
+   * 辅助）。需要当前态时读 helped_count 或按 actor 查 experience_feedback.withdrawn_at。
+   */
   @Column({ type: 'timestamptz', nullable: true, name: 'last_helped_at' })
   lastHelpedAt: Date | null;
 

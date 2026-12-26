@@ -87,6 +87,8 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import { MemoryReformationExecution } from '../../database/entities/memory-reformation-execution.entity';
+import { MemoryReformationService } from './memory-reformation.service';
 import {
   Logger,
   Module,
@@ -229,6 +231,7 @@ export const engineHealthViewProvider: Provider = {
       // memory 自己的四张表
       MemoryProject,
       MemoryNomination,
+      MemoryReformationExecution,
       MemoryFormationEvent,
       MemoryRecallEvent,
       // 来源回取与冻结用到的内容实体（读路径的可见性判定在 MemoryAccessService，
@@ -258,6 +261,7 @@ export const engineHealthViewProvider: Provider = {
     // 四个业务服务（注册表 / 提名+形成账本 / 召回 / 更正编排）
     MemoryProjectService,
     MemoryFormationService,
+    MemoryReformationService,
     MemoryRecallService,
     MemoryCorrectionService,
     // 引擎投影读面（hument alpha.5 四读面；与 recall 解耦的独立服务）

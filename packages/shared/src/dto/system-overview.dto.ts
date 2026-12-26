@@ -72,13 +72,13 @@ export interface InjectionOverview {
 export interface SystemOverview {
   /** 服务器生成时间（ISO 8601），便于判断数据新鲜度 */
   generatedAt: string;
-  runners: {
+  runners?: {
     total: number;
     online: number;
     offline: number;
     items: RunnerOverviewItem[];
   };
-  seats: {
+  seats?: {
     total: number;
     /** runner_id IS NULL 的座位数（待认领/离线） */
     unbound: number;
@@ -107,7 +107,7 @@ export interface SystemOverview {
     avgResponseTimeMs: number | null;
   };
   /** 圆桌注入可观测（埋点批；采样窗口语义见 InjectionOverview 注释） */
-  injection: InjectionOverview;
+  injection?: InjectionOverview;
   /** SSE /events/stream 进程内活跃连接数（SseService gauge，瞬时值） */
   sse: {
     activeConnections: number;

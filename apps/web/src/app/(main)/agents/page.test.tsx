@@ -2,7 +2,7 @@
  * agents/page.test.tsx — Agent 列表页删除确认弹窗影响面提示契约测试（统一批 B，A3-2 前端）。
  *
  * 覆盖四条产品细则：
- * ① seatCount > 0 → 追加「圆桌座位不会自动释放…」提示
+ * ① 即使旧响应返回 seatCount 也不展示圆桌信息
  * ② openTaskCount > 0 → 追加「未完成任务不会自动改派」提示
  * ③ 四项全 0 → 简化文案（不展示"0 条"冗余列表）
  * ④ 接口失败 → 回退现文案，不阻塞删除（提示是增强不是门禁）
@@ -118,26 +118,19 @@ describe('AgentsPage 删除确认弹窗（统一批 B 影响面提示）', () =>
     mockDelete.mockResolvedValue(undefined);
   });
 
-  it('① seatCount > 0 → 原文案 + 追加「圆桌座位不会自动释放」提示', async () => {
+  it('① 仅有历史座位时不提示圆桌信息', async () => {
     await openDeleteDialog({
       openTaskCount: 0,
-      messageCount: 10,
-      topicCount: 3,
+      messageCount: 0,
+      topicCount: 0,
       seatCount: 2,
     });
-
-    // 追加座位提示（impact 查询异步 resolve 后渲染）
     expect(
       await screen.findByText(
-        'Roundtable seats are not auto-released; this Agent cannot speak after deletion',
+        'This Agent has no associated data. Its API Key will be revoked immediately. This action is irreversible.',
       ),
     ).toBeInTheDocument();
-    // 非全 0 → 原文案保留
-    expect(
-      screen.getByText('This action is irreversible. Are you sure you want to delete this Agent?'),
-    ).toBeInTheDocument();
-    // 无任务提示（openTaskCount=0 不追加）
-    expect(screen.queryByText('Open tasks are not auto-reassigned')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Roundtable seats/)).not.toBeInTheDocument();
   });
 
   it('② openTaskCount > 0 → 原文案 + 追加「未完成任务不会自动改派」提示', async () => {

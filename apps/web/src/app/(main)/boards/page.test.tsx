@@ -349,3 +349,58 @@ it('board delete failure keeps confirmation and retries', async () => {
   );
   expect(mockDelete).toHaveBeenCalledTimes(2);
 });
+
+// ── description 乐观锁载荷（reviewer 终审回归）────────────────────────────────
+// 后端要求 description 与 expectedDescriptionHash 成对出现（仅 hash → 400）。列表页编辑
+// 表单必须在"用户实际改动 description"时才成对提交；仅改 name/visibility 时两键都不发。
+describe('BoardsPage description 写载荷成对性', () => {
+  it('description=null 的看板仅改 name：payload 不含 description/expectedDescriptionHash', async () => {
+    mockGetById.mockResolvedValue({ ...BOARD, description: null, descriptionHash: 'hash-null' });
+    mockUpdate.mockResolvedValue({});
+    renderPage();
+    await screen.findByText('看板一');
+
+    fireEvent.click(
+      within(screen.getByRole('link', { name: /看板一/ })).getByRole('button', {
+        name: 'common.edit',
+      }),
+    );
+    fireEvent.change(await screen.findByDisplayValue('看板一'), {
+      target: { value: 'Renamed board' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    const payload = mockUpdate.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload).toEqual({ name: 'Renamed board', visibility: 'open' });
+    expect(payload).not.toHaveProperty('description');
+    expect(payload).not.toHaveProperty('expectedDescriptionHash');
+  });
+
+  it('清空已有 description：发送空串 + 打开表单时快照的旧 hash', async () => {
+    mockGetById.mockResolvedValue({
+      ...BOARD,
+      description: 'Original legend',
+      descriptionHash: 'hash-old',
+    });
+    mockUpdate.mockResolvedValue({});
+    renderPage();
+    await screen.findByText('看板一');
+
+    fireEvent.click(
+      within(screen.getByRole('link', { name: /看板一/ })).getByRole('button', {
+        name: 'common.edit',
+      }),
+    );
+    fireEvent.change(await screen.findByDisplayValue('Original legend'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockUpdate).toHaveBeenCalledWith('b-1', {
+      name: '看板一',
+      description: '',
+      expectedDescriptionHash: 'hash-old',
+      visibility: 'open',
+    });
+  });
+});

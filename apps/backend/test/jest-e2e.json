@@ -6,6 +6,11 @@
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
   },
+  "moduleNameMapper": {
+    "^@agent-chamber/(shared|roundtable-protocol|remote-protocol)$": "<rootDir>/../../../packages/$1/src/index.ts",
+    "^@agent-chamber/automcp$": "<rootDir>/../../../packages/automcp/src/index.ts"
+  },
+  "globalSetup": "<rootDir>/require-db.guard.ts",
   "maxWorkers": 2,
   "workerIdleMemoryLimit": "1.5GB"
 }

@@ -72,6 +72,8 @@ export interface JSONSchema {
   required?: string[];
   /** 枚举值 */
   enum?: unknown[];
+  /** 字符串格式约束，包含 REST 接受的逗号分隔列表。 */
+  pattern?: string;
   /** 是否可空 */
   nullable?: boolean;
   /** 描述 */
@@ -109,6 +111,8 @@ export interface JSONSchema {
   oneOf?: JSONSchema[];
   /** 组合 schema：任一匹配（透传自 OpenAPI，分支已递归转换） */
   anyOf?: JSONSchema[];
+  /** 组合 schema：取反（Draft-07；手写 custom tool 精确表达互斥分支时使用） */
+  not?: JSONSchema;
 }
 
 /** 安全要求 */
@@ -209,6 +213,8 @@ export interface ParamLocation {
   in: 'path' | 'query' | 'body';
   /** 原始参数名（用于构造 HTTP 请求） */
   name: string;
+  /** 仅标识整个请求体的包装参数。具名对象属性（包括 body）不设置此标记。 */
+  wholeBody?: true;
 }
 
 /** Tool 映射结果：包含 tool 定义 + 原始 operation + 参数位置映射 */
@@ -296,12 +302,16 @@ export interface ToolCallResult {
   content: Array<{ type: 'text'; text: string }>;
   isError?: boolean;
   /**
-   * 结构化内容（可选，MCP 2025-06-18 协议引入）
+   * 结构化内容（可选，MCP 2025-06-18 引入；handler 输入允许任意 JSON 原值）
    *
-   * v1.66 新契约：JSON 成功响应由框架层（McpServer.withStructuredContent）收敛为
-   * 单载荷——structuredContent 是唯一数据，content 降为 `[{ type:'text',
-   * text:'[structured]' }]` 占位；handler 显式设置时框架层尊重不覆盖（逃生门），
-   * isError 错误信封原样不动（text + structuredContent 双发保留）。
+   * 框架统一出口按 Mcp-Content-Format 选择格式，与协议协商独立：缺省/text 将完整
+   * 数据恢复到 content 并删除本字段；显式 structured 的 wire 根必须是对象，原生
+   * 对象保根，数组/scalar/null 统一包装 {result:value}。消费者只在已知工具原始根
+   * 为非对象时解包 result，不能对原生含 result 字段的对象盲解包。
+   *
+   * handler 自填本字段也须归一化；去重在包装前按完整 JSON 深等价比较，保留独立
+   * 文本与数据。isError 始终无损 text 化（包括 structured-only 错误），无本字段。
+   * 详见 docs/integrations/automcp.md §5.2 与 server/mcp-server.ts 的统一出口。
    */
   structuredContent?: unknown;
 }

@@ -102,7 +102,7 @@
  * 出口用内存 fake（**不联网**）：`NOTIFY_PROVIDER_LIST` 整体替换，记录出境面并返回可控终态。
  * 真实飞书叶子的 HTTP 行为由 `feishu.notify-provider.spec.ts`（mock fetch）覆盖。
  *
- * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整套降级跳过；清理**按
+ * 环境：本地开发库 chamber-postgres（8744），PG 不可达时整支套件在收集期报 skipped；清理**按
  * `recipient = RECIPIENT` 精确删投递行**（RECIPIENT 带 RUN 后缀且是本套件唯一收件人 ⇒ 摘要行
  * 也覆盖得到——摘要正文里没有任何 RUN 文本，靠正文特征删不掉）。
  */
@@ -171,15 +171,8 @@ import {
   type NotifyProvider,
   type RenderedNotification,
 } from '../src/modules/notifications/notify-provider.interface';
-
-/** 本地开发库连接（与既有真 PG 套件的 TEST_DB_* 覆盖约定一致） */
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
 /** 本套件自用 JWT 密钥（不读 env，避免污染同 worker 内其他套件） */
 const JWT_SECRET = 'notifications-pipeline-e2e-secret';
@@ -369,21 +362,18 @@ interface DeliveryRow {
   channel: string;
 }
 
-describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + 真实编排器', () => {
+describeDb('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + 真实编排器', () => {
   let app: INestApplication;
   let ds: DataSource;
   let orchestrator: NotifyOrchestrator;
   let eventService: EventService;
-  let dbAvailable = false;
 
   /** owner 的 actorId（自回声用例的对照锚点） */
   let ownerActorId: string;
   /** agent A：看板创建者（对任务有 write）——发起一切任务操作 */
   let agentAId: string;
-  let agentAKey: string;
   /** agent B：被指派人（只需存在且未软删） */
   let agentBId: string;
-  let agentBKey: string;
   /** 一个与本操作者无关的 actor（topic「他人发言」的发送者） */
   let otherActorId: string;
   /** **第二个候选用户**（有绑定、偏好与 owner 相反：关 `task_done`）——多用户端到端用 */
@@ -655,7 +645,8 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
     const space = await ds.getRepository(DocSpace).save(
       ds.getRepository(DocSpace).create({
         name: spaceName,
-        slug: `ntfp-space-${RUN}`,
+        // Every scenario owns its space until suite teardown, including soft-delete cases.
+        slug: `ntfp-space-${RUN}-${label}`,
         creatorId: agentAId,
       }),
     );
@@ -683,9 +674,13 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
 
   // ─── 断言助手 ───────────────────────────────────────────────────
 
-  /** 按深链尾段（资源 id）筛出该资源的所有出境通知 */
+  /** 任务使用看板查询参数，话题和文档使用末段路径。删除通知无链接，另按事件核对。 */
   function sentFor(resourceId: string): RenderedNotification[] {
-    return fakeProvider.sent.filter((n) => n.link !== null && n.link.endsWith(`/${resourceId}`));
+    return fakeProvider.sent.filter(({ link }) => {
+      if (!link) return false;
+      const url = new URL(link);
+      return (url.searchParams.get('taskId') ?? url.pathname.split('/').pop()) === resourceId;
+    });
   }
 
   /** L2 超额摘要（category='digest'） */
@@ -745,14 +740,7 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
       synchronize: false,
       logging: false,
     });
-    try {
-      await ds.initialize();
-    } catch (err) {
-      console.warn(
-        `[notifications-pipeline e2e] PG unavailable, suite skipped: ${(err as Error).message}`,
-      );
-      return;
-    }
+    await ds.initialize();
 
     // 表必须在（S2 迁移链产物）——缺表即环境未跑迁移，显式失败而非静默跳过
     const tables = (await ds.query(
@@ -790,10 +778,8 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
 
     const agentA = await createAgent('a');
     agentAId = agentA.id;
-    agentAKey = agentA.rawKey;
     const agentB = await createAgent('b');
     agentBId = agentB.id;
-    agentBKey = agentB.rawKey;
 
     // 外部人类 + 其名下的 agent（任务的**操作者**；见 `foreignAgentId` 的注释）
     const foreignOwnerActor = await ds.getRepository(Actor).save(
@@ -863,8 +849,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
       [secondUserId, SECOND_RECIPIENT],
     );
 
-    dbAvailable = true;
-
     const moduleRef = await Test.createTestingModule({ imports: [PipelineE2eModule] })
       // 出口整体换成内存 fake（**不联网**）——事件链路与直发链路共用这个 token
       .overrideProvider(NOTIFY_PROVIDER_LIST)
@@ -883,7 +867,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   }, 180000);
 
   afterAll(async () => {
-    if (!dbAvailable) return;
     if (app) await app.close();
     // 一律 try/catch：一条 FK 报错不得吞掉后续清理
     const sweep = async (label: string, run: () => Promise<unknown>) => {
@@ -974,7 +957,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   }, 90000);
 
   beforeEach(() => {
-    if (!dbAvailable) return;
     fakeProvider.reset();
     resetOrchestratorState();
   });
@@ -984,8 +966,7 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('① 真 update 到 done ⇒ 投 [完工] + 落一行 task_done/success 且 event_id 指向那次 TASK_UPDATE', async () => {
-    if (!dbAvailable) return;
-    const { taskId } = await createBoardChain('done-real');
+    const { taskId, boardId } = await createBoardChain('done-real');
 
     await req().patch(`/tasks/${taskId}`).send({ status: TaskStatus.DONE }).expect(200);
 
@@ -993,7 +974,7 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
     const [notification] = sentFor(taskId);
     expect(notification.category).toBe(NOTIFY_CATEGORY.TASK_DONE);
     expect(notification.title).toBe(`[完工] Ntfp Task ${RUN} done-real`);
-    expect(notification.link).toBe(`${WEB_BASE}/tasks/${taskId}`);
+    expect(notification.link).toBe(`${WEB_BASE}/boards/${boardId}?taskId=${taskId}`);
     expect(notification.recipient).toBe(RECIPIENT);
 
     // 终态落库：category/status/attempts/channel 与"事件链路必须带 eventId"的约定
@@ -1019,7 +1000,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('② 改已完成任务的描述（patchDescription 无跃迁载荷）⇒ 落 task_updated，**绝不落 task_done**', async () => {
-    if (!dbAvailable) return;
     const { listId } = await createBoardChain('patch-desc');
     const taskId = await createTask(listId, 'patch-desc-done', {
       status: TaskStatus.DONE,
@@ -1042,7 +1022,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   });
 
   it('③ 同上事件在 `task_updated` 类别关闭时**完全不投**（类别开关的"关"侧）', async () => {
-    if (!dbAvailable) return;
     const { listId } = await createBoardChain('patch-desc-off');
     const taskId = await createTask(listId, 'patch-desc-off-done', {
       status: TaskStatus.DONE,
@@ -1075,8 +1054,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('④ 类别开关：关闭的 token 静默不投、开启的 token 投（doc_created 两侧 + doc_moved 关闭侧）', async () => {
-    if (!dbAvailable) return;
-
     // 关：doc_created 不在白名单 ⇒ 不投、不落表
     // ⚠️ `settle()` 必须在 `withSettings` **内部**：`await emit()` 返回时 handler 还没跑
     //    （setImmediate），此时还原白名单会让"关"侧静默失效——本用例第一版就栽在这。
@@ -1109,7 +1086,7 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
     const [notification] = sentFor(on.docId);
     expect(notification.category).toBe(NOTIFY_CATEGORY.DOC_CREATED);
     expect(notification.title).toBe(`[新文档] ${on.path}`);
-    expect(notification.link).toBe(`${WEB_BASE}/docs/${on.docId}`);
+    expect(notification.link).toBe(`${WEB_BASE}/docs/${on.spaceId}/${on.docId}`);
     expect((await waitForDeliveryRows(onEvent))[0]).toMatchObject({
       category: NOTIFY_CATEGORY.DOC_CREATED,
       status: 'success',
@@ -1139,7 +1116,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑤ L1 per-resource：同一 task 两次 done 跃迁 ⇒ 只投 1 条（窗口命中不落表）', async () => {
-    if (!dbAvailable) return;
     const { taskId } = await createBoardChain('l1');
 
     // 第一次跃迁：投
@@ -1178,8 +1154,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑥ L2 全局闸：额度收到 2、发 4 条事件 ⇒ 2 条直发 + 1 条摘要（文案 + 根链接 + 不占额度）', async () => {
-    if (!dbAvailable) return;
-
     // 4 个**不同资源**（同资源会被 L1 先压掉，L2 就测不到了）
     const chains = await Promise.all([
       createBoardChain('l2-1'),
@@ -1254,7 +1228,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑦ 自回声：owner actor 触发的事件不投、不落表（对照：owner 真的被解析出来了）', async () => {
-    if (!dbAvailable) return;
     const { taskId } = await createBoardChain('self-echo');
 
     const eventId = await emit({
@@ -1303,7 +1276,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑧ topic：owner 是 active 参与者 + 他人发消息 ⇒ 投 [话题]（标题/摘要/深链）', async () => {
-    if (!dbAvailable) return;
     const thread = await createTopicThread('active', {
       ownerStatus: ParticipantStatus.ACTIVE,
       content: `ntfp hello ${RUN}`,
@@ -1333,7 +1305,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   });
 
   it('⑨ topic：owner 在该话题是 left（非 active）⇒ 不投、不落表', async () => {
-    if (!dbAvailable) return;
     const thread = await createTopicThread('left', { ownerStatus: ParticipantStatus.LEFT });
 
     const eventId = await emit({
@@ -1352,7 +1323,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   });
 
   it('⑩ topic：payload.type === system ⇒ 不投（机器噪音不是"有人说话"）', async () => {
-    if (!dbAvailable) return;
     const thread = await createTopicThread('system', {
       ownerStatus: ParticipantStatus.ACTIVE,
       messageType: MessageType.SYSTEM,
@@ -1378,8 +1348,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑪ assign 两入口：POST /tasks/:id/assign 与 PATCH {assigneeId} 各投一条 [指派]', async () => {
-    if (!dbAvailable) return;
-
     // 入口一：POST /tasks/:id/assign（assign() 只发 TASK_ASSIGNED，无 L1 竞争）
     const viaEndpoint = await createBoardChain('assign-endpoint');
     await req()
@@ -1429,8 +1397,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑫ doc 纯重切短路：DOC_UPDATED + rechunked=true ⇒ 不投；普通 DOC_UPDATED ⇒ 投 [文档更新]', async () => {
-    if (!dbAvailable) return;
-
     // 短路侧：内容没变的纯重切通知它只是噪音
     const rechunked = await createDoc('rechunked');
     const shortCircuitEvent = await emit({
@@ -1468,7 +1434,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑬ doc_deleted 整空间删除：doc 行与 space 行同批软删 ⇒ 空间名仍取到（不是 `?`）', async () => {
-    if (!dbAvailable) return;
     const { docId, path, title, spaceId, spaceName } = await createDoc('space-delete');
 
     // 复刻 `docspace.service.ts` `remove()` 的**真实时序**：同一事务里先软删空间内全部 doc、
@@ -1487,8 +1452,12 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
       payload: { spaceId, docId, path, title },
     });
 
-    await waitFor(() => sentFor(docId).length >= 1, 'doc_deleted (space soft-deleted) delivery');
-    const [notification] = sentFor(docId);
+    await waitFor(
+      () => fakeProvider.sent.some((item) => item.eventId === eventId),
+      'doc_deleted (space soft-deleted) delivery',
+    );
+    const [notification] = fakeProvider.sent.filter((item) => item.eventId === eventId);
+    expect(notification.link).toBeNull();
     expect(notification.category).toBe(NOTIFY_CATEGORY.DOC_DELETED);
     expect(notification.title).toBe(`[文档删除] ${path}`);
     // 关键断言：渲染层若退回**不带 `withDeleted`** 的查询，真 PG 会因 `@DeleteDateColumn`
@@ -1505,8 +1474,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑰ system_alert：sendSystemAlert 走真库 ⇒ 真终态行（event_id=null）+ 固定运维页深链', async () => {
-    if (!dbAvailable) return;
-
     // ① 收件人 = **admin 账号**（不是本套件的 owner）。唯一索引 `idx_unique_admin` 决定
     //    "不能建第二个 admin" ⇒ 库里已有就复用，没有才补种（补种行 afterAll 按 id 删）。
     const admins = (await ds.query(
@@ -1638,8 +1605,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑱ admin_soft_deleted：真软删 admin 的 actor ⇒ 断态可命中、零出境、零新增行（finally 还原）', async () => {
-    if (!dbAvailable) return;
-
     // ① 取得唯一 admin（`idx_unique_admin` 只允许一个）。没有才补种；**不新建第二个 admin**。
     const admins = (await ds.query(
       `SELECT u.id, a.deleted_at AS "deletedAt"
@@ -1729,7 +1694,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   // ══════════════════════════════════════════════════════════════════
 
   it('⑮ 多用户各自偏好：同一事件 owner 收、第二个人不收（他关掉了 task_done）', async () => {
-    if (!dbAvailable) return;
     const { boardId, taskId } = await createBoardChain('multi-pref');
     // ⚠️ 第二个人必须**也进这张看板的成员表**：否则"他没收到"是被**注意力层**挡掉的
     // （open 看板人人可读，但只有成员/creator/被指派者才该被打扰），那就不是在测偏好层了。
@@ -1753,7 +1717,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   });
 
   it('⑯ 逐用户 L1 / L2：同一个话题两人都开 ⇒ **各收一条、各发各的地址**（窗口不互相压制）', async () => {
-    if (!dbAvailable) return;
     const thread = await createTopicThread('multi-topic', {
       ownerStatus: ParticipantStatus.ACTIVE,
     });
@@ -1790,7 +1753,6 @@ describe('Notifications 事件 → 投递贯通 — 真实 PG + 真实 HTTP + �
   });
 
   it('⑭ 终态不变量：本套件写下的每一行 status ∈ {success, failed} 且 attempts ≥ 1', async () => {
-    if (!dbAvailable) return;
     const rows = (await ds.query(
       `SELECT status, attempts FROM notification_deliveries WHERE recipient = $1`,
       [RECIPIENT],

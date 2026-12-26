@@ -1,22 +1,30 @@
 /**
  * =============================================================================
- * AGENT-HOOK | 修改本文件前必读
+ * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [设计文档]
- *   - 主文档: .kimi/plans/miss-martian-polaris-superboy.md §Step 6
- *   - 补充: .kimi/plans/miss-martian-polaris-superboy.md §运行模式
+ * [功能概念]
+ *   - MCP 启动期 OpenAPI 装配与 HTTP 行为
  *
- * [踩坑索引] -
+ * [代码职责]
+ *   - 使用真实 parser/mapper/HTTP 验证新实例读取当前 spec，不要求运行时热刷新
  *
- * [铁律关联] #7(编译优先) #11(注释强制)
+ * [权威文档]
+ *   - 主文档: docs/integrations/automcp.md §5.2 — 内容格式与协议协商
  *
- * [详细踩坑]（最多 5 条最近/最严重的，LRU 淘汰）
- *   -
+ * [关键不变量]
+ *   - 协议版本不代表应用消费能力；缺省完整 text、显式 structured、错误可读且不丢数据
+ *   - JSON 请求体只接受 UTF-8：非法字节 → 400 invalid_utf8；显式其它 charset →
+ *     415 unsupported_charset（真实 raw bytes 用例，见 server/json-body.ts）
  *
- * [修改检查]（固定模板，不逐文件定制）
- *   □ 已读 [设计文档] 确认修改符合设计意图
- *   □ 如果设计文档已过时，同步更新文档（铁律 #11）
- *   □ 如需修复 bug，先执行完整的根因分析流程（影响面评估 → 测试覆盖 → 验证）
+ * [关联代码]
+ *   - serve-runner.ts / parser/openapi-parser.ts / server/mcp-server.ts
+ *   - server/json-body.ts — 请求体上限与 UTF-8 校验的唯一实现
+ *
+ * [修改检查]
+ *   □ 已读 [权威文档]，确认修改符合设计意图
+ *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
+ *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
+ *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
 
@@ -24,8 +32,9 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import http from 'http';
+import { gzipSync } from 'zlib';
 import axios from 'axios';
-import { resolveSurface, runServe } from './serve-runner';
+import { resolveFullProfilePath, resolveSurface, runServe } from './serve-runner';
 import { loadProfile } from './profile/profile-loader';
 import type { ServeOptions } from './types';
 
@@ -47,6 +56,84 @@ function makeOptions(
 }
 
 describe('runServe', () => {
+  it('同一真实 HTTP spec URL 重启后读取新 description，profile 元数据不覆盖工具文案', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'automcp-description-restart-'));
+    const profilePath = path.join(tmpDir, 'description.json');
+    const profileDescription = 'PROFILE_METADATA_MUST_NOT_REPLACE_OPERATION';
+    fs.writeFileSync(
+      profilePath,
+      JSON.stringify({ name: 'description', description: profileDescription }),
+    );
+
+    /** 同一 owned URL 的内容随阶段变化，真正 dereference 必须每次重新 GET。 */
+    let description = 'DESCRIPTION_A';
+    const gets: string[] = [];
+    const specServer = http.createServer((req, res) => {
+      if (req.method !== 'GET' || req.url !== '/openapi.json') {
+        res.writeHead(404).end();
+        return;
+      }
+      gets.push(description);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          openapi: '3.0.0',
+          info: { title: 'description-restart', version: '1.0.0' },
+          paths: {
+            '/descriptions': {
+              get: {
+                operationId: 'DescriptionController_read',
+                summary: 'Read current description',
+                description,
+                responses: { '200': { description: 'ok' } },
+              },
+            },
+          },
+        }),
+      );
+    });
+    let active: Awaited<ReturnType<typeof runServe>> | undefined;
+    try {
+      await new Promise<void>((resolve) => specServer.listen(0, '127.0.0.1', resolve));
+      const address = specServer.address();
+      if (address === null || typeof address === 'string') throw new Error('No owned spec port');
+      const spec = `http://127.0.0.1:${address.port}/openapi.json`;
+
+      for (const current of ['DESCRIPTION_A', 'DESCRIPTION_B']) {
+        description = current;
+        active = await runServe(
+          makeOptions(spec, { profilePath, baseUrl: 'http://127.0.0.1:1', port: 0 }),
+        );
+        const response = await axios.post(
+          `${active.url}/mcp`,
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/list',
+          },
+          { timeout: 5_000 },
+        );
+        const tools = response.data.result.tools as Array<{ name: string; description: string }>;
+        expect(tools).toHaveLength(1);
+        expect(tools[0].name).toBe('description_controller_read');
+        expect(tools[0].description).toContain(current);
+        expect(tools[0].description).not.toContain(profileDescription);
+        expect(tools[0].description).not.toContain(
+          current === 'DESCRIPTION_A' ? 'DESCRIPTION_B' : 'DESCRIPTION_A',
+        );
+        await active.stop();
+        active = undefined;
+      }
+      expect(gets).toEqual(['DESCRIPTION_A', 'DESCRIPTION_B']);
+    } finally {
+      await active?.stop();
+      await new Promise<void>((resolve, reject) =>
+        specServer.close((error) => (error ? reject(error) : resolve())),
+      );
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   describe('本地 fixture spec 正常启动', () => {
     it('should start server and return toolCount > 0', async () => {
       const result = await runServe(
@@ -592,6 +679,339 @@ describe('runServe', () => {
       await result.stop();
     });
   });
+
+  describe('JSON 请求体 UTF-8 严格校验（真实 HTTP raw bytes）', () => {
+    /** 原始 HTTP 响应快照 */
+    interface RawResponse {
+      status: number;
+      headers: http.IncomingHttpHeaders;
+      body: string;
+    }
+
+    /**
+     * 直接发送原始字节到 /mcp（不经 axios 的字符串编码，才能构造非法 UTF-8）
+     *
+     * @param url - server URL
+     * @param payload - 原始请求体字节
+     * @param contentType - Content-Type 头（含 charset 时验证 415）
+     * @param extraHeaders - 其它头（如 Content-Encoding）
+     * @returns 状态码 / 头 / 文本响应体
+     */
+    function postRawBuffer(
+      url: string,
+      payload: Buffer,
+      contentType: string,
+      extraHeaders: Record<string, string> = {},
+    ): Promise<RawResponse> {
+      const target = new URL(`${url}/mcp`);
+      return new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: target.pathname,
+            method: 'POST',
+            headers: {
+              'Content-Type': contentType,
+              'Content-Length': payload.length,
+              ...extraHeaders,
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(chunk));
+            res.on('end', () => {
+              resolve({
+                status: res.statusCode ?? 0,
+                headers: res.headers,
+                body: Buffer.concat(chunks).toString('utf8'),
+              });
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end(payload);
+      });
+    }
+
+    /**
+     * GBK 编码的 JSON-RPC 请求体（含 `你好` 的 GBK 字节 C4 E3 BA C3）
+     *
+     * @returns 原始请求体
+     */
+    function gbkJsonRpcBytes(): Buffer {
+      return Buffer.concat([
+        Buffer.from(
+          '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"text":"',
+          'ascii',
+        ),
+        Buffer.from([0xc4, 0xe3, 0xba, 0xc3]),
+        Buffer.from('"}}', 'ascii'),
+      ]);
+    }
+
+    it('无 charset 的 GBK 字节 → 400 JSON-RPC invalid_utf8 / id null（无 HTML、无 stack）', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        const res = await postRawBuffer(result.url, gbkJsonRpcBytes(), 'application/json');
+
+        expect(res.status).toBe(400);
+        expect(String(res.headers['content-type'])).toContain('application/json');
+        const payload = JSON.parse(res.body) as {
+          jsonrpc: string;
+          id: null;
+          error: {
+            code: number;
+            message: string;
+            data: { reason: string; expectedEncoding: string };
+          };
+        };
+        expect(payload.jsonrpc).toBe('2.0');
+        expect(payload.id).toBeNull();
+        expect(payload.error.code).toBe(-32700);
+        expect(payload.error.data).toEqual({
+          reason: 'invalid_utf8',
+          expectedEncoding: 'utf-8',
+        });
+        expect(payload.error.message).toContain('Re-encode the actual bytes as UTF-8');
+        // 拒绝必须是 JSON-RPC 信封：不得退回 Express HTML 错误页或带 stack
+        expect(res.body).not.toContain('<html');
+        expect(res.body).not.toContain('stack');
+        expect(res.body).not.toContain('at ');
+      } finally {
+        await result.stop();
+      }
+    });
+
+    it('显式 charset=gbk → 415 unsupported_charset（即使字节是合法 UTF-8）', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        const res = await postRawBuffer(
+          result.url,
+          Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }), 'utf8'),
+          'application/json; charset=gbk',
+        );
+
+        expect(res.status).toBe(415);
+        const payload = JSON.parse(res.body) as {
+          id: null;
+          error: { code: number; data: { reason: string; expectedEncoding: string } };
+        };
+        expect(payload.id).toBeNull();
+        expect(payload.error.code).toBe(-32700);
+        expect(payload.error.data).toEqual({
+          reason: 'unsupported_charset',
+          expectedEncoding: 'utf-8',
+        });
+        expect(res.body).not.toContain('<html');
+      } finally {
+        await result.stop();
+      }
+    });
+
+    it('显式 charset=utf8（非精确 utf-8）→ 415，且文案给出「只改声明」的双分支指引', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        // 合法 UTF-8 字节 + 错误声明（utf8 在 body-parser 前置门即 415）：
+        // 此时不应引导"重新编码"，而应先纠正声明（utf8 -> utf-8）
+        const res = await postRawBuffer(
+          result.url,
+          Buffer.from(
+            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { note: '中文' } }),
+            'utf8',
+          ),
+          'application/json; charset=utf8',
+        );
+
+        expect(res.status).toBe(415);
+        const payload = JSON.parse(res.body) as {
+          id: null;
+          error: {
+            code: number;
+            message: string;
+            data: { reason: string; expectedEncoding: string };
+          };
+        };
+        expect(payload.id).toBeNull();
+        expect(payload.error.code).toBe(-32700);
+        expect(payload.error.data).toEqual({
+          reason: 'unsupported_charset',
+          expectedEncoding: 'utf-8',
+        });
+        expect(payload.error.message).toContain('utf8 -> utf-8');
+        expect(payload.error.message).toContain('correct only the declared charset');
+        expect(payload.error.message).toContain('otherwise re-encode the actual bytes');
+      } finally {
+        await result.stop();
+      }
+    });
+
+    it('显式 charset=utf-16le → 415 unsupported_charset', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        const res = await postRawBuffer(
+          result.url,
+          Buffer.from(
+            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+            'utf16le',
+          ),
+          'application/json; charset=utf-16le',
+        );
+
+        expect(res.status).toBe(415);
+        expect(
+          (JSON.parse(res.body) as { error: { data: { reason: string } } }).error.data.reason,
+        ).toBe('unsupported_charset');
+      } finally {
+        await result.stop();
+      }
+    });
+
+    it('合法 UTF-8（含中文 params）仍 200 并正常返回 tools/list', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        const res = await postRawBuffer(
+          result.url,
+          Buffer.from(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: 7,
+              method: 'tools/list',
+              params: { note: '中文 Emoji 😀' },
+            }),
+            'utf8',
+          ),
+          'application/json',
+        );
+
+        expect(res.status).toBe(200);
+        const payload = JSON.parse(res.body) as {
+          id: number;
+          result: { tools: Array<{ name: string }> };
+        };
+        expect(payload.id).toBe(7);
+        expect(payload.result.tools).toHaveLength(2);
+      } finally {
+        await result.stop();
+      }
+    });
+
+    it('gzip 压缩的合法 UTF-8（中文 tools/list）→ 200 且 id 正确', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        // 与 gzip 负例配对：证明校验发生在解压之后，且不会误伤压缩的正常请求
+        const res = await postRawBuffer(
+          result.url,
+          gzipSync(
+            Buffer.from(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: 42,
+                method: 'tools/list',
+                params: { note: '中文 Emoji 😀 gzip' },
+              }),
+              'utf8',
+            ),
+          ),
+          'application/json',
+          { 'Content-Encoding': 'gzip' },
+        );
+
+        expect(res.status).toBe(200);
+        const payload = JSON.parse(res.body) as {
+          id: number;
+          result: { tools: Array<{ name: string }> };
+        };
+        expect(payload.id).toBe(42);
+        expect(payload.result.tools).toHaveLength(2);
+      } finally {
+        await result.stop();
+      }
+    });
+
+    it('gzip 压缩的 GBK JSON-RPC → 400 invalid_utf8（解压后判定）', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        const res = await postRawBuffer(
+          result.url,
+          gzipSync(gbkJsonRpcBytes()),
+          'application/json',
+          { 'Content-Encoding': 'gzip' },
+        );
+
+        expect(res.status).toBe(400);
+        const payload = JSON.parse(res.body) as {
+          id: null;
+          error: {
+            code: number;
+            data: { reason: string; expectedEncoding: string };
+          };
+        };
+        expect(payload.id).toBeNull();
+        expect(payload.error.code).toBe(-32700);
+        expect(payload.error.data).toEqual({
+          reason: 'invalid_utf8',
+          expectedEncoding: 'utf-8',
+        });
+      } finally {
+        await result.stop();
+      }
+    });
+
+    it('不支持的 Content-Encoding: br → 保持原有错误形态，不转成 charset JSON-RPC 错误', async () => {
+      const result = await runServe(
+        makeOptions(path.join(fixturesDir, 'openapi3-minimal.json')),
+      );
+
+      try {
+        // body-parser 对未知压缩编码抛 415 type=encoding.unsupported（与 charset 无关）。
+        // 归一中间件只能按 type 接管，这里必须走 Express 既有错误形态：既不是 JSON-RPC
+        // 信封，也不得出现 charset/invalid_utf8 的固定文案。
+        const res = await postRawBuffer(
+          result.url,
+          Buffer.from(
+            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+            'utf8',
+          ),
+          'application/json',
+          { 'Content-Encoding': 'br' },
+        );
+
+        expect(String(res.headers['content-type'])).not.toContain('application/json');
+        expect(() => JSON.parse(res.body)).toThrow();
+        expect(res.body).not.toContain('unsupported_charset');
+        expect(res.body).not.toContain('invalid_utf8');
+        expect(res.body).not.toContain('Unsupported request charset');
+        expect(res.body).not.toContain('Request body is not valid UTF-8');
+        // 状态由 parse 层的原始 415 保持（finalhandler 会按 err.status 输出）；
+        // 不断言响应正文含原始 message——production 环境 finalhandler 不回显错误原文
+        expect(res.status).toBe(415);
+      } finally {
+        await result.stop();
+      }
+    });
+  });
 });
 
 /**
@@ -781,5 +1201,441 @@ describe('usage stats 端到端（两头注入 + invocation 上报，V4/D4b）',
     expect(Number.isInteger((report?.body as { latencyMs: number }).latencyMs)).toBe(true);
 
     await result.stop();
+  });
+});
+
+describe('runServe 能力缺口路由（worker 面专用）', () => {
+  /**
+   * 真实 profile 目录（apps/backend/config/mcp-profiles）
+   *
+   * 断言用**文件内容**推导预期，而不是把工具名写进测试：profile 改了测试跟着改语义，
+   * 硬编码名单则相反（改 profile 测试仍绿 = 假绿）。
+   */
+  const realProfilesDir = path.resolve(__dirname, '../../../apps/backend/config/mcp-profiles');
+
+  /** 临时目录（spec / profile 副本 / custom tools 模块） */
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'automcp-degraded-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /**
+   * 写一份本项目的真实形态 spec（path 已含 /api/v1）
+   *
+   * 覆盖三类端点：
+   * - `TaskController_move`：full 有、worker include 未收 → 应降级路由
+   * - `TaskController_findAll`：两面都有 → 不得进入缺口索引
+   * - `AdminUserController_findAll`：full 也排除（admin）→ 必须保持旧文案
+   *
+   * @returns spec 文件路径
+   */
+  function writeSpec(): string {
+    const specPath = path.join(tmpDir, 'openapi.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        openapi: '3.0.0',
+        info: { title: 'degraded-routing', version: '1.0.0' },
+        paths: {
+          '/api/v1/tasks/{id}/move': {
+            post: {
+              operationId: 'TaskController_move',
+              parameters: [
+                { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+              ],
+              requestBody: {
+                required: true,
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      properties: { targetListId: { type: 'string' } },
+                    },
+                  },
+                },
+              },
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+          '/api/v1/tasks': {
+            get: {
+              operationId: 'TaskController_findAll',
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+          '/api/v1/admin/users': {
+            get: {
+              operationId: 'AdminUserController_findAll',
+              tags: ['admin'],
+              responses: { '200': { description: 'ok' } },
+            },
+          },
+        },
+      }),
+    );
+    return specPath;
+  }
+
+  /**
+   * 把真实 profile 复制进临时目录（--profile-path 的兄弟 full.json 解析路径）
+   *
+   * @param name - agent / full
+   * @returns 临时目录里的 profile 路径
+   */
+  function copyProfile(name: 'agent' | 'full'): string {
+    const target = path.join(tmpDir, `${name}.json`);
+    fs.copyFileSync(path.join(realProfilesDir, `${name}.json`), target);
+    return target;
+  }
+
+  /**
+   * 复制真实 profile 并覆盖指定字段（构造"配置错误"场景）
+   *
+   * 与 `copyProfile` 的差异：保留真实 profile 的 include/exclude 形态，只替换本次要
+   * 验证的字段（通常是 `excludeCustomTools`），避免手写整份 profile 造成事实漂移。
+   *
+   * @param name - agent / full
+   * @param overrides - 要覆盖的顶层字段
+   * @returns 覆盖后的 profile 路径（同 tmpDir，与另一份 profile 互为兄弟）
+   */
+  function copyProfileWith(
+    name: 'agent' | 'full',
+    overrides: Record<string, unknown>,
+  ): string {
+    const target = path.join(tmpDir, `${name}.json`);
+    const source = JSON.parse(
+      fs.readFileSync(path.join(realProfilesDir, `${name}.json`), 'utf8'),
+    ) as Record<string, unknown>;
+    fs.writeFileSync(target, JSON.stringify({ ...source, ...overrides }));
+    return target;
+  }
+
+  /**
+   * 写一个 custom tools 模块（导出给定名字的语义工具）
+   *
+   * @param names - 工具名数组
+   * @returns 模块路径
+   */
+  function writeCustomTools(names: string[]): string {
+    const tools = names
+      .map(
+        (name) =>
+          `{ tool: { name: ${JSON.stringify(name)}, description: 'custom', ` +
+          `inputSchema: { type: 'object', properties: {} } }, ` +
+          `handler: async () => ({ content: [{ type: 'text', text: 'ok' }] }) }`,
+      )
+      .join(', ');
+    const modulePath = path.join(tmpDir, 'custom-tools.cjs');
+    fs.writeFileSync(modulePath, `module.exports = { customTools: [${tools}] };\n`);
+    return modulePath;
+  }
+
+  /**
+   * 复制真实 agent profile，并把 `excludeCustomTools` 收窄到本次模块真实导出的名字
+   *
+   * 为什么必须收窄：`filterCustomTools` 对**未知排除名** fail-fast（拼错即启动失败），
+   * 而真实 profile 的 17 项是给完整 platform-mcp 模块用的。收窄不改变"名字来自文件"
+   * 这一事实——断言前提仍由 `realExcludes` 的运行时读取给出。
+   *
+   * @param excludedName - 从真实 profile 读出的、本次要复现的降级语义工具名
+   * @returns 收窄后的 profile 路径（与复制来的 full.json 同目录）
+   */
+  function copyAgentProfileWithSingleExclude(excludedName: string): string {
+    const realExcludes =
+      (JSON.parse(fs.readFileSync(path.join(realProfilesDir, 'agent.json'), 'utf8')) as {
+        excludeCustomTools?: string[];
+      }).excludeCustomTools ?? [];
+    // 前提守卫：该名字必须真的在真实 profile 的排除表里（否则"跟随 profile"无从谈起）
+    expect(realExcludes).toContain(excludedName);
+
+    const source = JSON.parse(
+      fs.readFileSync(path.join(realProfilesDir, 'agent.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    source.excludeCustomTools = [excludedName];
+
+    const target = path.join(tmpDir, 'agent.json');
+    fs.writeFileSync(target, JSON.stringify(source));
+    return target;
+  }
+
+  /**
+   * 发一次 tools/call
+   *
+   * @param url - server URL
+   * @param name - 工具名
+   * @returns MCP result
+   */
+  async function callTool(
+    url: string,
+    name: string,
+  ): Promise<{ isError?: boolean; content: Array<{ type: string; text: string }> }> {
+    const res = await axios.post(`${url}/mcp`, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: {} },
+    });
+    return res.data.result as { isError?: boolean; content: Array<{ type: string; text: string }> };
+  }
+
+  it('降级原子工具：tools/list 缺席 + tools/call 给出完整 REST path 与 mcp-full', async () => {
+    const agentProfile = copyProfile('agent');
+    copyProfile('full');
+
+    const result = await runServe({
+      spec: writeSpec(),
+      baseUrl: 'http://127.0.0.1:1/api/v1',
+      port: 0,
+      profilePath: agentProfile,
+    });
+
+    try {
+      // 索引非空，且 worker 面确实只有 include 收窄后的工具
+      expect(result.unavailableToolRoutes).toBeGreaterThan(0);
+
+      const list = await axios.post(`${result.url}/mcp`, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+      });
+      const names = (list.data.result.tools as Array<{ name: string }>).map((t) => t.name);
+      expect(names).toContain('task_controller_find_all');
+      expect(names).not.toContain('task_controller_move');
+
+      const routed = await callTool(result.url, 'task_controller_move');
+      expect(routed.isError).toBe(true);
+      const payload = JSON.parse(routed.content[0].text) as {
+        code: string;
+        tool: string;
+        alternatives: Array<Record<string, unknown>>;
+      };
+      expect(payload.code).toBe('TOOL_NOT_AVAILABLE_ON_SURFACE');
+      expect(payload.tool).toBe('task_controller_move');
+      expect(payload.alternatives).toEqual([
+        {
+          surface: 'rest',
+          method: 'POST',
+          path: '/api/v1/tasks/{id}/move',
+          pathParams: [{ arg: 'id', name: 'id' }],
+          requiredParams: ['id'],
+          parameters: [
+            { arg: 'id', name: 'id', in: 'path', required: true },
+            { arg: 'targetListId', name: 'targetListId', in: 'body', required: false },
+          ],
+        },
+        { surface: 'mcp-full', tool: 'task_controller_move', requiresReconnect: true },
+      ]);
+
+      // full 也排除的管理端点：不进索引、不回路由（不泄露管理面）
+      const admin = await callTool(result.url, 'admin_user_controller_find_all');
+      expect(admin.content[0].text).toBe('Tool not found: admin_user_controller_find_all');
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it('降级语义工具跟随真实 agent.json 的 excludeCustomTools（运行时推导）', async () => {
+    const agent = await loadProfile(path.join(realProfilesDir, 'agent.json'));
+    const excludedName = agent.excludeCustomTools?.[0];
+    // 契约前提：真实 agent profile 一定有语义工具降级表；缺失说明 profile 语义变了
+    expect(typeof excludedName).toBe('string');
+
+    const availableName = 'zz_available_semantic_tool';
+    const agentProfile = copyAgentProfileWithSingleExclude(excludedName!);
+    copyProfile('full');
+
+    const result = await runServe({
+      spec: writeSpec(),
+      baseUrl: 'http://127.0.0.1:1/api/v1',
+      port: 0,
+      profilePath: agentProfile,
+      customTools: writeCustomTools([excludedName!, availableName]),
+    });
+
+    try {
+      // 被真实 profile 排除的语义工具 → 只有 mcp-full（无 REST 等价）
+      const routed = await callTool(result.url, excludedName!);
+      const payload = JSON.parse(routed.content[0].text) as {
+        code: string;
+        alternatives: Array<Record<string, unknown>>;
+      };
+      expect(payload.code).toBe('TOOL_NOT_AVAILABLE_ON_SURFACE');
+      expect(payload.alternatives).toEqual([
+        { surface: 'mcp-full', tool: excludedName, requiresReconnect: true },
+      ]);
+
+      // 未被排除的语义工具仍真实注册、直接执行 handler（不经缺口路由）
+      const available = await callTool(result.url, availableName);
+      expect(available.isError).toBeUndefined();
+      expect(available.content[0].text).toBe('ok');
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it('full 面语义过滤失败只丢语义路由：原子路由照常注册 + WARN', async () => {
+    // worker 侧正常：排除表命中了模块里真实存在的语义工具
+    const workerProfile = copyProfileWith('agent', {
+      excludeCustomTools: ['zz_worker_hidden'],
+    });
+    // full 侧配置错误：排除表引用模块里不存在的名字 → filterCustomTools 抛错
+    copyProfileWith('full', { excludeCustomTools: ['zz_missing_tool'] });
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const result = await runServe({
+      spec: writeSpec(),
+      baseUrl: 'http://127.0.0.1:1/api/v1',
+      port: 0,
+      profilePath: workerProfile,
+      customTools: writeCustomTools(['zz_worker_hidden', 'zz_available']),
+    });
+
+    try {
+      // 原子缺口仍在：可选模块的配置错误不得拖垮同一索引里确定可证的 REST 替代
+      expect(result.unavailableToolRoutes).toBeGreaterThan(0);
+      const routed = await callTool(result.url, 'task_controller_move');
+      const payload = JSON.parse(routed.content[0].text) as { code?: string };
+      expect(payload.code).toBe('TOOL_NOT_AVAILABLE_ON_SURFACE');
+
+      // 语义路由缺席：worker 隐藏的语义工具回旧文案（不是 mcp-full 路由）
+      const semantic = await callTool(result.url, 'zz_worker_hidden');
+      expect(semantic.content[0].text).toBe('Tool not found: zz_worker_hidden');
+
+      // 已注册的语义工具照常执行（证明模块本身没问题，失败只在 full 侧过滤）
+      const available = await callTool(result.url, 'zz_available');
+      expect(available.isError).toBeUndefined();
+      expect(available.content[0].text).toBe('ok');
+
+      expect(
+        warnSpy.mock.calls.some((call) =>
+          String(call[0]).includes('degraded-tool routing semantic routes unavailable'),
+        ),
+      ).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+      await result.stop();
+    }
+  });
+
+  it('full 面不装配缺口索引：已注册工具照常执行，管理端点仍回旧文案', async () => {
+    const fullProfile = copyProfile('full');
+    copyProfile('agent');
+
+    const result = await runServe({
+      spec: writeSpec(),
+      baseUrl: 'http://127.0.0.1:1/api/v1',
+      port: 0,
+      profilePath: fullProfile,
+      customTools: writeCustomTools(['create_topic_with_board']),
+    });
+
+    try {
+      expect(result.unavailableToolRoutes).toBe(0);
+
+      // full 面自身注册的工具 → 走正常调用链（上游不可达是网络错误，不是缺口路由）
+      const registered = await callTool(result.url, 'task_controller_move');
+      expect(registered.content[0].text).not.toContain('TOOL_NOT_AVAILABLE_ON_SURFACE');
+
+      // full 也排除的管理端点 → 旧文案
+      const admin = await callTool(result.url, 'admin_user_controller_find_all');
+      expect(admin.content[0].text).toBe('Tool not found: admin_user_controller_find_all');
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it('unknown 面不装配缺口索引（无法承诺"这是降级"）', async () => {
+    const agentProfile = copyProfile('agent');
+    copyProfile('full');
+
+    const result = await runServe({
+      spec: writeSpec(),
+      baseUrl: 'http://127.0.0.1:1/api/v1',
+      port: 0,
+      profilePath: agentProfile,
+      surface: 'unknown',
+    });
+
+    try {
+      expect(result.unavailableToolRoutes).toBe(0);
+      const routed = await callTool(result.url, 'task_controller_move');
+      expect(routed.content[0].text).toBe('Tool not found: task_controller_move');
+    } finally {
+      await result.stop();
+    }
+  });
+
+  it('索引装配失败 fail-open：只 WARN，不阻断启动，tools/call 回旧文案', async () => {
+    // 自定义 profile 目录要求兄弟 full.json：这里故意只放 agent.json。
+    // 严格性由 resolveFullProfilePath 保证，用例不再依赖 jest 的 cwd 是否有默认 full。
+    const lonelyDir = path.join(tmpDir, 'lonely');
+    fs.mkdirSync(lonelyDir);
+    const agentProfile = path.join(lonelyDir, 'agent.json');
+    fs.copyFileSync(path.join(realProfilesDir, 'agent.json'), agentProfile);
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const result = await runServe({
+      spec: writeSpec(),
+      baseUrl: 'http://127.0.0.1:1/api/v1',
+      port: 0,
+      profilePath: agentProfile,
+    });
+
+    try {
+      expect(result.unavailableToolRoutes).toBe(0);
+      expect(
+        warnSpy.mock.calls.some((call) =>
+          String(call[0]).includes('degraded-tool routing index unavailable'),
+        ),
+      ).toBe(true);
+
+      const routed = await callTool(result.url, 'task_controller_move');
+      expect(routed.content[0].text).toBe('Tool not found: task_controller_move');
+    } finally {
+      warnSpy.mockRestore();
+      await result.stop();
+    }
+  });
+
+  it('resolveFullProfilePath：自定义目录只认兄弟 full.json', () => {
+    const sibling = path.join(tmpDir, 'full.json');
+    fs.writeFileSync(sibling, '{}');
+
+    expect(
+      resolveFullProfilePath({ profilePath: path.join(tmpDir, 'agent.json') }, tmpDir),
+    ).toBe(sibling);
+  });
+
+  it('resolveFullProfilePath：自定义目录缺兄弟 full.json 时抛错，不回退 cwd 搜索', () => {
+    // 在"cwd"里放一个可被默认搜索命中的 full.json 作为诱饵：
+    // 实现一旦回退搜索就会读到它，这条断言即是回归闸门。
+    const decoyCwd = path.join(tmpDir, 'decoy-cwd');
+    const decoyProfiles = path.join(decoyCwd, 'apps', 'backend', 'config', 'mcp-profiles');
+    fs.mkdirSync(decoyProfiles, { recursive: true });
+    fs.writeFileSync(path.join(decoyProfiles, 'full.json'), '{}');
+
+    const customDir = path.join(tmpDir, 'custom');
+    fs.mkdirSync(customDir);
+    const customAgent = path.join(customDir, 'agent.json');
+    fs.writeFileSync(customAgent, '{}');
+
+    expect(() => resolveFullProfilePath({ profilePath: customAgent }, decoyCwd)).toThrow(
+      /must contain full\.json/,
+    );
+  });
+
+  it('resolveFullProfilePath：内置 --profile agent 仍走既有搜索目录', () => {
+    // 注入 cwd = monorepo 根，不 chdir
+    const repoRoot = path.resolve(__dirname, '../../..');
+    expect(resolveFullProfilePath({ profile: 'agent' }, repoRoot)).toBe(
+      path.join(realProfilesDir, 'full.json'),
+    );
   });
 });

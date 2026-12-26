@@ -19,7 +19,14 @@
  * =============================================================================
  */
 import { Controller, Get, Param } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiProduces, ApiResponse, ApiParam } from '@nestjs/swagger';
+import {
+  ApiExcludeController,
+  ApiTags,
+  ApiOperation,
+  ApiProduces,
+  ApiResponse,
+  ApiParam,
+} from '@nestjs/swagger';
 import { createReadStream } from 'fs';
 import { StreamableFile } from '@nestjs/common';
 import { Public } from '../../common/decorators/public.decorator';
@@ -37,6 +44,8 @@ import { DownloadsService } from './downloads.service';
  * integrations/:file 由 DownloadsService 白名单校验（铁律 #21 双层校验）。
  */
 @ApiTags('Downloads')
+// OSS-2e：静态 Skill 工具清单也扫描未装载的控制器，须同步排除。
+@ApiExcludeController()
 @Controller('downloads')
 export class DownloadsController {
   constructor(private readonly downloadsService: DownloadsService) {}

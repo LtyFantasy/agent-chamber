@@ -27,14 +27,9 @@ import { JudgmentRunnerService } from '../src/modules/judgment/judgment-runner.s
 import { docSearchRerankCapability } from '../src/modules/docspace/rerank/doc-search-rerank';
 import type { JudgmentConfig } from '../src/config/judgment.config';
 import { HintDedupService } from '../src/modules/hints/hint-dedup.service';
+import { DB_CONFIG } from './db-config';
+import { describeDb } from './require-db.guard';
 
-const DB_CONFIG = {
-  host: process.env.TEST_DB_HOST ?? '127.0.0.1',
-  port: Number(process.env.TEST_DB_PORT ?? 8744),
-  username: process.env.TEST_DB_USERNAME ?? 'chamber',
-  password: process.env.TEST_DB_PASSWORD ?? 'chamber_password',
-  database: process.env.TEST_DB_DATABASE ?? 'agent_chamber',
-};
 const MAINTENANCE_DB = DB_CONFIG.database;
 const TEMP_DB_NAME = `ass_ds_rerank_${process.pid}`;
 const SPACE_ID = '00000000-0000-4000-8000-000000000001';
@@ -69,14 +64,13 @@ function configOf(overrides: Partial<JudgmentConfig> = {}): JudgmentConfig {
   };
 }
 
-describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
+describeDb('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   // 真实 PG 套件的建库 + 全链迁移在并行跑（46 套件）时可能超过 jest 默认 5s hook 超时
   // ⇒ **必须在模块/describe 作用域设超时**（写在 beforeAll 里已经太晚：hook 的超时在
   // 进入前就已定死）。批次 1-d2 实测：并行下 beforeAll 超 5s 会让整套 8 例全红（假红）。
   jest.setTimeout(300_000);
   let adminDs: DataSource;
   let db: DataSource;
-  let dbAvailable = false;
   let service: DocSearchService;
   /** fake provider 控制面 */
   const provider = {
@@ -171,12 +165,7 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
       dropSchema: false,
       logging: false,
     } as DataSourceOptions);
-    try {
-      await adminDs.initialize();
-    } catch (err) {
-      console.warn(`[rerank e2e] PG unavailable, suite skipped: ${(err as Error).message}`);
-      return;
-    }
+    await adminDs.initialize();
     await adminDs.query(`DROP DATABASE IF EXISTS "${TEMP_DB_NAME}"`);
     await adminDs.query(`CREATE DATABASE "${TEMP_DB_NAME}"`);
 
@@ -223,7 +212,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
         [fixture.docId, `反向代理 ${index}`, fixture.content],
       );
     }
-    dbAvailable = true;
   });
 
   afterAll(async () => {
@@ -239,7 +227,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
     provider.mode = 'ok';
     provider.calls = 0;
     capturedPoolQuery = null;
-    if (!dbAvailable) return;
     // 每例一套新内核 + 新服务：配额与 skip 记账是进程内内存（有界键含槽位+能力+actor）
     service = buildService(freshJudgment());
     await db.query(`DELETE FROM experience_judgments WHERE operation = 'rerank'`);
@@ -250,7 +237,7 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   const rerankRows = async (): Promise<
     Array<{ status: string; request: Record<string, unknown>; provider: string }>
   > =>
-    await db.query(
+    db.query(
       `SELECT status, request, provider FROM experience_judgments
         WHERE operation = 'rerank' ORDER BY created_at ASC, id ASC`,
     );
@@ -267,7 +254,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
     ).hits;
 
   it('agent + 能力启用 ⇒ 页被重排（reranked:true）+ 日志行落 rerank 标量', async () => {
-    if (!dbAvailable) return;
     const hits = (await search(AGENT)) as Array<{ docId: string; reranked?: true }>;
     expect(hits).toHaveLength(5);
     expect(hits.every((hit) => hit.reranked === true)).toBe(true);
@@ -316,7 +302,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   });
 
   it('人类身份 ⇒ 不重排、不落行（web 面不受判别延迟影响）', async () => {
-    if (!dbAvailable) return;
     const hits = (await search(HUMAN)) as Array<{ reranked?: true }>;
     expect(hits).toHaveLength(5);
     expect(hits.some((hit) => hit.reranked === true)).toBe(false);
@@ -325,7 +310,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   });
 
   it('能力未启用（JUDGMENT_CAPABILITIES 为空）⇒ 不调用、不落行', async () => {
-    if (!dbAvailable) return;
     const disabled = buildService(freshJudgment(configOf({ capabilities: [] })));
     const { hits } = await disabled.search(
       [SPACE_ID],
@@ -337,7 +321,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   });
 
   it('provider 失败 ⇒ fail-open 回 SQL 序 + 日志 status=error（finalOrderKeys=null）', async () => {
-    if (!dbAvailable) return;
     provider.mode = 'error';
     const hits = (await search(AGENT)) as Array<{ docId: string; reranked?: true }>;
     expect(hits).toHaveLength(5);
@@ -354,7 +337,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   });
 
   it('池内候选属**私有空间** ⇒ visibility_blocked 标量行 + 结果与原路径一致', async () => {
-    if (!dbAvailable) return;
     await db.query(
       `UPDATE doc_spaces SET settings = '{"visibility":"private"}'::jsonb WHERE id = $1`,
       [SPACE_ID],
@@ -376,7 +358,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   });
 
   it('查询词命中密钥形态 ⇒ egress_blocked 标量行 + **不调用 provider**（不出境）', async () => {
-    if (!dbAvailable) return;
     const { hits } = (await service.search(
       [SPACE_ID],
       { q: 'ask_deadbeef 反向代理', limit: 5 },
@@ -400,7 +381,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   });
 
   it('池 SQL 的 EXPLAIN 仍走索引路径（可见性投影不得吃掉预过滤 / 拖回退计划）', async () => {
-    if (!dbAvailable) return;
     await search(AGENT);
     expect(capturedPoolQuery).not.toBeNull();
     const [sql, params] = (
@@ -425,7 +405,6 @@ describe('DocSpace 搜索重排 — 真实 PG（迁移链临时库）', () => {
   });
 
   it('返回 (docId, position) ⊆ SQL 候选集（重排只重排、不引入新文档）', async () => {
-    if (!dbAvailable) return;
     const hits = (await search(AGENT)) as Array<{ docId: string; position: number }>;
     const allowed = new Set(DOCS.map((doc) => `${doc.docId}#0`));
     for (const hit of hits) {

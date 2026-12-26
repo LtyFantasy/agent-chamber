@@ -1,3 +1,4 @@
+import * as availability from '../../common/roundtable-availability';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import {
@@ -55,6 +56,7 @@ function createMockRepo<T extends ObjectLiteral>() {
     findOneBy: jest.fn(),
     findAndCount: jest.fn(),
     save: jest.fn(),
+    insert: jest.fn(),
     create: jest.fn(),
     delete: jest.fn(),
     remove: jest.fn(),
@@ -207,6 +209,8 @@ function createMockQueryBuilder(items: Message[], total: number) {
 }
 
 describe('TopicService', () => {
+  // 保留暂停前的内部逻辑回归。仅专门的历史用例模拟重新启用。
+  afterEach(() => jest.restoreAllMocks());
   let service: TopicService;
   let mockTopicRepo: jest.Mocked<Repository<Topic>>;
   let mockParticipantRepo: jest.Mocked<Repository<TopicParticipant>>;
@@ -238,6 +242,7 @@ describe('TopicService', () => {
   };
   let mockActorProfileService: { resolveProfiles: jest.Mock; assertActorUsable: jest.Mock };
   let mockAuditService: { log: jest.Mock };
+  let events: { create: jest.Mock; persist: jest.Mock; publish: jest.Mock };
 
   beforeEach(async () => {
     mockTopicRepo = createMockRepo<Topic>();
@@ -337,6 +342,11 @@ describe('TopicService', () => {
       assertActorUsable: jest.fn().mockResolvedValue(undefined),
     };
     mockAuditService = { log: jest.fn().mockResolvedValue(undefined) };
+    events = {
+      create: jest.fn().mockResolvedValue({}),
+      persist: jest.fn().mockResolvedValue({ id: 'event-1', cursor: '21' }),
+      publish: jest.fn(),
+    };
 
     // DataSource mock：transaction 默认透传回调
     mockDataSource = {
@@ -386,7 +396,7 @@ describe('TopicService', () => {
         { provide: getRepositoryToken(Actor), useValue: mockActorRepo },
         { provide: getRepositoryToken(Board), useValue: mockBoardRepo },
         { provide: getRepositoryToken(Task), useValue: mockTaskRepo },
-        { provide: EventService, useValue: { create: jest.fn().mockResolvedValue({}) } },
+        { provide: EventService, useValue: events },
         { provide: AccessQueryService, useValue: mockAccessQuery },
         { provide: OwnerProxyService, useValue: mockOwnerProxy },
         { provide: ResourceValidator, useValue: mockResourceValidator },
@@ -817,6 +827,7 @@ describe('TopicService', () => {
     // ── kind / wakePolicy 装配（M2 阶段 1：设计 §5/§6） ──
 
     it('create：kind=roundtable 且未显式 wakePolicy → 缺省 mention（设计 §6 默认）', async () => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
       const dto = { title: 'Roundtable Topic', config: { kind: TopicKind.ROUNDTABLE } };
       mockTopicRepo.create.mockReturnValue(createMockTopic(dto));
       mockTopicRepo.save.mockResolvedValue(createMockTopic({ ...dto, id: 'topic-rt' }));
@@ -834,6 +845,7 @@ describe('TopicService', () => {
     });
 
     it('create：kind=roundtable 显式 wakePolicy=broadcast → 原样写入 settings', async () => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
       const dto = {
         title: 'Roundtable Topic',
         config: { kind: TopicKind.ROUNDTABLE, wakePolicy: WakePolicy.BROADCAST },
@@ -877,6 +889,7 @@ describe('TopicService', () => {
     });
 
     it('create：normal 桌显式 wakePolicy → 原样透传（配置原样存储语义，路由层不消费）', async () => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
       const dto = {
         title: 'Normal Topic',
         config: { wakePolicy: WakePolicy.BROADCAST },
@@ -989,6 +1002,54 @@ describe('TopicService', () => {
   });
 
   describe('update', () => {
+    it('PATCH uses the status matrix before any participant edits', async () => {
+      const topic = createMockTopic({ status: TopicStatus.ACTIVE });
+      mockTopicRepo.findOne.mockResolvedValue(topic);
+      await expect(
+        service.update('topic-1', { status: TopicStatus.OPEN, invitedAgentIds: ['agent-2'] }),
+      ).rejects.toMatchObject({ status: 409, response: { code: ErrorCode.RESOURCE_CONFLICT } });
+      expect(mockParticipantRepo.find).not.toHaveBeenCalled();
+      expect(mockTopicRepo.save).not.toHaveBeenCalled();
+      expect(events.persist).not.toHaveBeenCalled();
+    });
+
+    it('emits a single transition for PATCH, no event for same status or content edit', async () => {
+      const actor = { id: 'editor-1', type: ActorType.HUMAN };
+      const topic = createMockTopic({ status: TopicStatus.ACTIVE });
+      mockTopicRepo.findOne.mockResolvedValue(topic);
+      mockTopicRepo.save.mockResolvedValue(topic);
+      await service.update('topic-1', { status: TopicStatus.PAUSED }, actor);
+      await service.update('topic-1', { status: TopicStatus.PAUSED, title: 'second' }, actor);
+      await service.update('topic-1', { title: 'third' }, actor);
+      expect(events.persist).toHaveBeenCalledWith(
+        mockEntityManager,
+        expect.objectContaining({
+          actorId: actor.id,
+          actorType: actor.type,
+          payload: {
+            topicId: topic.id,
+            fromStatus: 'active',
+            toStatus: 'paused',
+            status: 'paused',
+          },
+        }),
+      );
+      expect(events.persist).toHaveBeenCalledTimes(1);
+      expect(events.publish).toHaveBeenCalledTimes(1);
+      expect(topic.title).toBe('third');
+    });
+
+    it('does not publish a failed status write', async () => {
+      const topic = createMockTopic({ status: TopicStatus.ACTIVE });
+      mockTopicRepo.findOne.mockResolvedValue(topic);
+      mockTopicRepo.save.mockResolvedValue(topic);
+      events.persist.mockRejectedValueOnce(new Error('event rejected'));
+      await expect(service.changeStatus('topic-1', TopicStatus.ARCHIVED)).rejects.toThrow(
+        'event rejected',
+      );
+      expect(events.publish).not.toHaveBeenCalled();
+    });
+
     it('should update and save a topic', async () => {
       const topic = createMockTopic();
       mockTopicRepo.findOne.mockResolvedValue(topic);
@@ -997,7 +1058,10 @@ describe('TopicService', () => {
       const dto = { title: 'Updated Topic' };
       const result = await service.update('topic-1', dto);
 
-      expect(mockTopicRepo.findOne).toHaveBeenCalledWith({ where: { id: 'topic-1' } });
+      expect(mockTopicRepo.findOne).toHaveBeenCalledWith({
+        where: { id: 'topic-1' },
+        lock: { mode: 'pessimistic_write' },
+      });
       expect(topic.title).toBe('Updated Topic');
       expect(mockTopicRepo.save).toHaveBeenCalledWith(topic);
       expect(result).toEqual(topic);
@@ -1095,6 +1159,7 @@ describe('TopicService', () => {
       // review 回归：save 按 PK upsert，toAdd 不排除已有行会把 active/left 覆盖降级为 invited
       const topic = createMockTopic();
       mockTopicRepo.findOne.mockResolvedValue(topic);
+      mockTopicRepo.save.mockResolvedValue(topic);
       mockParticipantRepo.find
         // 第一次调用：currentInvited（status='invited'）
         .mockResolvedValueOnce([
@@ -1126,12 +1191,17 @@ describe('TopicService', () => {
         }),
       );
       // agent-invited 不在新集合 → 其 invited 行被移除
-      expect(mockParticipantRepo.remove).toHaveBeenCalledWith([
-        expect.objectContaining({ participantId: 'agent-invited' }),
-      ]);
+      expect(mockParticipantRepo.delete).toHaveBeenCalledWith({
+        topicId: 'topic-1',
+        participantId: In(['agent-invited']),
+        status: ParticipantStatus.INVITED,
+      });
       // 统一批 A2.5（R11）：存量 id（active/left）跳过软删校验，仅新增 id 走 assertActorUsable
       expect(mockActorProfileService.assertActorUsable).toHaveBeenCalledTimes(1);
-      expect(mockActorProfileService.assertActorUsable).toHaveBeenCalledWith('agent-new');
+      expect(mockActorProfileService.assertActorUsable).toHaveBeenCalledWith(
+        'agent-new',
+        mockEntityManager,
+      );
     });
 
     it('v1.69 D3：update invitedAgentIds 新建 invited 行 → 受邀时刻游标初始化', async () => {
@@ -1157,6 +1227,7 @@ describe('TopicService', () => {
     });
 
     it('update：config.kind 忽略（创建后不可变），config.wakePolicy 合并进 settings', async () => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
       // kind 不可变语义：normal↔roundtable 互转在 M2 推迟清单，update 收到的 kind
       // 一律丢弃——存量 seat 归属与会话层规则开关都依赖创建时的 kind
       const topic = createMockTopic({ kind: TopicKind.ROUNDTABLE });
@@ -1170,6 +1241,28 @@ describe('TopicService', () => {
       expect(topic.kind).toBe('roundtable'); // entity kind 未被改写
       expect(topic.settings).toMatchObject({ wakePolicy: 'broadcast' });
       expect(topic.settings).not.toHaveProperty('kind'); // kind 不进 settings
+    });
+
+    it('preserves an existing private setting and accepts only explicit edits to it', async () => {
+      const topic = createMockTopic({
+        settings: { visibility: Visibility.PRIVATE, autoArchive: true, maxRoundsWithoutHuman: 0 },
+      });
+      mockTopicRepo.findOne.mockResolvedValue(topic);
+      mockTopicRepo.save.mockResolvedValue(topic);
+      await service.update('topic-1', {
+        config: { visibility: undefined, autoArchive: undefined, moderationEnabled: false },
+      });
+      expect(topic.settings).toMatchObject({
+        visibility: Visibility.PRIVATE,
+        autoArchive: true,
+        moderationEnabled: false,
+        maxRoundsWithoutHuman: 0,
+      });
+      await service.update('topic-1', {
+        visibility: Visibility.OPEN,
+        config: { visibility: Visibility.PRIVATE, autoArchive: false },
+      });
+      expect(topic.settings).toMatchObject({ visibility: Visibility.OPEN, autoArchive: false });
     });
 
     it('update：config.attachmentTtl 合并进 settings（M2 写入面②：update 合并点）', async () => {
@@ -1194,10 +1287,14 @@ describe('TopicService', () => {
       // 不写附件表：TTL 冻结在上传时刻，存量行 expires_at 不受影响
       expect(mockAttachmentRepo.update).not.toHaveBeenCalled();
       expect(mockAttachmentRepo.save).not.toHaveBeenCalled();
-      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      expect(mockDataSource.transaction).toHaveBeenCalledTimes(1);
+      expect(mockEntityManager.getRepository).not.toHaveBeenCalledWith(Attachment);
+      expect(mockEntityManager.createQueryBuilder).not.toHaveBeenCalled();
+      expect(events.persist).not.toHaveBeenCalled();
     });
 
     it('update：仅改 wakePolicy（无 kind）→ settings 合并，kind 不动', async () => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
       const topic = createMockTopic({ kind: TopicKind.ROUNDTABLE });
       mockTopicRepo.findOne.mockResolvedValue(topic);
       mockTopicRepo.save.mockResolvedValue(topic);
@@ -1334,7 +1431,7 @@ describe('TopicService', () => {
       [TopicStatus.ACTIVE, TopicStatus.OPEN],
     ];
 
-    it.each(LEGAL_TRANSITIONS)('合法流转：%s -> %s → 200 且落库', async (from, to) => {
+    it.each(LEGAL_TRANSITIONS)('合法流转：%s -> %s → 仅产生一条事件', async (from, to) => {
       const topic = createMockTopic({ status: from });
       mockTopicRepo.findOne.mockResolvedValue(topic);
       mockTopicRepo.save.mockResolvedValue(topic);
@@ -1344,21 +1441,31 @@ describe('TopicService', () => {
       expect(topic.status).toBe(to);
       expect(mockTopicRepo.save).toHaveBeenCalledWith(topic);
       expect(result).toEqual(topic);
+      expect(events.persist).toHaveBeenCalledTimes(1);
+      expect(events.persist).toHaveBeenCalledWith(
+        mockEntityManager,
+        expect.objectContaining({
+          eventType: 'topic_status_change',
+          topicId: topic.id,
+          payload: { topicId: topic.id, fromStatus: from, toStatus: to, status: to },
+        }),
+      );
+      expect(events.publish).toHaveBeenCalledTimes(1);
+      expect(events.publish).toHaveBeenCalledWith({ id: 'event-1', cursor: '21' });
     });
 
-    it.each(IDEMPOTENT_STATUSES)(
-      '幂等重复：%s -> %s → 200 no-op（不落库不报错）',
-      async (status) => {
-        const topic = createMockTopic({ status });
-        mockTopicRepo.findOne.mockResolvedValue(topic);
+    it.each(IDEMPOTENT_STATUSES)('幂等重复：%s -> %s → no-op（不落库不报错）', async (status) => {
+      const topic = createMockTopic({ status });
+      mockTopicRepo.findOne.mockResolvedValue(topic);
 
-        const result = await service.changeStatus('topic-1', status);
+      const result = await service.changeStatus('topic-1', status);
 
-        expect(result).toEqual(topic);
-        expect(topic.status).toBe(status);
-        expect(mockTopicRepo.save).not.toHaveBeenCalled();
-      },
-    );
+      expect(result).toEqual(topic);
+      expect(topic.status).toBe(status);
+      expect(mockTopicRepo.save).not.toHaveBeenCalled();
+      expect(events.persist).not.toHaveBeenCalled();
+      expect(events.publish).not.toHaveBeenCalled();
+    });
 
     it.each(ILLEGAL_TRANSITIONS)(
       '非法流转：%s -> %s → 409 ConflictException（RESOURCE_CONFLICT）',
@@ -1371,11 +1478,17 @@ describe('TopicService', () => {
           response: { code: ErrorCode.RESOURCE_CONFLICT },
         });
         expect(mockTopicRepo.save).not.toHaveBeenCalled();
+        expect(events.persist).not.toHaveBeenCalled();
+        expect(events.publish).not.toHaveBeenCalled();
       },
     );
   });
 
   describe('join', () => {
+    beforeEach(() => {
+      mockEntityManager.query.mockResolvedValue([{ participant_id: 'inserted' }]);
+    });
+
     it('should add new participant', async () => {
       const topic = createMockTopic();
       mockTopicRepo.findOne.mockResolvedValue(topic);
@@ -1518,9 +1631,11 @@ describe('TopicService', () => {
         order: { createdAt: 'DESC', id: 'DESC' },
         select: ['id'],
       });
-      expect(mockParticipantRepo.save).toHaveBeenCalledWith(
-        expect.objectContaining({ lastReadMessageId: 'msg-latest' }),
+      expect(mockEntityManager.query).toHaveBeenCalledWith(
+        expect.stringContaining('ON CONFLICT (topic_id, participant_id) DO NOTHING'),
+        ['topic-1', 'user-2', 'member', 'active', expect.any(Date), 'msg-latest'],
       );
+      expect(mockParticipantRepo.save).not.toHaveBeenCalled();
     });
 
     it('v1.69 D2：invited 行激活时游标为 null → 同步初始化', async () => {
@@ -2430,7 +2545,7 @@ describe('TopicService', () => {
         createdAt: new Date('2024-01-01T00:00:03Z'),
       });
 
-      mockMessageRepo.findOne.mockResolvedValueOnce(startMsg).mockResolvedValueOnce(endMsg);
+      mockMessageRepo.query.mockResolvedValueOnce([{ reversed: false }]);
 
       const qbMock = createMockQueryBuilder([startMsg, middleMsg, endMsg], 3);
       mockMessageRepo.createQueryBuilder.mockReturnValue(
@@ -2448,14 +2563,11 @@ describe('TopicService', () => {
         limit: 10,
       });
 
-      expect(mockMessageRepo.findOne).toHaveBeenCalledWith({
-        where: { id: startId, topicId: 'topic-1' },
-        select: ['createdAt', 'id'],
-      });
-      expect(mockMessageRepo.findOne).toHaveBeenCalledWith({
-        where: { id: endId, topicId: 'topic-1' },
-        select: ['createdAt', 'id'],
-      });
+      expect(mockMessageRepo.query).toHaveBeenCalledWith(
+        expect.stringContaining('(a.created_at, a.id) > (b.created_at, b.id)'),
+        [startId, endId, 'topic-1'],
+      );
+      expect(mockMessageRepo.findOne).not.toHaveBeenCalled();
       expect(qbMock.andWhere).toHaveBeenCalledWith(
         '(message.created_at, message.id) >= (SELECT am.created_at, am.id FROM messages am WHERE am.id = :startId)',
         { startId },
@@ -2508,13 +2620,7 @@ describe('TopicService', () => {
     it('should throw BadRequestException when start date is later than end date', async () => {
       const startId = '22222222-2222-2222-2222-222222222222';
       const endId = '33333333-3333-3333-3333-333333333333';
-      mockMessageRepo.findOne
-        .mockResolvedValueOnce(
-          createMockMessage({ id: startId, createdAt: new Date('2024-01-01T00:00:05Z') }),
-        )
-        .mockResolvedValueOnce(
-          createMockMessage({ id: endId, createdAt: new Date('2024-01-01T00:00:02Z') }),
-        );
+      mockMessageRepo.query.mockResolvedValueOnce([{ reversed: true }]);
 
       await expect(
         service.getMessages('topic-1', { start: startId, end: endId, limit: 20 }),
@@ -2834,7 +2940,7 @@ describe('TopicService', () => {
 
     // ── Idempotency: clientRequestId ──
 
-    it('should send message normally when clientRequestId is not provided (zero overhead)', async () => {
+    it('commits the message and event without an idempotency record when the key is absent', async () => {
       const topic = createMockTopic();
       mockTopicRepo.findOne.mockResolvedValue(topic);
       const savedMsg = createMockMessage({ id: 'msg-1', content: 'Hello' });
@@ -2844,8 +2950,13 @@ describe('TopicService', () => {
 
       await service.sendMessage('topic-1', 'user-1', ActorType.HUMAN, { content: 'Hello' });
 
-      // 事务不应被调用（无 clientRequestId）
-      expect(mockDataSource.transaction).not.toHaveBeenCalled();
+      expect(mockDataSource.transaction).toHaveBeenCalledTimes(1);
+      expect(mockIdempotencyRepo.save).not.toHaveBeenCalled();
+      expect(events.persist).toHaveBeenCalledWith(
+        mockEntityManager,
+        expect.objectContaining({ resourceId: 'msg-1' }),
+      );
+      expect(events.publish).toHaveBeenCalledTimes(1);
       // topic 统计由 DB trigger 维护，应用层不写
       expect(mockTopicRepo.save).not.toHaveBeenCalled();
     });
@@ -2865,8 +2976,8 @@ describe('TopicService', () => {
 
       await service.sendMessage('topic-1', 'user-1', ActorType.HUMAN, { content: 'Hello' });
 
-      expect(mockParticipantRepo.query).toHaveBeenCalledTimes(1);
-      const [sql, params] = mockParticipantRepo.query.mock.calls[0];
+      expect(mockEntityManager.query).toHaveBeenCalledTimes(1);
+      const [sql, params] = mockEntityManager.query.mock.calls[0];
       // 原子 upsert + 条件更新
       expect(sql).toContain('INSERT INTO topic_participants');
       expect(sql).toContain('ON CONFLICT (topic_id, participant_id) DO UPDATE');
@@ -3793,6 +3904,10 @@ describe('TopicService', () => {
   });
 
   describe('markAsRead', () => {
+    beforeEach(() => {
+      mockEntityManager.query.mockResolvedValue([{ participant_id: 'inserted' }]);
+    });
+
     it('should mark as read with provided messageId and return advanced=true', async () => {
       const topic = createMockTopic();
       const message = createMockMessage({ id: 'msg-10' });
@@ -3811,8 +3926,13 @@ describe('TopicService', () => {
       expect(mockMessageRepo.findOne).toHaveBeenCalledWith({
         where: { id: 'msg-10', topicId: 'topic-1' },
         select: ['id'],
+        lock: { mode: 'pessimistic_read' },
       });
       expect(mockParticipantRepo.upsert).not.toHaveBeenCalled();
+      expect(mockParticipantRepo.findOne).toHaveBeenCalledWith({
+        where: { topicId: 'topic-1', participantId: 'user-1' },
+        lock: { mode: 'pessimistic_write' },
+      });
       expect(mockParticipantRepo.create).toHaveBeenCalledWith(
         expect.objectContaining({
           topicId: 'topic-1',
@@ -3844,6 +3964,7 @@ describe('TopicService', () => {
       expect(mockMessageRepo.findOne).toHaveBeenCalledWith({
         where: { topicId: 'topic-1' },
         order: { createdAt: 'DESC', id: 'DESC' as any },
+        select: ['id'],
       });
       expect(result).toEqual({ topicId: 'topic-1', lastReadMessageId: 'msg-99', advanced: true });
     });
@@ -3876,6 +3997,29 @@ describe('TopicService', () => {
       const result = await service.markAsRead('topic-1', 'user-1', ActorType.HUMAN, {});
 
       expect(result).toEqual({ topicId: 'topic-1', lastReadMessageId: null, advanced: false });
+    });
+
+    it('locks and preserves the winning cursor when a concurrent first insert wins', async () => {
+      mockTopicRepo.findOne.mockResolvedValue(createMockTopic());
+      mockMessageRepo.findOne.mockResolvedValue(createMockMessage({ id: 'msg-1' }));
+      mockParticipantRepo.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(createMockParticipant({ lastReadMessageId: 'msg-2' }));
+      mockParticipantRepo.create.mockReturnValue(
+        createMockParticipant({ lastReadMessageId: 'msg-1' }),
+      );
+      mockEntityManager.query.mockResolvedValueOnce([]);
+      mockMessageRepo.query.mockResolvedValueOnce([{ newer: false }]);
+      const result = await service.markAsRead('topic-1', 'user-1', ActorType.HUMAN, {
+        messageId: 'msg-1',
+      });
+      expect(mockParticipantRepo.findOne).toHaveBeenNthCalledWith(2, {
+        where: { topicId: 'topic-1', participantId: 'user-1' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      expect(result).toMatchObject({ advanced: false, lastReadMessageId: 'msg-2' });
+      expect(mockParticipantRepo.update).not.toHaveBeenCalled();
+      expect(mockParticipantRepo.save).not.toHaveBeenCalled();
     });
 
     it('should not regress cursor (advanced=false) when target is older', async () => {
@@ -4066,7 +4210,10 @@ describe('TopicService', () => {
       };
       const result = await service.updateAgenda('topic-1', dto);
 
-      expect(mockTopicRepo.findOne).toHaveBeenCalledWith({ where: { id: 'topic-1' } });
+      expect(mockTopicRepo.findOne).toHaveBeenCalledWith({
+        where: { id: 'topic-1' },
+        lock: { mode: 'pessimistic_write' },
+      });
       expect(topic.agenda).toEqual(dto.agenda);
       expect(mockTopicRepo.save).toHaveBeenCalledWith(topic);
       expect(result).toEqual(topic);
@@ -4112,7 +4259,10 @@ describe('TopicService', () => {
         // v1.69 D3：受邀时刻游标初始化；mock 无消息 → null
         lastReadMessageId: null,
       });
-      expect(mockParticipantRepo.save).toHaveBeenCalled();
+      expect(mockParticipantRepo.insert).toHaveBeenCalledWith([
+        expect.objectContaining({ participantId: 'agent-1', status: ParticipantStatus.INVITED }),
+      ]);
+      expect(mockParticipantRepo.save).not.toHaveBeenCalled();
       expect(result).toEqual(topic);
     });
 
@@ -4144,6 +4294,21 @@ describe('TopicService', () => {
       mockTopicRepo.findOne.mockResolvedValue(null);
 
       await expect(service.inviteAgent('not-found', 'agent-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('does not overwrite a participant when a concurrent first read wins the insert', async () => {
+      mockTopicRepo.findOne.mockResolvedValue(createMockTopic());
+      mockParticipantRepo.findOne.mockResolvedValue(null);
+      mockParticipantRepo.create.mockReturnValue(
+        createMockParticipant({ status: ParticipantStatus.INVITED }),
+      );
+      mockParticipantRepo.insert.mockRejectedValueOnce({ code: '23505' });
+      await expect(service.inviteAgent('topic-1', 'agent-1')).rejects.toMatchObject({
+        status: 409,
+        response: { code: ErrorCode.RESOURCE_CONFLICT },
+      });
+      expect(mockParticipantRepo.update).not.toHaveBeenCalled();
+      expect(mockParticipantRepo.save).not.toHaveBeenCalled();
     });
 
     it('should throw ConflictException when agent already invited', async () => {
@@ -4405,7 +4570,10 @@ describe('TopicService', () => {
         // v1.69 D3：受邀时刻游标初始化；mock 无消息 → null
         lastReadMessageId: null,
       });
-      expect(mockParticipantRepo.save).toHaveBeenCalledWith(newParticipant);
+      expect(mockParticipantRepo.insert).toHaveBeenCalledWith([
+        expect.objectContaining({ participantId: 'agent-1', status: ParticipantStatus.INVITED }),
+      ]);
+      expect(mockParticipantRepo.save).not.toHaveBeenCalled();
       expect(result).toEqual(topic);
     });
 
@@ -4850,6 +5018,7 @@ describe('TopicService', () => {
     });
 
     it('should derive wakePolicy for roundtable topic with explicit broadcast setting', async () => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
       // 显式值优先（与 roundtable.service resolveWakePolicy 同规）
       const topic = createMockTopic({
         kind: TopicKind.ROUNDTABLE,
@@ -4870,6 +5039,7 @@ describe('TopicService', () => {
     });
 
     it('should default roundtable wakePolicy to mention when settings lack explicit value', async () => {
+      jest.spyOn(availability, 'isRoundtableEnabled').mockReturnValue(true);
       const topic = createMockTopic({ kind: TopicKind.ROUNDTABLE, settings: {} });
       mockTopicRepo.findOne.mockResolvedValue(topic);
       mockBoardRepo.find.mockResolvedValue([]);
@@ -5075,7 +5245,22 @@ describe('TopicService', () => {
     });
   });
 
+  it('暂停时旧链接和删除消息都返回 404，不更改原话题或消息', async () => {
+    const row = createMockTopic({ kind: TopicKind.ROUNDTABLE });
+    mockTopicRepo.findOne.mockResolvedValue(row);
+    await expect(service.findById(row.id)).rejects.toMatchObject({ status: 404 });
+    await expect(service.findOneWithParticipants(row.id)).rejects.toMatchObject({ status: 404 });
+    await expect(service.removeMessage(row.id, 'msg-1', 'agent-1')).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(mockMessageRepo.softRemove).not.toHaveBeenCalled();
+    expect(row.kind).toBe(TopicKind.ROUNDTABLE);
+  });
+
   describe('removeMessage', () => {
+    beforeEach(() => {
+      mockTopicRepo.findOne.mockResolvedValue(createMockTopic());
+    });
     it('should soft remove own message', async () => {
       const message = createMockMessage({ senderId: 'agent-1' });
       mockMessageRepo.findOne.mockResolvedValue(message);
@@ -5556,7 +5741,7 @@ describe('TopicService', () => {
 
         expect(result.unreadCount).toBe(0);
         // $3 只作用于 INSERT 分支（首发 auto-join 的加入点即已读点）
-        expect(mockParticipantRepo.query).toHaveBeenCalledWith(expect.any(String), [
+        expect(mockEntityManager.query).toHaveBeenCalledWith(expect.any(String), [
           'topic-1',
           'sender-1',
           'msg-first',
