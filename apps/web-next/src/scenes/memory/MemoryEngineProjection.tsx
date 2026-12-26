@@ -1,5 +1,7 @@
 'use client';
 
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useState } from 'react';
 import { MEMORY_VIEW_RESOLUTIONS, type MemoryViewResolution } from '@agent-chamber/shared';
 import { HttpError } from '../../lib/http';
@@ -26,43 +28,53 @@ import {
 } from '../../ui';
 
 const SLOT_LABEL = {
-  current_materialized: '有当前表示',
-  historical_only: '只有历史表示',
-  missing_within_available: '可用范围内缺槽',
-  beyond_available: '尚未晋升',
+  get current_materialized() {
+    return uiText('memory.currentRepresentation');
+  },
+  get historical_only() {
+    return uiText('memory.historicalOnly');
+  },
+  get missing_within_available() {
+    return uiText('memory.missingSlot');
+  },
+  get beyond_available() {
+    return uiText('memory.notPromoted');
+  },
 } as const;
 
 function viewFailure(error: unknown): { message: string; retry: boolean } {
   if (error instanceof HttpError && error.status === 404 && error.code === 14003)
-    return { message: '该记忆的引擎投影当前不可读：映射可能缺失，或来源已不可见。', retry: false };
+    return { message: uiText('memory.engineViewInaccessible'), retry: false };
   if (error instanceof HttpError && error.status === 502 && error.code === 14004)
-    return { message: '引擎拒绝了投影读取；本地账本正文不受影响。', retry: true };
+    return { message: uiText('memory.engineViewDenied'), retry: true };
   if (error instanceof HttpError && error.status === 503 && error.code === 14000)
-    return { message: '引擎当前不可用；本地账本与更正链仍可独立阅读。', retry: true };
+    return { message: uiText('memory.engineUnavailable'), retry: true };
   if (error instanceof HttpError && error.kind === 'invalid-response')
     return { message: error.message, retry: true };
   if (error instanceof HttpError && error.kind === 'timeout')
-    return { message: '引擎投影读取超时，请稍后手动重试。', retry: true };
+    return { message: uiText('memory.engineViewTimeout'), retry: true };
   if (error instanceof HttpError && error.kind === 'network')
-    return { message: '无法连接引擎投影服务，请稍后手动重试。', retry: true };
-  return { message: '引擎投影暂时不可读，请稍后手动重试。', retry: true };
+    return { message: uiText('memory.engineViewOffline'), retry: true };
+  return { message: uiText('memory.engineViewFailed'), retry: true };
 }
 function ProjectionError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const tr = useUiText();
   const failure = viewFailure(error);
   return (
     <ErrorState
-      title="引擎投影不可用"
+      title={tr('memory.engineViewUnavailable')}
       description={failure.message}
       onRetry={failure.retry ? onRetry : undefined}
     />
   );
 }
 function PlainBody({ body }: { body: MemoryRepresentationBody }) {
+  const tr = useUiText();
   return (
     <div className="space-y-3">
       {body.body_truncated && (
         <p role="status" className="text-body-small text-ink2">
-          正文已被引擎截断；原始字节数 {body.original_bytes}。
+          {tr('memory.engineContentTruncated', { value: body.original_bytes })}
         </p>
       )}
       <pre className="max-w-full whitespace-pre-wrap break-words font-sans text-body-small text-ink">
@@ -82,6 +94,7 @@ function HistoryBody({
   item: MemoryHistoryItem | null;
   onClose: () => void;
 }) {
+  const tr = useUiText();
   const read = useCallback(
     (token: string, signal: AbortSignal) =>
       readMemoryRepresentation(
@@ -95,8 +108,15 @@ function HistoryBody({
   );
   const representation = useMemoryEngineRead(item ? read : null);
   return (
-    <Modal open={!!item} onClose={onClose} title="历史表示正文" code={item?.representation_id}>
-      {representation.state.status === 'loading' && <Loading label="正在读取历史表示正文" />}
+    <Modal
+      open={!!item}
+      onClose={onClose}
+      title={tr('memory.historicalContent')}
+      code={item?.representation_id}
+    >
+      {representation.state.status === 'loading' && (
+        <Loading label={tr('memory.loadingHistoricalContent')} />
+      )}
       {representation.state.status === 'error' && (
         <ProjectionError error={representation.state.error} onRetry={representation.retry} />
       )}
@@ -112,6 +132,7 @@ export function MemoryEngineProjection({
   projectId: string;
   row: MemoryNomination;
 }) {
+  const tr = useUiText();
   const engineMemoryIds = row.projection === 'full' ? row.engineMemoryIds : [];
   const engineMemoryId = engineMemoryIds[0] ?? null;
   const [revision, setRevision] = useState(0);
@@ -143,11 +164,11 @@ export function MemoryEngineProjection({
 
   if (!engineMemoryId)
     return (
-      <Panel title="尚无引擎投影" code="ENGINE">
+      <Panel title={tr('memory.noEngineView')}>
         <p className="text-body-small text-ink2">
           {row.projection === 'metadata'
-            ? '当前仅有元数据权限，引擎投影需要内容读权限；不会发出投影请求。'
-            : '这条账本行尚未形成引擎记忆；未形成、no_memory 或 withdrawn 都是合法状态，不会发出投影请求。'}
+            ? tr('memory.engineViewRestricted')
+            : tr('memory.noEngineMemory')}
         </p>
       </Panel>
     );
@@ -159,9 +180,11 @@ export function MemoryEngineProjection({
         <span className="min-w-0 flex-1">
           <span className="block text-body-small text-ink">{SLOT_LABEL[slot.state]}</span>
           <span className="mt-1 flex flex-wrap gap-2">
-            {slot.active && <Tag tone="teal">默认呈现</Tag>}
-            <Tag>历史 {slot.historical_count}</Tag>
-            {slot.state === 'missing_within_available' && <Tag tone="amber">引擎数据不完整</Tag>}
+            {slot.active && <Tag tone="teal">{tr('memory.defaultView')}</Tag>}
+            <Tag>{tr('memory.historyCount', { value: slot.historical_count })}</Tag>
+            {slot.state === 'missing_within_available' && (
+              <Tag tone="amber">{tr('memory.incompleteEngineData')}</Tag>
+            )}
           </span>
         </span>
       </>
@@ -173,16 +196,19 @@ export function MemoryEngineProjection({
             type="button"
             data-testid={`memory-slot-${slot.resolution}`}
             data-state={slot.state}
-            aria-label={`查看 ${slot.resolution} 当前正文`}
+            aria-label={tr('memory.viewCurrentContent', { value: slot.resolution })}
             onClick={() => setCurrentBody(slot.current)}
             className="flex min-h-11 w-full items-center border border-line bg-paper/50 p-3 text-left focus-visible:border-teal"
           >
             {content}
-            <span className="text-caption text-ink2">查看当前正文</span>
+            <span className="text-caption text-ink2">{tr('common.viewContent')}</span>
           </button>
           {slot.historical_count > 0 && (
             <Button size="sm" variant="ghost" onClick={() => openHistory(slot.resolution)}>
-              查看 {slot.resolution} 的历史 {slot.historical_count} 条
+              {tr('memory.viewHistoryCount', {
+                value: slot.resolution,
+                value2: slot.historical_count,
+              })}
             </Button>
           )}
         </div>
@@ -193,12 +219,12 @@ export function MemoryEngineProjection({
           type="button"
           data-testid={`memory-slot-${slot.resolution}`}
           data-state={slot.state}
-          aria-label={`查看 ${slot.resolution} 历史表示`}
+          aria-label={tr('memory.viewLevelHistory', { value: slot.resolution })}
           onClick={() => openHistory(slot.resolution)}
           className="flex min-h-11 w-full items-center border border-line bg-input p-3 text-left focus-visible:border-teal"
         >
           {content}
-          <span className="text-caption text-ink2">查看历史表示</span>
+          <span className="text-caption text-ink2">{tr('memory.viewHistory')}</span>
         </button>
       );
     return (
@@ -216,8 +242,7 @@ export function MemoryEngineProjection({
   return (
     <>
       <Panel
-        title="分辨率阶梯"
-        code="ENGINE.DETAIL"
+        title={tr('memory.resolutionLadder')}
         right={
           !(view.state.status === 'error' && !viewFailure(view.state.error).retry) && (
             <Button
@@ -226,20 +251,18 @@ export function MemoryEngineProjection({
               icon="retry"
               onClick={() => setRevision((value) => value + 1)}
             >
-              刷新
+              {tr('common.refresh')}
             </Button>
           )
         }
       >
-        <p className="mb-3 text-caption text-ink2">
-          active 是默认呈现层级；available_resolution 是最高已物化层级，两者不混用。
-        </p>
+        <p className="mb-3 text-caption text-ink2">{tr('memory.resolutionHint')}</p>
         {engineMemoryIds.length > 1 && (
           <p className="mb-3 text-caption text-ink2">
-            这条账本映射了 {engineMemoryIds.length} 条引擎记忆，此处只显示第 1 条。
+            {tr('memory.multipleMemories', { value: engineMemoryIds.length })}
           </p>
         )}
-        {view.state.status === 'loading' && <Loading label="正在读取引擎阶梯" />}
+        {view.state.status === 'loading' && <Loading label={tr('memory.loadingLadder')} />}
         {view.state.status === 'error' && (
           <ProjectionError
             error={view.state.error}
@@ -253,8 +276,9 @@ export function MemoryEngineProjection({
             </p>
             {(data.representations.page.partial || data.representations.page.truncated) && (
               <p role="status" className="text-body-small text-ink2">
-                引擎投影为 partial/truncated：
-                {data.representations.page.truncation_reason || '未给出原因'}。
+                {tr('memory.enginePartial', {
+                  value: data.representations.page.truncation_reason || tr('memory.noReason'),
+                })}
               </p>
             )}
             <div className="space-y-2">
@@ -265,14 +289,12 @@ export function MemoryEngineProjection({
                 return value ? <div key={item}>{slot(value)}</div> : null;
               })}
             </div>
-            <p className="text-caption text-ink2">
-              R0 是形成默认，更高层级需引擎晋升；尚未晋升不等于数据丢失，缺槽则单独表示异常。
-            </p>
+            <p className="text-caption text-ink2">{tr('memory.resolutionHelp')}</p>
           </div>
         )}
       </Panel>
       <Panel
-        title="表示历史"
+        title={tr('memory.representationHistory')}
         code={resolution}
         right={
           <Button
@@ -281,18 +303,16 @@ export function MemoryEngineProjection({
             aria-expanded={expanded}
             onClick={() => setExpanded((value) => !value)}
           >
-            {expanded ? '折叠' : '展开并读取'}
+            {expanded ? tr('memory.collapse') : tr('memory.expandAndLoad')}
           </Button>
         }
       >
-        <p className="mb-3 text-caption text-ink2">
-          同一引擎记忆、同一分辨率的旧表示；默认折叠，展开才请求。
-        </p>
+        <p className="mb-3 text-caption text-ink2">{tr('memory.historyHint')}</p>
         {expanded && (
           <div className="space-y-3">
-            <Field label="分辨率">
+            <Field label={tr('memory.resolution')}>
               <Select
-                aria-label="历史分辨率"
+                aria-label={tr('memory.historyResolution')}
                 value={resolution}
                 onChange={(event) =>
                   setResolutionOverride(event.target.value as MemoryViewResolution)
@@ -304,7 +324,7 @@ export function MemoryEngineProjection({
               </Select>
             </Field>
             {history.state.status === 'loading' && (
-              <Loading label={`正在读取 ${resolution} 表示历史`} />
+              <Loading label={tr('memory.loadingRepresentationHistory', { value: resolution })} />
             )}
             {history.state.status === 'error' && (
               <ProjectionError error={history.state.error} onRetry={history.retry} />
@@ -318,20 +338,23 @@ export function MemoryEngineProjection({
                     className="text-body-small text-ink2"
                     data-testid="memory-history-window"
                   >
-                    当前展示 {historyData.page.loaded}/{historyData.page.total}{' '}
-                    条；这是只读历史窗口，未加载后续游标页。
+                    {tr('memory.historyWindow', {
+                      value: historyData.page.loaded,
+                      value2: historyData.page.total,
+                    })}
                   </p>
                 )}
                 {(historyData.page.partial || historyData.page.truncated) && (
                   <p role="status" className="text-body-small text-ink2">
-                    历史投影 partial/truncated：{historyData.page.truncation_reason || '未给出原因'}
-                    。
+                    {tr('memory.historyPartial', {
+                      value: historyData.page.truncation_reason || tr('memory.noReason'),
+                    })}
                   </p>
                 )}
                 {!historyData.items.length ? (
                   <EmptyState
-                    title="没有旧表示，这是合法常态"
-                    description="只有同一记忆在同一分辨率重新形成时才产生旧版本；跨记忆更正请查看更正链。"
+                    title={tr('memory.noPastRepresentations')}
+                    description={tr('memory.historyEmptyHint')}
                   />
                 ) : (
                   <ul className="space-y-2">
@@ -347,9 +370,11 @@ export function MemoryEngineProjection({
                           </span>
                           <span className="mt-1 block text-caption text-ink2">
                             <time dateTime={item.created_at}>
-                              {new Date(item.created_at).toLocaleString('zh-CN', { hour12: false })}
+                              {new Date(item.created_at).toLocaleString(uiLocale(), {
+                                hour12: false,
+                              })}
                             </time>
-                            {item.preview_truncated && ' · 预览已截断'}
+                            {item.preview_truncated && tr('memory.previewTruncated')}
                           </span>
                         </button>
                       </li>
@@ -364,7 +389,7 @@ export function MemoryEngineProjection({
       <Modal
         open={!!currentBody}
         onClose={() => setCurrentBody(null)}
-        title="当前表示正文"
+        title={tr('memory.currentContent')}
         code={currentBody?.resolution}
       >
         {currentBody && <PlainBody body={currentBody} />}

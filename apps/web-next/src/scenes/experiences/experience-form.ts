@@ -1,3 +1,4 @@
+import { uiText } from '../../i18n/format';
 import {
   EXPERIENCE_ENV_KEYS,
   type ExperienceDetail,
@@ -23,30 +24,31 @@ export interface ExperienceDraft {
   expiresAt: string;
 }
 
-export const EXPERIENCE_CONTENT_TEMPLATE = [
-  '## Symptom',
-  '',
-  '描述可复现的症状与报错。',
-  '',
-  '## Root cause',
-  '',
-  '说明已确认的根因。',
-  '',
-  '## Fix',
-  '',
-  '记录可执行的修复步骤。',
-  '',
-  '## How verified',
-  '',
-  '说明如何验证修复确实有效。',
-  '',
-].join('\n');
+export const experienceContentTemplate = () =>
+  [
+    '## Symptom',
+    '',
+    uiText('experiences.symptomPrompt'),
+    '',
+    '## Root cause',
+    '',
+    uiText('experiences.causePrompt'),
+    '',
+    '## Fix',
+    '',
+    uiText('experiences.fixPrompt'),
+    '',
+    '## How verified',
+    '',
+    uiText('experiences.verificationPrompt'),
+    '',
+  ].join('\n');
 
 export function emptyExperienceDraft(): ExperienceDraft {
   return {
     title: '',
     summary: '',
-    content: EXPERIENCE_CONTENT_TEMPLATE,
+    content: experienceContentTemplate(),
     intent: 'repair',
     signals: [],
     domains: [],

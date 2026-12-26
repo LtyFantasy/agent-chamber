@@ -18,6 +18,7 @@
  *   □ 已核对 M80 消费方是否需要同步 data-provenance 验收清单
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import type { AgentActivity, AgentLeaderboardItem, DashboardStats } from '@agent-chamber/shared';
 import type { DashboardRecentTopic } from './platform-api';
 
@@ -88,7 +89,9 @@ export function buildOverviewMetrics({
     // —— 后端字段原值（stats）——
     {
       id: 'total-agents',
-      label: 'Agent 总数',
+      get label() {
+        return uiText('overview.agentTotalCount');
+      },
       value: stats.totalAgents,
       unit: 'count',
       decimals: 0,
@@ -97,7 +100,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'active-agents',
-      label: '已启用 Agent',
+      get label() {
+        return uiText('overview.enabledAgents');
+      },
       value: stats.activeAgents,
       unit: 'count',
       decimals: 0,
@@ -106,7 +111,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'total-topics',
-      label: '话题总数',
+      get label() {
+        return uiText('overview.topicCount');
+      },
       value: stats.totalTopics,
       unit: 'count',
       decimals: 0,
@@ -115,7 +122,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'active-topics',
-      label: '活跃话题',
+      get label() {
+        return uiText('overview.activeTopics');
+      },
       value: stats.activeTopics,
       unit: 'count',
       decimals: 0,
@@ -124,7 +133,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'total-tasks',
-      label: '任务总数',
+      get label() {
+        return uiText('overview.taskCount');
+      },
       value: stats.totalTasks,
       unit: 'count',
       decimals: 0,
@@ -133,7 +144,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'completed-tasks',
-      label: '已完成任务',
+      get label() {
+        return uiText('common.completedTasks');
+      },
       value: stats.completedTasks,
       unit: 'count',
       decimals: 0,
@@ -142,7 +155,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'total-messages',
-      label: '消息总数',
+      get label() {
+        return uiText('overview.messagesCount');
+      },
       value: stats.totalMessages,
       unit: 'count',
       decimals: 0,
@@ -151,7 +166,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'total-boards',
-      label: '看板总数',
+      get label() {
+        return uiText('overview.boardCount');
+      },
       value: stats.totalBoards,
       unit: 'count',
       decimals: 0,
@@ -160,7 +177,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'board-task-count',
-      label: '看板任务数',
+      get label() {
+        return uiText('overview.boardTasks');
+      },
       value: stats.boardTaskCount,
       unit: 'count',
       decimals: 0,
@@ -169,7 +188,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'board-completed-task-count',
-      label: '看板已完成任务',
+      get label() {
+        return uiText('overview.boardTasksDone');
+      },
       value: stats.boardCompletedTaskCount,
       unit: 'count',
       decimals: 0,
@@ -178,7 +199,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'doc-space-count',
-      label: '文档空间',
+      get label() {
+        return uiText('common.documentSpace');
+      },
       value: stats.docSpaceCount,
       unit: 'count',
       decimals: 0,
@@ -187,7 +210,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'doc-count',
-      label: '文档总数',
+      get label() {
+        return uiText('overview.documentCount');
+      },
       value: stats.docCount,
       unit: 'count',
       decimals: 0,
@@ -198,7 +223,9 @@ export function buildOverviewMetrics({
     // —— 派生占比（分母为 0 时为 null）——
     {
       id: 'agent-active-rate',
-      label: '已启用 Agent 占比',
+      get label() {
+        return uiText('overview.enabledShare');
+      },
       value: percent(stats.activeAgents, stats.totalAgents),
       unit: 'percent',
       decimals: 1,
@@ -207,7 +234,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'topic-active-rate',
-      label: '话题活跃率',
+      get label() {
+        return uiText('overview.activeTopicShare');
+      },
       value: percent(stats.activeTopics, stats.totalTopics),
       unit: 'percent',
       decimals: 1,
@@ -216,7 +245,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'task-completion-rate',
-      label: '任务完成率',
+      get label() {
+        return uiText('overview.completionRate');
+      },
       value: percent(stats.completedTasks, stats.totalTasks),
       unit: 'percent',
       decimals: 1,
@@ -225,7 +256,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'board-task-completion-rate',
-      label: '看板任务完成率',
+      get label() {
+        return uiText('overview.boardCompletion');
+      },
       value: percent(stats.boardCompletedTaskCount, stats.boardTaskCount),
       unit: 'percent',
       decimals: 1,
@@ -236,7 +269,9 @@ export function buildOverviewMetrics({
     // —— 派生差值/均值 ——
     {
       id: 'open-tasks',
-      label: '未完成任务',
+      get label() {
+        return uiText('overview.openTasks');
+      },
       value: stats.totalTasks - stats.completedTasks,
       unit: 'count',
       decimals: 0,
@@ -245,7 +280,9 @@ export function buildOverviewMetrics({
     },
     {
       id: 'messages-per-agent',
-      label: '人均消息',
+      get label() {
+        return uiText('overview.messagesPerAgent');
+      },
       value: per(stats.totalMessages, stats.totalAgents),
       unit: 'count',
       decimals: 1,
@@ -274,34 +311,46 @@ function sampleIndicators({
   if (agentActivity) {
     indicators.push({
       id: 'agent-activity-sample',
-      label: `近活跃 Agent（前 ${LIST_ENDPOINT_LIMITS.agentActivity}）`,
+      get label() {
+        return uiText('overview.recentAgents', { value: LIST_ENDPOINT_LIMITS.agentActivity });
+      },
       value: agentActivity.length,
       unit: 'count',
       decimals: 0,
       provenance: 'real',
-      source: 'agent-activity 数组长度（后端 slice 上限 10）',
+      get source() {
+        return uiText('overview.agentSample');
+      },
     });
   }
   if (leaderboard) {
     indicators.push({
       id: 'leaderboard-sample',
-      label: `排行榜条目（前 ${LIST_ENDPOINT_LIMITS.leaderboard}）`,
+      get label() {
+        return uiText('overview.leaderSample', { value: LIST_ENDPOINT_LIMITS.leaderboard });
+      },
       value: leaderboard.length,
       unit: 'count',
       decimals: 0,
       provenance: 'real',
-      source: 'leaderboard 数组长度（后端 slice 上限 5）',
+      get source() {
+        return uiText('overview.leaderLimit');
+      },
     });
   }
   if (recentTopics) {
     indicators.push({
       id: 'recent-topic-sample',
-      label: `最近话题（前 ${LIST_ENDPOINT_LIMITS.recentTopics}）`,
+      get label() {
+        return uiText('overview.latestTopics', { value: LIST_ENDPOINT_LIMITS.recentTopics });
+      },
       value: recentTopics.length,
       unit: 'count',
       decimals: 0,
       provenance: 'real',
-      source: 'recent-topics 数组长度（后端 take 上限 5）',
+      get source() {
+        return uiText('overview.topicSample');
+      },
     });
   }
   return indicators;

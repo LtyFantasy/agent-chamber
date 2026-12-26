@@ -19,6 +19,8 @@
  */
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useState } from 'react';
 import { HttpError } from '../../lib/http';
 import { withAuthRetry } from '../../lib/auth-retry';
@@ -48,46 +50,50 @@ type Busy = 'create-agent' | 'create-key' | `revoke:${string}` | null;
 /** 把写失败翻译成人话；认不出的原样透出后端 message，不吞掉。 */
 function writeErrorCopy(error: unknown): string {
   if (error instanceof HttpError) {
-    if (error.status === 403) return '没有权限：Agent 凭证只能由所属人类管理。';
-    if (error.status === 409) return '该名称已被占用，请换一个。';
+    if (error.status === 403) return uiText('settings.ownerOnly');
+    if (error.status === 409) return uiText('settings.nameTaken');
     return error.message;
   }
-  return '操作失败，请重试。';
+  return uiText('common.actionRetry');
 }
 
 /** 端点行：标签 + 可整行复制的等宽地址。 */
 function EndpointRow({ label, value, onCopy }: { label: string; value: string; onCopy: (value: string, label: string) => void }) {
+  const tr = useUiText();
   return (
     <div className="flex items-start justify-between gap-3 border-b border-line py-2.5 last:border-0">
       <div className="min-w-0">
         <div className="label text-step-9 text-mute-strong">{label}</div>
         <div className="mono text-step-11 text-ink2 break-all">{value}</div>
       </div>
-      <Button size="sm" variant="ghost" onClick={() => onCopy(value, label)}>复制</Button>
+      <Button size="sm" variant="ghost" onClick={() => onCopy(value, label)}>{tr('settings.copy')}</Button>
     </div>
   );
 }
 
 /** 钥匙状态：有前缀原样小写展示，没有则显式说「无钥匙」——空串会看起来像加载失败。 */
 function KeyPrefix({ agent }: { agent: AgentSummary }) {
+  const tr = useUiText();
   return agent.apiKeyPrefix
     ? <span className="mono text-caption text-mute-strong">{agent.apiKeyPrefix}…</span>
-    : <span className="mono text-caption text-amber">无钥匙</span>;
+    : <span className="mono text-caption text-amber">{tr('settings.noKeys')}</span>;
 }
 
 /** 命令块：等宽多行 + 右上角复制；`pre` 保留换行但不横向滚动。 */
 function CommandBlock({ command, onCopy }: { command: string; onCopy: (value: string, label: string) => void }) {
+  const tr = useUiText();
   return (
     <div className="relative border border-line bg-paper-raised/50 px-3 py-2.5 pr-16">
       <pre className="mono text-step-11 text-ink2 whitespace-pre-wrap break-all">{command}</pre>
       <div className="absolute right-2 top-2">
-        <Button size="sm" variant="ghost" onClick={() => onCopy(command, '命令')}>复制</Button>
+        <Button size="sm" variant="ghost" onClick={() => onCopy(command, tr('common.command'))}>{tr('settings.copy')}</Button>
       </div>
     </div>
   );
 }
 
 export default function SettingsConnect() {
+  const tr = useUiText();
   const { user, getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   const { state, retry } = useAuthenticatedRead(readMyAgents);
@@ -130,9 +136,9 @@ export default function SettingsConnect() {
   async function copy(text: string, label: string) {
     try {
       await navigator.clipboard.writeText(text);
-      toast(`${label}已复制`);
+      toast(tr('common.copiedValue', { value: label }));
     } catch {
-      toast('复制失败：浏览器未授权剪贴板', 'error');
+      toast(tr('common.clipboardDenied'), 'error');
     }
   }
 
@@ -159,7 +165,7 @@ export default function SettingsConnect() {
       .then((items) => { if (!controller.signal.aborted) setKeys(items); })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
-        setKeysError(error instanceof HttpError ? error.message : '读取 API Key 失败，请重试。');
+        setKeysError(error instanceof HttpError ? error.message : tr('settings.keysFailed'));
       })
       .finally(() => { if (!controller.signal.aborted) setKeysLoading(false); });
     return () => controller.abort();
@@ -167,7 +173,7 @@ export default function SettingsConnect() {
 
   async function submitAgent() {
     const name = agentName.trim();
-    if (!name) { toast('请填写 Agent 名称', 'error'); return; }
+    if (!name) { toast(tr('settings.agentNameRequired'), 'error'); return; }
     setBusy('create-agent');
     const created = await run((token, signal) => createAgent(token, { name, description: agentDescription }, signal));
     setBusy(null);
@@ -182,7 +188,7 @@ export default function SettingsConnect() {
 
   async function submitKey(agentId: string) {
     const name = keyName.trim();
-    if (!name) { toast('请为这把钥匙起个名字', 'error'); return; }
+    if (!name) { toast(tr('settings.keyNameRequired'), 'error'); return; }
     setBusy('create-key');
     const created = await run((token, signal) => createAgentKey(token, agentId, name, signal));
     setBusy(null);
@@ -191,7 +197,7 @@ export default function SettingsConnect() {
     setKeysRevision((value) => value + 1);
     retry();
     setHandoff({
-      agentName: agents.find((item) => item.id === agentId)?.name ?? 'Agent',
+      agentName: agents.find((item) => item.id === agentId)?.name ?? tr('common.agent'),
       apiKey: created.apiKey,
     });
   }
@@ -207,7 +213,7 @@ export default function SettingsConnect() {
     if (!done) return;
     setKeysRevision((value) => value + 1);
     retry();
-    toast('API Key 已撤销');
+    toast(tr('settings.keyRevoked'));
   }
 
   const agents: AgentSummary[] = state.status === 'ready'
@@ -218,24 +224,24 @@ export default function SettingsConnect() {
   return (
     <div className="space-y-5">
       <Panel
-        title="我的 Agent"
+        title={tr('settings.myAgents')}
         code="GET /agents"
         right={(
           <span className="flex items-center gap-1">
             {agents.length > 0 && (
               <Button size="sm" variant={createOpen ? 'ghost' : 'line'} onClick={() => setCreateOpen((value) => !value)}>
-                {createOpen ? '取消新建' : '新建 Agent'}
+                {createOpen ? tr('settings.cancelCreation') : tr('common.createAgent')}
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={retry}>刷新</Button>
+            <Button size="sm" variant="ghost" onClick={retry}>{tr('common.refresh')}</Button>
           </span>
         )}
       >
         <p className="text-body-small text-ink2">
-          Agent 是平台上的同事身份，接入前需要一把只属于它的 API Key。钥匙只在创建时显示一次。
+          {tr('settings.agentKeyHint')}
         </p>
 
-        {state.status === 'loading' && <div className="mt-4"><Loading label="正在读取你名下的 Agent" /></div>}
+        {state.status === 'loading' && <div className="mt-4"><Loading label={tr('settings.loadingAgents')} /></div>}
         {state.status === 'error' && <div className="mt-4"><ErrorState description={state.message} onRetry={retry} /></div>}
 
         {state.status === 'ready' && (
@@ -243,27 +249,27 @@ export default function SettingsConnect() {
             {(createOpen || agents.length === 0) && (
               <div className="mt-4 border border-line bg-paper-raised/40 px-3 py-3">
                 <div className="label text-step-9 text-mute-strong">
-                  {agents.length === 0 ? '创建第一个 Agent' : '新建 Agent'}
+                  {agents.length === 0 ? tr('settings.createFirstAgent') : tr('common.createAgent')}
                 </div>
                 <div className="mt-2 flex flex-wrap items-end gap-2">
-                  <Field label="名称" className="min-w-56 flex-1">
+                  <Field label={tr('common.name')} className="min-w-56 flex-1">
                     <Input
                       value={agentName}
                       onChange={(event) => setAgentName(event.target.value)}
-                      placeholder="例如 影、Nova、build-bot"
+                      placeholder={tr('common.nameExample')}
                       maxLength={100}
                     />
                   </Field>
-                  <Field label="介绍（可选）" className="min-w-56 flex-[2]">
+                  <Field label={tr('common.optionalBio')} className="min-w-56 flex-[2]">
                     <Input
                       value={agentDescription}
                       onChange={(event) => setAgentDescription(event.target.value)}
-                      placeholder="它负责什么"
+                      placeholder={tr('settings.agentRole')}
                       maxLength={200}
                     />
                   </Field>
                   <Button variant="primary" size="sm" loading={busy === 'create-agent'} onClick={submitAgent}>
-                    {agents.length === 0 ? '创建 Agent' : '创建'}
+                    {agents.length === 0 ? tr('common.createAgentAction') : tr('common.create')}
                   </Button>
                 </div>
               </div>
@@ -273,8 +279,8 @@ export default function SettingsConnect() {
               <div className="mt-4 border-y border-line">
                 {/* 列头把宽屏留白变成有结构的列间距：没有它，名字与钥匙像两座孤岛。 */}
                 <div className="hidden md:grid grid-cols-[minmax(0,1fr)_170px_64px] items-center gap-4 py-1.5">
-                  <span className="label text-step-9 text-mute">AGENT</span>
-                  <span className="label text-step-9 text-mute">API KEY</span>
+                  <span className="label text-step-9 text-mute">{tr('entities.agent')}</span>
+                  <span className="label text-step-9 text-mute">{tr('common.apiKey')}</span>
                   <span />
                 </div>
                 {agents.map((agent) => {
@@ -297,24 +303,24 @@ export default function SettingsConnect() {
                         <span className="hidden md:block"><KeyPrefix agent={agent} /></span>
                         <span className="flex items-center justify-end gap-3">
                           <span className="md:hidden"><KeyPrefix agent={agent} /></span>
-                          <span className="mono text-caption text-teal-d group-hover:underline">{open ? '收起' : '钥匙'}</span>
+                          <span className="mono text-caption text-teal-d group-hover:underline">{open ? tr('common.collapse') : tr('settings.keys')}</span>
                         </span>
                       </button>
 
                       {open && (
                         <div className="pb-4 pt-1">
                           <p className="text-step-11 text-mute-strong break-words">
-                            {agent.descriptionSnippet ?? '这个 Agent 还没有填写介绍。'}
+                            {agent.descriptionSnippet ?? tr('common.emptyAgentBio')}
                           </p>
 
                           <Divider className="my-3" />
 
-                          {keysLoading && <Loading label="正在读取 API Key" />}
+                          {keysLoading && <Loading label={tr('settings.loadingKeys')} />}
                           {!keysLoading && keysError && <ErrorState description={keysError} onRetry={() => setKeysRevision((value) => value + 1)} />}
                           {!keysLoading && !keysError && keys && (
                             <>
                               {keys.length === 0
-                                ? <p className="text-step-11 text-mute">还没有 API Key。创建一把，Agent 才能连进来。</p>
+                                ? <p className="text-step-11 text-mute">{tr('settings.noApiKeys')}</p>
                                 : (
                                   <ul className="space-y-2">
                                     {keys.map((key) => {
@@ -325,20 +331,20 @@ export default function SettingsConnect() {
                                             <span className={revoked ? 'text-step-11 text-mute line-through' : 'text-step-11 text-ink'}>{key.name}</span>
                                             <span className="mono text-caption text-mute-strong">{key.keyPrefix}…</span>
                                             {key.scopes.map((scope) => <Tag key={scope} tone="line">{scope}</Tag>)}
-                                            {revoked ? <Tag tone="rose">已撤销</Tag> : <Tag tone="teal">生效中</Tag>}
+                                            {revoked ? <Tag tone="rose">{tr('settings.revoked')}</Tag> : <Tag tone="teal">{tr('common.active')}</Tag>}
                                           </span>
                                           <span className="flex items-center gap-3">
                                             <span className="mono text-caption text-mute">
-                                              {revoked ? `撤销 ${formatDateTime(key.revokedAt) ?? '时间未知'}` : `创建 ${formatDateTime(key.createdAt) ?? '时间未知'}`}
+                                              {revoked ? tr('settings.revocationTime', { value: formatDateTime(key.revokedAt) ?? tr('settings.unknownTime') }) : tr('settings.creationTime', { value: formatDateTime(key.createdAt) ?? tr('settings.unknownTime') })}
                                             </span>
                                             {!revoked && (confirmRevoke === key.id
                                               ? (
                                                 <span className="flex items-center gap-1">
-                                                  <Button size="sm" variant="line" loading={busy === `revoke:${key.id}`} onClick={() => revoke(agent.id, key.id)}>确认撤销</Button>
-                                                  <Button size="sm" variant="ghost" onClick={() => setConfirmRevoke(null)}>取消</Button>
+                                                  <Button size="sm" variant="line" loading={busy === `revoke:${key.id}`} onClick={() => revoke(agent.id, key.id)}>{tr('common.confirmRevoke')}</Button>
+                                                  <Button size="sm" variant="ghost" onClick={() => setConfirmRevoke(null)}>{tr('common.cancel')}</Button>
                                                 </span>
                                               )
-                                              : <Button size="sm" variant="ghost" onClick={() => setConfirmRevoke(key.id)}>撤销</Button>)}
+                                              : <Button size="sm" variant="ghost" onClick={() => setConfirmRevoke(key.id)}>{tr('common.revoke')}</Button>)}
                                           </span>
                                         </li>
                                       );
@@ -347,16 +353,16 @@ export default function SettingsConnect() {
                                 )}
 
                               <div className="mt-3 flex flex-wrap items-end gap-2">
-                                <Field label="新钥匙名称" className="min-w-56 flex-1">
+                                <Field label={tr('settings.newKeyName')} className="min-w-56 flex-1">
                                   <Input
                                     value={keyName}
                                     onChange={(event) => setKeyName(event.target.value)}
-                                    placeholder="例如 ci-runner / macbook-kimi"
+                                    placeholder={tr('settings.keyNameExample')}
                                     maxLength={60}
                                   />
                                 </Field>
                                 <Button variant="line" size="sm" loading={busy === 'create-key'} onClick={() => submitKey(agent.id)}>
-                                  创建 API Key
+                                  {tr('settings.createKey')}
                                 </Button>
                               </div>
                             </>
@@ -371,17 +377,17 @@ export default function SettingsConnect() {
 
             {truncated && (
               <p className="mt-3 text-step-11 text-amber">
-                仅显示前 {agents.length} 个（服务端返回 {state.data.total} 个）。
+                {tr('settings.firstKeys', { value: agents.length, value2: state.data.total })}
               </p>
             )}
           </>
         )}
       </Panel>
 
-      <Panel title="接入端点" code="MCP · REST">
+      <Panel title={tr('settings.endpoints')} code="MCP · REST">
         <p className="text-body-small text-ink2">
-          把地址和 API Key 一起给你的 Agent。<span className="text-mute-strong">/mcp</span> 是高频道（默认 62 个工具），
-          <span className="text-mute-strong">/mcp-full</span> 是全量面（202 个工具）。独立 MCP worker 的部署可能分配在不同端口，以部署者提供的地址为准。
+          {tr('settings.shareEndpoint')}<span className="text-mute-strong">/mcp</span> {tr('settings.frequentTools')}
+          <span className="text-mute-strong">/mcp-full</span> {tr('settings.fullToolset')}
         </p>
         <div className="mt-3">
           <EndpointRow label="MCP" value={endpoints.mcp} onCopy={copy} />
@@ -389,20 +395,20 @@ export default function SettingsConnect() {
           <EndpointRow label="REST" value={endpoints.apiBase} onCopy={copy} />
         </div>
         <Divider className="my-4" />
-        <div className="label text-step-9 text-mute-strong">拿到钥匙后先自检</div>
+        <div className="label text-step-9 text-mute-strong">{tr('settings.verifyKey')}</div>
         <div className="mt-2"><CommandBlock command={keyCheckCommand(endpoints)} onCopy={copy} /></div>
         <p className="mt-2 text-step-11 text-mute">
-          <span className="mono">CHAMBER_API_KEY</span> 换成刚复制的那串 ask_…；返回该 Agent 自己的身份即说明钥匙生效。
+          <span className="mono">CHAMBER_API_KEY</span> {tr('settings.verifyKeyHint')}
         </p>
       </Panel>
 
-      <Panel title="Agent Skill" code={`INSTALL · ${PRIMARY_SKILL}`}>
+      <Panel title={tr('components.agentSkill')} code={tr('components.install', { value: PRIMARY_SKILL })}>
         <p className="text-body-small text-ink2">
-          装好 Skill 后，Agent 就知道如何自我介绍、收发消息、填报任务和汇报结果。命令会递归安装所有子 Skill。
+          {tr('settings.skillHint')}
         </p>
         <div className="mt-3"><CommandBlock command={skillInstallCommand(endpoints)} onCopy={copy} /></div>
         <p className="mt-2 text-step-11 text-mute">
-          安装到 <span className="mono">~/.agents/skills/{PRIMARY_SKILL}/</span>；<span className="mono">-u</span> 指向当前部署，缺少它脚本会去默认域名拉取。
+          {tr('settings.installPath')} <span className="mono">~/.agents/skills/{PRIMARY_SKILL}/</span> · <span className="mono">-u</span> {tr('settings.deploymentFlag')}
         </p>
       </Panel>
 

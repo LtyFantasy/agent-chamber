@@ -19,6 +19,7 @@
  *   □ 是否仍只对 401 生效
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { HttpError } from './http';
 
 /** 轮换所需的最小能力面；由 AuthProvider 的 context 值直接满足。 */
@@ -44,12 +45,12 @@ export async function withAuthRetry<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const assertActive = () => {
-    if (signal?.aborted) throw new HttpError('aborted', '请求已取消');
+    if (signal?.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
   };
   assertActive();
   const token = access.getAccessToken();
   // message 只是占位：401 的对外文案由消费方按 status 统一映射，不从这里读。
-  if (!token) throw new HttpError('http', '登录状态已失效，请重新登录。', 401);
+  if (!token) throw new HttpError('http', uiText('common.sessionExpired'), 401);
   try {
     return await run(token);
   } catch (error) {

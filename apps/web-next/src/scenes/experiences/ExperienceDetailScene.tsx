@@ -46,6 +46,7 @@
  */
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -104,10 +105,11 @@ interface QualityStatusProps {
 
 /** Quality is never shown as current while a reread is pending or has failed. */
 function QualityStatus({ quality, pending, stale, testId }: QualityStatusProps) {
+  const tr = useUiText();
   if (pending) {
     return (
       <span role="status" aria-busy="true" data-testid={testId}>
-        <Tag tone="line">正在重新读取…</Tag>
+        <Tag tone="line">{tr('experiences.reloading')}</Tag>
       </span>
     );
   }
@@ -115,7 +117,7 @@ function QualityStatus({ quality, pending, stale, testId }: QualityStatusProps) 
     <span data-testid={testId}>
       <Tag tone={stale ? 'line' : experienceQualityTone(quality)}>
         {stale
-          ? `上次读取：${EXPERIENCE_QUALITY_LABELS[quality]}`
+          ? tr('experiences.lastRead', { value: EXPERIENCE_QUALITY_LABELS[quality] })
           : EXPERIENCE_QUALITY_LABELS[quality]}
       </Tag>
     </span>
@@ -135,6 +137,7 @@ type FeedbackAction = { kind: 'post' | 'withdraw'; outcome: ExperienceFeedbackOu
 type OperationKind = 'feedback' | 'review' | 'delete';
 
 export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetailSceneProps) {
+  const tr = useUiText();
   const router = useRouter();
   const { user, getAccessToken, refreshAccessToken } = useAuth();
   const [revision, setRevision] = useState(0);
@@ -213,8 +216,10 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
   const [feedbackError, setFeedbackError] = useState('');
   const [feedbackTerminal, setFeedbackTerminal] = useState(false);
   const [failedFeedback, setFailedFeedback] = useState<FeedbackAction | null>(null);
-  const [feedbackNotice, setFeedbackNotice] = useState('');
-  const [feedbackHint, setFeedbackHint] = useState('');
+  const [feedbackNotice, setFeedbackNotice] = useState<
+    ExperienceFeedbackOutcome | 'withdrawn' | ''
+  >('');
+  const [feedbackHint, setFeedbackHint] = useState(false);
   const [withdrawUnsupported, setWithdrawUnsupported] = useState(false);
   const feedbackRequest = useRef<{ outcome: ExperienceFeedbackOutcome; key: string } | null>(null);
   const reviewTriggerRef = useRef<HTMLButtonElement>(null);
@@ -254,7 +259,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
     setFeedbackTerminal(false);
     setFailedFeedback(null);
     setFeedbackNotice('');
-    setFeedbackHint('');
+    setFeedbackHint(false);
     setWithdrawUnsupported(false);
     setReviewOpen(false);
     reviewWasOpen.current = false;
@@ -287,7 +292,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
     setFeedbackTerminal(false);
     setFailedFeedback(null);
     setFeedbackNotice('');
-    setFeedbackHint('');
+    setFeedbackHint(false);
   }, [detail.state, feedbackBusy]);
 
   // Review expansion moves focus to the heading and collapsing returns it to the stable trigger.
@@ -343,7 +348,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
     setFeedbackError('');
     setFeedbackTerminal(false);
     setFailedFeedback(null);
-    setFeedbackHint('');
+    setFeedbackHint(false);
     setFeedbackNotice('');
     try {
       const response = await run(controller, (token) =>
@@ -357,7 +362,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
         notHelpfulCount: response.notHelpfulCount,
         distinctHelpedCount: response.distinctHelpedCount,
       });
-      setFeedbackNotice(`已记录：应用${response.outcome === 'helped' ? '有效' : '无效'}。`);
+      setFeedbackNotice(response.outcome);
       // A settled success must never leave a key that a later retry button could resurrect.
       feedbackRequest.current = null;
     } catch (failure) {
@@ -378,14 +383,15 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
       setFailedFeedback(!terminalConflict && retryable ? { kind: 'post', outcome } : null);
       setFeedbackError(
         terminalConflict
-          ? `${
-              failure.code === 9001
-                ? '反馈未被接受，条目状态可能已变化'
-                : '反馈请求标识已用于另一份内容'
-            }。当前显示最后确认的计数与选择；反馈操作已暂停，请重新读取条目确认后再决定。`
+          ? tr('experiences.feedbackPaused', {
+              value:
+                failure.code === 9001
+                  ? tr('experiences.feedbackRejected')
+                  : tr('experiences.feedbackIdReused'),
+            })
           : failure instanceof HttpError
             ? failure.message
-            : '反馈失败，请重试。',
+            : tr('experiences.feedbackFailed'),
       );
     } finally {
       finishOperation('feedback', controller);
@@ -400,7 +406,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
       setFeedbackNotice('');
       setFeedbackError('');
       setFailedFeedback(null);
-      setFeedbackHint('当前服务版本不支持撤销；你的选择保持不变。');
+      setFeedbackHint(true);
       return;
     }
     const controller = beginOperation('feedback');
@@ -408,7 +414,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
     setFeedbackError('');
     setFeedbackTerminal(false);
     setFailedFeedback(null);
-    setFeedbackHint('');
+    setFeedbackHint(false);
     setFeedbackNotice('');
     try {
       const response = await run(controller, (token) =>
@@ -422,7 +428,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
         notHelpfulCount: response.notHelpfulCount,
         distinctHelpedCount: response.distinctHelpedCount,
       });
-      setFeedbackNotice('已撤销应用反馈。');
+      setFeedbackNotice('withdrawn');
       setWithdrawUnsupported(false);
       feedbackRequest.current = null;
     } catch (failure) {
@@ -437,23 +443,24 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
         setFeedbackTerminal(true);
         setFailedFeedback(null);
         feedbackRequest.current = null;
-        setFeedbackError(
-          '条目不存在或已删除；当前显示最后确认的反馈状态，操作已暂停。请重新读取或返回目录。',
-        );
+        setFeedbackError(tr('experiences.withdrawEntryMissing'));
       } else if (status === 404) {
         // 404 without a business code is the old deployment (route missing), NOT a deleted entry.
         setWithdrawUnsupported(true);
         setFailedFeedback(null);
-        setFeedbackError('当前部署不支持撤销反馈（服务端返回 404 且无业务码）。你的选择保持不变。');
+        setFeedbackError(tr('experiences.withdrawUnavailable'));
       } else {
         // Keep the selected outcome and the real counters; never optimistically decrement.
         setFailedFeedback({ kind: 'withdraw', outcome });
         setFeedbackError(
           retryable
             ? failure.kind === 'timeout'
-              ? '撤销请求超时；你的选择保持不变，可重试。'
-              : '撤销请求未到达服务端；你的选择保持不变，可重试。'
-            : `${failure instanceof HttpError ? failure.message : '撤销失败'}；你的选择保持不变，可重试。`,
+              ? tr('experiences.withdrawTimeout')
+              : tr('experiences.withdrawUnsent')
+            : tr('experiences.withdrawRetryHint', {
+                value:
+                  failure instanceof HttpError ? failure.message : tr('experiences.withdrawFailed'),
+              }),
         );
       }
     } finally {
@@ -488,7 +495,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
     setReviewResult(null);
     const reason = reviewReason.trim();
     if (!reason) {
-      setReviewError('终审理由必填（1–500 字符），请勿粘贴正文。');
+      setReviewError(tr('experiences.reviewReasonRequired'));
       return;
     }
     const controller = beginOperation('review');
@@ -507,7 +514,9 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
       setRevision((value) => value + 1);
     } catch (failure) {
       if (!controller.signal.aborted)
-        setReviewError(failure instanceof HttpError ? failure.message : '终审失败，请重试。');
+        setReviewError(
+          failure instanceof HttpError ? failure.message : tr('experiences.reviewFailed'),
+        );
     } finally {
       finishOperation('review', controller);
     }
@@ -523,7 +532,9 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
       if (!controller.signal.aborted) router.push(returnTo);
     } catch (failure) {
       if (!controller.signal.aborted)
-        setDeleteError(failure instanceof HttpError ? failure.message : '删除失败，请重试。');
+        setDeleteError(
+          failure instanceof HttpError ? failure.message : tr('experiences.deletionFailed'),
+        );
     } finally {
       finishOperation('delete', controller);
     }
@@ -545,16 +556,16 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
   }
 
   if (detail.state.status === 'loading' && !entry)
-    return <Skeleton lines={8} label="正在读取经验详情" />;
+    return <Skeleton lines={8} label={tr('experiences.loadingDetails')} />;
   if (detail.state.status === 'error' && !entry)
     return (
       <ErrorState
-        title="经验详情读取失败"
+        title={tr('experiences.detailsFailed')}
         description={detail.state.message}
         onRetry={detail.retry}
         action={
           <Link href={returnTo} className="text-teal-d underline">
-            返回目录
+            {tr('experiences.backToList')}
           </Link>
         }
       />
@@ -562,11 +573,11 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
   if (!entry)
     return (
       <EmptyState
-        title="经验不存在或已删除"
-        description="404 不会针对同一 ID 自动重试。请回目录重新检索。"
+        title={tr('experiences.entryMissing')}
+        description={tr('experiences.notFoundHint')}
         action={
           <Link href={returnTo} className="text-teal-d underline">
-            返回经验目录
+            {tr('experiences.backToExperiences')}
           </Link>
         }
       />
@@ -597,21 +608,15 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
   };
   const feedbackTitle = (outcome: ExperienceFeedbackOutcome) => {
     if (myOutcome !== outcome) return undefined;
-    return canWithdraw ? '再次点击取消' : '当前服务不支持撤销';
+    return canWithdraw ? tr('experiences.clickAgainToUndo') : tr('experiences.undoUnavailable');
   };
   return (
     <div className="min-w-0 space-y-4" data-testid="experience-detail-scene">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          <PageBack href={returnTo} label="返回当前目录" className="mt-1" />
+          <PageBack href={returnTo} label={tr('experiences.backToCurrentList')} className="mt-1" />
           <header className="min-w-0 anim-up">
             <div className="brackets-tl min-w-0 py-2 pl-5">
-              <div className="label tracking-sequence flex flex-wrap items-center gap-3">
-                <span>SEQUENCE 06</span>
-                <span className="text-mute normal-case tracking-code text-caption">
-                  // EXPERIENCE DETAIL
-                </span>
-              </div>
               <h1
                 tabIndex={-1}
                 className="font-display font-light text-title sm:text-heading mt-1 tracking-wide text-ink break-words"
@@ -624,7 +629,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
         {canManage && (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" icon="file" onClick={() => setEditOpen(true)}>
-              编辑
+              {tr('common.edit')}
             </Button>
             <Button
               size="sm"
@@ -636,16 +641,16 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 setDeleteOpen(true);
               }}
             >
-              删除
+              {tr('common.delete')}
             </Button>
           </div>
         )}
       </div>
       {proxy.state.status === 'error' && (
         <div role="alert" className="border border-rose/60 p-3 text-body-small text-ink2">
-          <p>无法确认写权限：{proxy.state.message}。未授予编辑或删除入口。</p>
+          <p>{tr('experiences.writeAccessUnknown', { value: proxy.state.message })}</p>
           <Button className="mt-3" size="sm" onClick={proxy.retry}>
-            重试权限校验
+            {tr('common.checkPermission')}
           </Button>
         </div>
       )}
@@ -657,19 +662,22 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
           stale={qualityStale}
           testId="experience-quality-badge"
         />
-        {entry.expired && <Tag tone="amber">已过期</Tag>}
+        {entry.expired && <Tag tone="amber">{tr('common.expiredStatus')}</Tag>}
         <span
           className="text-caption text-ink2"
           data-testid="experience-feedback-counts"
-          title="独立有效按反馈者去重；同一反馈者多次有效只计一次"
+          title={tr('experiences.distinctCountHint')}
         >
-          有效 {counts.helpedCount} · 无效 {counts.notHelpfulCount} · 独立有效{' '}
-          {counts.distinctHelpedCount}
+          {tr('experiences.allFeedbackCounts', {
+            value: counts.helpedCount,
+            value2: counts.notHelpfulCount,
+            value3: counts.distinctHelpedCount,
+          })}
         </span>
       </div>
       {refreshLoading && !qualityPending && (
         <p role="status" className="text-caption text-ink2">
-          正在重新读取详情；当前显示上次读取内容。
+          {tr('experiences.refreshingDetails')}
         </p>
       )}
       {refreshFailed && (
@@ -678,11 +686,9 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
           data-testid="experience-refresh-error"
           className="border border-amber/60 bg-amber/10 p-3 text-body-small text-ink2"
         >
-          <p>
-            详情刷新失败：{refreshError}。当前保留上次读取内容，可重试刷新；反馈与终审请求不受影响。
-          </p>
+          <p>{tr('experiences.detailsRefreshFailed', { value: refreshError })}</p>
           <Button className="mt-3" size="sm" onClick={detail.retry}>
-            重试刷新
+            {tr('experiences.retryRefresh')}
           </Button>
         </div>
       )}
@@ -692,7 +698,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
           className="border border-rose/60 bg-rose/10 p-4 text-body text-ink2"
           data-testid="experience-suspect-notice"
         >
-          此条已被终审标记为可疑，默认检索会排除；详情保留用于复核，不代表可信结论。
+          {tr('experiences.suspectWarning')}
         </p>
       )}
       {entry.expired && (
@@ -701,8 +707,11 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
           className="border border-amber/60 bg-amber/10 p-4 text-body text-ink2"
           data-testid="experience-expired-notice"
         >
-          此条已过期，可能只适用于旧环境；仍可阅读。
-          {canWithdrawCurrent ? '本人已有反馈可撤销，但不能新增或改判。' : '不能新增或改判反馈。'}
+          {tr('experiences.expiredHint', {
+            value: canWithdrawCurrent
+              ? tr('experiences.withdrawOnly')
+              : tr('experiences.feedbackClosed'),
+          })}
         </p>
       )}
       <div className="grid min-w-0 gap-6 xl:grid-cols-[minmax(0,1fr)_17rem]">
@@ -721,9 +730,11 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                   deletedAt: entry.createdByDeletedAt,
                 }}
               />
-              <span>录入 {formatExperienceDate(entry.createdAt)}</span>
               <span>
-                {qualityStale ? '上次读取终审' : '终审'}{' '}
+                {tr('experiences.createdOn', { value: formatExperienceDate(entry.createdAt) })}
+              </span>
+              <span>
+                {qualityStale ? tr('experiences.previousReview') : tr('experiences.finalReview')}{' '}
                 {entry.verifiedByName ?? entry.verifiedBy?.slice(0, 8) ?? '—'}
               </span>
             </div>
@@ -736,14 +747,16 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                   setMobileDetailsOpen((value) => !value);
                 }}
               >
-                {mobileDetailsOpen ? '收起适用条件与归属' : '查看适用条件与归属'}
+                {mobileDetailsOpen
+                  ? tr('experiences.collapseProvenance')
+                  : tr('experiences.showProvenance')}
               </summary>
               <div
                 className="mt-3 space-y-3 border-t border-line pt-3"
                 data-testid="experience-mobile-governance-details-content"
               >
                 <div>
-                  <h3 className="label">适用条件</h3>
+                  <h3 className="label">{tr('experiences.applicability')}</h3>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {entry.signals.map((signal) => (
                       <Tag key={`mobile-signal-${signal}`}>{signal}</Tag>
@@ -766,12 +779,16 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                   className="border-t border-line pt-3"
                 >
                   <h3 id="experience-mobile-audit-heading" className="label">
-                    归属与审计
+                    {tr('experiences.attributionAudit')}
                   </h3>
                   <div className="mt-2">
-                    <Kv k="更新时间" v={formatExperienceDate(entry.updatedAt)} />
+                    <Kv k={tr('common.modifiedAt')} v={formatExperienceDate(entry.updatedAt)} />
                     <Kv
-                      k={qualityStale ? '上次读取终审人' : '终审人'}
+                      k={
+                        qualityStale
+                          ? tr('experiences.previousReviewer')
+                          : tr('experiences.reviewer')
+                      }
                       v={
                         entry.verifiedBy || entry.verifiedByName ? (
                           <ExperienceAttribution
@@ -788,17 +805,24 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                       }
                     />
                     <Kv
-                      k={qualityStale ? '上次读取终审时间' : '终审时间'}
+                      k={
+                        qualityStale
+                          ? tr('experiences.previousReviewTime')
+                          : tr('experiences.reviewTime')
+                      }
                       v={formatExperienceDate(entry.verifiedAt)}
                     />
-                    <Kv k="来源项目（自报）" v={entry.sourceProject ?? '—'} />
-                    <Kv k="过期时间" v={formatExperienceDate(entry.expiresAt)} />
+                    <Kv k={tr('experiences.sourceProject')} v={entry.sourceProject ?? '—'} />
+                    <Kv k={tr('experiences.expiresAt')} v={formatExperienceDate(entry.expiresAt)} />
                   </div>
                 </section>
               </div>
             </details>
           </div>
-          <article aria-label={`${entry.title} 正文`} className="panel brackets min-w-0 p-5 sm:p-7">
+          <article
+            aria-label={tr('experiences.entryContent', { value: entry.title })}
+            className="panel brackets min-w-0 p-5 sm:p-7"
+          >
             <p className="mb-6 border-b border-line pb-5 text-body text-ink2">{entry.summary}</p>
             <MarkdownContent content={entry.content} externalImages="block" />
           </article>
@@ -809,7 +833,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
           >
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <h2 id="experience-feedback-heading" className="label">
-                应用反馈
+                {tr('experiences.applicationFeedback')}
               </h2>
               <div className="flex flex-wrap gap-2">
                 <Button
@@ -823,7 +847,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                   title={feedbackTitle('helped')}
                   onClick={() => void submitFeedback('helped')}
                 >
-                  应用有效
+                  {tr('experiences.markHelpful')}
                 </Button>
                 <Button
                   size="sm"
@@ -836,7 +860,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                   title={feedbackTitle('not_helpful')}
                   onClick={() => void submitFeedback('not_helpful')}
                 >
-                  应用无效
+                  {tr('experiences.markNotHelpful')}
                 </Button>
               </div>
             </div>
@@ -846,7 +870,14 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 data-testid="experience-feedback-notice"
                 className="mt-2 text-caption text-teal-d"
               >
-                {feedbackNotice}
+                {feedbackNotice === 'withdrawn'
+                  ? tr('experiences.feedbackWithdrawn')
+                  : tr('experiences.feedbackRecorded', {
+                      value:
+                        feedbackNotice === 'helped'
+                          ? tr('experiences.helpful')
+                          : tr('experiences.notHelpful'),
+                    })}
               </p>
             )}
             {feedbackHint && (
@@ -855,7 +886,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 data-testid="experience-feedback-hint"
                 className="mt-2 text-caption text-ink2"
               >
-                {feedbackHint}
+                {tr('experiences.withdrawUnsupported')}
               </p>
             )}
             {feedbackTerminal && (
@@ -864,7 +895,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 data-testid="experience-feedback-terminal-lock"
                 className="mt-2 text-caption text-ink2"
               >
-                反馈状态待重新读取确认；确认前已暂停反馈操作。
+                {tr('experiences.feedbackNeedsRefresh')}
               </p>
             )}
             {feedbackError && (
@@ -875,7 +906,9 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 <p>{feedbackError}</p>
                 {failedFeedback && (
                   <Button size="sm" onClick={retryFailedFeedback}>
-                    {failedFeedback.kind === 'withdraw' ? '重试撤销' : '重试本次反馈'}
+                    {failedFeedback.kind === 'withdraw'
+                      ? tr('experiences.retryWithdrawal')
+                      : tr('experiences.retryFeedback')}
                   </Button>
                 )}
                 {feedbackTerminal && (
@@ -885,13 +918,13 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                       disabled={detail.state.status === 'loading'}
                       onClick={rereadAfterFeedbackFailure}
                     >
-                      重新读取条目
+                      {tr('experiences.reloadEntry')}
                     </Button>
                     <Link
                       href={returnTo}
                       className="inline-flex min-h-11 items-center text-teal-d underline"
                     >
-                      返回目录
+                      {tr('experiences.backToList')}
                     </Link>
                   </div>
                 )}
@@ -905,10 +938,14 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
           >
             <div className="flex flex-wrap items-center gap-3">
               <h2 id="experience-quality-judgment-heading" className="label">
-                质量与判断
+                {tr('experiences.qualityAndJudgment')}
               </h2>
               <span className="text-caption text-ink2">
-                {qualityPending ? '质量刷新中' : qualityStale ? '上次读取质量' : '当前质量'}
+                {qualityPending
+                  ? tr('experiences.refreshingQuality')
+                  : qualityStale
+                    ? tr('experiences.previousQuality')
+                    : tr('experiences.currentQuality')}
               </span>
               <QualityStatus
                 quality={entry.quality}
@@ -918,9 +955,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
               />
             </div>
             {qualityPending && (
-              <p className="mt-2 text-body-small text-ink2">
-                正在重新读取条目以核对当前质量与判断。
-              </p>
+              <p className="mt-2 text-body-small text-ink2">{tr('experiences.checkingQuality')}</p>
             )}
             <div className="mt-4">
               <ExperienceJudgment
@@ -935,7 +970,9 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 className="mt-3 text-body-small text-teal-d"
                 data-testid="experience-review-status"
               >
-                已记录终审结果：{EXPERIENCE_QUALITY_LABELS[reviewResult]}。
+                {tr('experiences.reviewRecorded', {
+                  value: EXPERIENCE_QUALITY_LABELS[reviewResult],
+                })}
               </p>
             )}
             {(entry.viewerCanReview === true || reviewBusy !== null) && (
@@ -954,10 +991,10 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                   }}
                 >
                   {reviewOpen
-                    ? '收起终审'
+                    ? tr('experiences.collapseReview')
                     : entry.quality === 'unverified'
-                      ? '进行人工终审'
-                      : '修改终审结论'}
+                      ? tr('experiences.startReview')
+                      : tr('experiences.reviseReview')}
                 </Button>
                 {reviewOpen && (
                   <section
@@ -973,12 +1010,14 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                         tabIndex={-1}
                         className="label"
                       >
-                        人工终审
+                        {tr('experiences.manualReview')}
                       </h3>
-                      <span className="mono text-caption text-mute">VERIFIED / SUSPECT</span>
+                      <span className="mono text-caption text-mute">
+                        {tr('experiences.reviewStatus')}
+                      </span>
                     </div>
-                    <p className="text-body-small text-ink2">理由必填；结论与理由会进入审计。</p>
-                    <Field label="终审理由（必填）">
+                    <p className="text-body-small text-ink2">{tr('experiences.reviewAuditHint')}</p>
+                    <Field label={tr('experiences.reviewReason')}>
                       <Textarea
                         value={reviewReason}
                         maxLength={500}
@@ -1000,7 +1039,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                         data-testid="experience-review-close-wait"
                         className="text-body-small text-ink2"
                       >
-                        终审请求在途，完成前不能收起。
+                        {tr('experiences.reviewInProgress')}
                       </p>
                     )}
                     <div className="flex flex-wrap gap-3">
@@ -1011,7 +1050,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                         disabled={reviewBusy !== null}
                         onClick={() => void submitReview('verified')}
                       >
-                        终审通过（verified）
+                        {tr('experiences.verify')}
                       </Button>
                       <Button
                         className="min-h-11"
@@ -1019,7 +1058,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                         disabled={reviewBusy !== null}
                         onClick={() => void submitReview('suspect')}
                       >
-                        标记可疑（suspect）
+                        {tr('experiences.flagSuspect')}
                       </Button>
                     </div>
                   </section>
@@ -1034,11 +1073,11 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
             className="border-t border-line pt-4"
           >
             <h2 id="experience-provenance-heading" className="label">
-              归属与审计
+              {tr('experiences.attributionAudit')}
             </h2>
             <div className="mt-4 space-y-3">
               <div>
-                <span className="label block">录入者</span>
+                <span className="label block">{tr('experiences.createdBy')}</span>
                 <ExperienceAttribution
                   actor={{
                     id: entry.createdById,
@@ -1049,10 +1088,10 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                   }}
                 />
               </div>
-              <Kv k="录入时间" v={formatExperienceDate(entry.createdAt)} />
-              <Kv k="更新时间" v={formatExperienceDate(entry.updatedAt)} />
+              <Kv k={tr('experiences.createdAt')} v={formatExperienceDate(entry.createdAt)} />
+              <Kv k={tr('common.modifiedAt')} v={formatExperienceDate(entry.updatedAt)} />
               <Kv
-                k={qualityStale ? '上次读取终审人' : '终审人'}
+                k={qualityStale ? tr('experiences.previousReviewer') : tr('experiences.reviewer')}
                 v={
                   entry.verifiedBy || entry.verifiedByName ? (
                     <ExperienceAttribution
@@ -1069,11 +1108,13 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 }
               />
               <Kv
-                k={qualityStale ? '上次读取终审时间' : '终审时间'}
+                k={
+                  qualityStale ? tr('experiences.previousReviewTime') : tr('experiences.reviewTime')
+                }
                 v={formatExperienceDate(entry.verifiedAt)}
               />
-              <Kv k="来源项目（自报）" v={entry.sourceProject ?? '—'} />
-              <Kv k="过期时间" v={formatExperienceDate(entry.expiresAt)} />
+              <Kv k={tr('experiences.sourceProject')} v={entry.sourceProject ?? '—'} />
+              <Kv k={tr('experiences.expiresAt')} v={formatExperienceDate(entry.expiresAt)} />
             </div>
           </section>
           <section
@@ -1081,11 +1122,11 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
             className="border-t border-line pt-4"
           >
             <h2 id="experience-applicability-heading" className="label">
-              适用条件详情
+              {tr('experiences.applicabilityDetails')}
             </h2>
             <div className="mt-4 space-y-3">
               <div>
-                <span className="label block">Signals</span>
+                <span className="label block">{tr('experiences.signalLabel')}</span>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {entry.signals.length
                     ? entry.signals.map((signal) => <Tag key={signal}>{signal}</Tag>)
@@ -1093,7 +1134,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
                 </div>
               </div>
               <div>
-                <span className="label block">Domains</span>
+                <span className="label block">{tr('experiences.domains')}</span>
                 <div className="mt-2 flex flex-wrap gap-2">
                   {entry.domains.length
                     ? entry.domains.map((domain) => <Tag key={domain}>{domain}</Tag>)
@@ -1120,12 +1161,13 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
         onClose={() => {
           if (!deleteBusy) setDeleteOpen(false);
         }}
-        title="确认软删经验"
-        code="NO IN-APP RESTORE"
+        title={tr('experiences.softDeleteQuestion')}
       >
         <p className="text-body-small text-ink2">
-          删除后将从目录、检索与分面消失，详情返回 404。应用内没有恢复入口；失败不会跳转。
-          {entry.quality === 'suspect' && !qualityStale ? '该可疑条目也会同时退出复核队列。' : ''}
+          {tr('experiences.softDeleteWarning', {
+            value:
+              entry.quality === 'suspect' && !qualityStale ? tr('experiences.removeFromQueue') : '',
+          })}
         </p>
         {deleteError && (
           <p role="alert" className="mt-3 border-l-2 border-rose/60 pl-3 text-body-small text-ink2">
@@ -1134,7 +1176,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
         )}
         <div className="mt-5 flex justify-end gap-3">
           <Button disabled={deleteBusy} onClick={() => setDeleteOpen(false)}>
-            取消
+            {tr('common.cancel')}
           </Button>
           <Button
             variant="primary"
@@ -1142,7 +1184,7 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
             loading={deleteBusy}
             onClick={() => void confirmDelete()}
           >
-            确认软删
+            {tr('experiences.softDelete')}
           </Button>
         </div>
       </Modal>

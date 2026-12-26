@@ -1,5 +1,7 @@
 'use client';
 
+import { localFormatter, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import {
   lazy,
   Suspense,
@@ -37,44 +39,57 @@ import {
 } from './BoardTaskReferences';
 
 const BoardTaskDescription = lazy(() => import('./BoardTaskDescription'));
-const taskDate = new Intl.DateTimeFormat('zh-CN', {
-  dateStyle: 'medium',
-  timeZone: 'UTC',
-});
-const eventTime = new Intl.DateTimeFormat('zh-CN', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-});
+const taskDate = localFormatter(
+  (locale) =>
+    new Intl.DateTimeFormat(locale, {
+      dateStyle: 'medium',
+      timeZone: 'UTC',
+    }),
+);
+const eventTime = localFormatter(
+  (locale) =>
+    new Intl.DateTimeFormat(locale, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }),
+);
 
 type Task = NonNullable<Awaited<ReturnType<typeof readBoardTask>>>;
 type Board = Pick<BoardWorkspace, 'id' | 'name' | 'lists'>;
 type Relation = Awaited<ReturnType<typeof readBoardTaskRelations>>['dependencies'][number];
 type RelatedTask = NonNullable<Awaited<ReturnType<typeof readBoardTaskReference>>>;
 
-const relationLabels = new Map<string, string>([
-  [TaskDependencyType.BLOCKS, '阻塞依赖'],
-  [TaskDependencyType.RELATES_TO, '相关'],
-  [TaskDependencyType.DUPLICATES, '重复'],
-]);
+const relationLabels = localFormatter(
+  () =>
+    new Map<string, string>([
+      [TaskDependencyType.BLOCKS, uiText('boards.blockingDependency')],
+      [TaskDependencyType.RELATES_TO, uiText('boards.related')],
+      [TaskDependencyType.DUPLICATES, uiText('boards.duplicate')],
+    ]),
+);
 
-const actionLabels = new Map<string, string>([
-  [ActivityAction.CREATED, '创建了任务'],
-  [ActivityAction.UPDATED, '更新了任务'],
-  [ActivityAction.MOVED, '移动了任务'],
-  [ActivityAction.ASSIGNED, '分配了任务'],
-  [ActivityAction.COMMENTED, '添加了评论'],
-  [ActivityAction.STATUS_CHANGED, '更新了任务状态'],
-]);
+const actionLabels = localFormatter(
+  () =>
+    new Map<string, string>([
+      [ActivityAction.CREATED, uiText('boards.taskCreated')],
+      [ActivityAction.UPDATED, uiText('boards.taskUpdated')],
+      [ActivityAction.MOVED, uiText('boards.taskMoved')],
+      [ActivityAction.ASSIGNED, uiText('boards.taskAssigned')],
+      [ActivityAction.COMMENTED, uiText('boards.commentAdded')],
+      [ActivityAction.STATUS_CHANGED, uiText('boards.statusChanged')],
+    ]),
+);
 
 function DateValue({ value, withTime }: { value: string; withTime?: boolean }) {
   return (
     <time className="mono" dateTime={value} title={value}>
-      {(withTime ? eventTime : taskDate).format(new Date(value))}
+      {(withTime ? eventTime() : taskDate()).format(new Date(value))}
     </time>
   );
 }
 
 function CopyTaskId({ id }: { id: string }) {
+  const tr = useUiText();
   const [status, setStatus] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
   const shortId = id.slice(0, 8);
 
@@ -94,10 +109,10 @@ function CopyTaskId({ id }: { id: string }) {
         size="sm"
         variant="ghost"
         icon="copy"
-        aria-label={`复制任务 ID ${shortId}`}
+        aria-label={tr('boards.copyTaskId', { value: shortId })}
         title={id}
         loading={status === 'copying'}
-        loadingLabel="正在复制"
+        loadingLabel={tr('common.copyPending')}
         className="[&>span]:px-1"
         onClick={() => void copy()}
       >
@@ -105,12 +120,12 @@ function CopyTaskId({ id }: { id: string }) {
       </Button>
       {status === 'copied' && (
         <span role="status" className="text-teal-d">
-          已复制任务 ID
+          {tr('boards.taskIdCopied')}
         </span>
       )}
       {status === 'failed' && (
         <span role="alert" className="text-rose">
-          复制任务 ID 失败
+          {tr('boards.taskIdCopyFailed')}
         </span>
       )}
     </div>
@@ -118,21 +133,27 @@ function CopyTaskId({ id }: { id: string }) {
 }
 
 function TaskRecord({ board, task }: { board: Board; task: Task }) {
+  const tr = useUiText();
   const column = board.lists.find((item) => item.id === task.listId);
   const record: { label: string; value: ReactNode }[] = [
-    { label: '看板', value: board.name },
-    { label: '所属列', value: column?.name ?? '列不可用' },
+    { label: tr('common.board'), value: board.name },
+    { label: tr('boards.column'), value: column?.name ?? tr('boards.columnUnavailable') },
     ...(task.createdAt
-      ? [{ label: '创建时间', value: <DateValue value={task.createdAt} withTime /> }]
+      ? [{ label: tr('common.createdAt'), value: <DateValue value={task.createdAt} withTime /> }]
       : []),
-    { label: '更新时间', value: <DateValue value={task.updatedAt} withTime /> },
+    { label: tr('common.modifiedAt'), value: <DateValue value={task.updatedAt} withTime /> },
     ...(task.completedAt
-      ? [{ label: '完成时间', value: <DateValue value={task.completedAt} withTime /> }]
+      ? [
+          {
+            label: tr('boards.completedAt'),
+            value: <DateValue value={task.completedAt} withTime />,
+          },
+        ]
       : []),
   ];
   return (
     <dl
-      aria-label="任务记录"
+      aria-label={tr('boards.taskHistory')}
       className="grid min-w-0 gap-x-6 gap-y-2 border-t border-line pt-4 text-caption text-ink2 sm:grid-cols-2"
     >
       {record.map(({ label, value }) => (
@@ -146,27 +167,34 @@ function TaskRecord({ board, task }: { board: Board; task: Task }) {
 }
 
 function TaskOverview({ task, children }: { task: Task; children: ReactNode }) {
-  const assignee = task.assigneeName ?? (task.assigneeId ? '未知负责人' : '未分配');
+  const tr = useUiText();
+  const assignee =
+    task.assigneeName ?? (task.assigneeId ? tr('boards.unknownAssignee') : tr('boards.unassigned'));
   const summary: { label: string; value: ReactNode }[] = [
     {
-      label: '负责人',
+      label: tr('boards.assignee'),
       value: (
         <>
           {assignee}
-          {task.assigneeDeletedAt && '（已删除）'}
+          {task.assigneeDeletedAt && tr('common.deletedSuffix')}
         </>
       ),
     },
-    { label: '截止日期', value: task.dueDate ? <DateValue value={task.dueDate} /> : '未设置' },
     {
-      label: '里程碑',
-      value: task.milestoneName ?? (task.milestoneId ? '里程碑不可用' : '未设置'),
+      label: tr('boards.dueDate'),
+      value: task.dueDate ? <DateValue value={task.dueDate} /> : tr('common.unset'),
+    },
+    {
+      label: tr('boards.milestone'),
+      value:
+        task.milestoneName ??
+        (task.milestoneId ? tr('boards.milestoneUnavailable') : tr('common.unset')),
     },
   ];
   return (
     <div className="min-w-0 space-y-5">
       <dl
-        aria-label="任务属性"
+        aria-label={tr('boards.taskProperties')}
         className="grid grid-cols-2 gap-x-5 gap-y-3 border-b border-line pb-4 sm:grid-cols-3"
       >
         {summary.map(({ label, value }) => (
@@ -179,13 +207,15 @@ function TaskOverview({ task, children }: { task: Task; children: ReactNode }) {
       <div className="min-w-0 space-y-4">
         <section
           className="min-w-0 space-y-3 [&_table]:[overflow-wrap:normal]"
-          aria-label="任务说明"
+          aria-label={tr('boards.description')}
         >
-          <h4 className="label text-caption text-ink">任务说明</h4>
+          <h4 className="label text-caption text-ink">{tr('boards.description')}</h4>
           {!task.description?.trim() ? (
-            <p className="text-ink2">暂无任务说明。</p>
+            <p className="text-ink2">{tr('boards.noDescription')}</p>
           ) : task.descriptionFormat === 'markdown' ? (
-            <Suspense fallback={<Loading variant="dots" label="正在显示任务说明" />}>
+            <Suspense
+              fallback={<Loading variant="dots" label={tr('boards.displayingDescription')} />}
+            >
               <BoardTaskDescription>{task.description}</BoardTaskDescription>
             </Suspense>
           ) : (
@@ -211,6 +241,7 @@ function TaskRelationList({
   targets: TaskReferenceRows<RelatedTask>;
   onNavigate: (id: string) => void;
 }) {
+  const tr = useUiText();
   return (
     <section className="min-w-0 space-y-2" aria-label={title}>
       <h4 className="label text-caption text-ink">{title}</h4>
@@ -225,7 +256,7 @@ function TaskRelationList({
                 className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-line py-1.5"
               >
                 <span className="shrink-0 text-caption">
-                  {relationLabels.get(relation.type) ?? '关联'}
+                  {relationLabels().get(relation.type) ?? tr('boards.links')}
                 </span>
                 {task ? (
                   <div className="flex min-w-0 flex-1 flex-wrap items-baseline justify-end gap-x-2 gap-y-1">
@@ -250,7 +281,7 @@ function TaskRelationList({
                   </div>
                 ) : (
                   <span className="text-caption">
-                    {entry?.failed ? '读取关联任务失败' : '此任务无法查看'}
+                    {entry?.failed ? tr('boards.linkedTaskFailed') : tr('boards.linkedTaskHidden')}
                   </span>
                 )}
               </li>
@@ -273,12 +304,13 @@ function TaskTabResult<T>({
   label: string;
   children: (data: T) => ReactNode;
 }) {
+  const tr = useUiText();
   return result.state.status === 'loading' ? (
-    <Loading variant="dots" label={`正在读取${label}`} />
+    <Loading variant="dots" label={tr('boards.loadingSection', { value: label })} />
   ) : result.state.status === 'error' ? (
     <ErrorState
-      title={`${label}暂不可用`}
-      description={`无法读取此任务的${label}。`}
+      title={tr('boards.sectionUnavailable', { value: label })}
+      description={tr('boards.taskSectionFailed', { value: label })}
       onRetry={result.retry}
     />
   ) : (
@@ -315,14 +347,15 @@ function TaskTimeline({
   label: string;
   children: ReactNode;
 }) {
+  const tr = useUiText();
   return (
     <div className="space-y-3">
       {count >= BOARD_TASK_TIMELINE_LIMIT && (
         <p className="text-caption">
-          显示最近 {BOARD_TASK_TIMELINE_LIMIT} 条{label}。
+          {tr('boards.recentItems', { value: BOARD_TASK_TIMELINE_LIMIT, value2: label })}
         </p>
       )}
-      <ul aria-label={`${label}列表`}>{children}</ul>
+      <ul aria-label={tr('boards.sectionList', { value: label })}>{children}</ul>
     </div>
   );
 }
@@ -342,6 +375,7 @@ function TaskTabs({
   preserveOverview: boolean;
   activityRevision: number;
 }) {
+  const tr = useUiText();
   const [tab, setTab] = useState('overview');
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set());
   const taskId = task.id;
@@ -416,25 +450,32 @@ function TaskTabs({
         <CopyTaskId id={task.id} />
       </div>
       <Tabs
-        label="任务内容"
+        label={tr('boards.taskContent')}
         value={tab}
         onChange={(next) => {
           setTab(next);
           setVisited((previous) => (previous.has(next) ? previous : new Set([...previous, next])));
         }}
         items={[
-          { id: 'overview', label: '概览', content: overview, keepMounted: preserveOverview },
+          {
+            id: 'overview',
+            label: tr('boards.overview'),
+            content: overview,
+            keepMounted: preserveOverview,
+          },
           {
             id: 'relations',
-            label: '依赖',
+            label: tr('boards.dependencies'),
             content: (
-              <TaskTabResult result={relations} label="依赖">
+              <TaskTabResult result={relations} label={tr('boards.dependencies')}>
                 {(data) => {
                   if (targetIds.length && targets.state.status === 'loading') {
-                    return <Loading variant="dots" label="正在读取关联任务" />;
+                    return <Loading variant="dots" label={tr('boards.loadingLinkedTasks')} />;
                   }
                   if (targetIds.length && targets.state.status === 'error') {
-                    return <TaskReferenceRetry label="关联任务" retry={targets.retry} />;
+                    return (
+                      <TaskReferenceRetry label={tr('common.relatedTask')} retry={targets.retry} />
+                    );
                   }
                   const pageTargets: TaskReferenceRows<RelatedTask> =
                     targets.state.status === 'ready' ? targets.state.data : new Map();
@@ -448,8 +489,8 @@ function TaskTabs({
                     <div className="space-y-6">
                       {(blockers.length > 0 || data.blockers.length === 0) && (
                         <TaskRelationList
-                          title="阻塞任务"
-                          empty="当前没有阻塞任务。"
+                          title={tr('boards.blockingTasks')}
+                          empty={tr('boards.noBlockers')}
                           relations={blockers}
                           targets={pageTargets}
                           onNavigate={onNavigate}
@@ -457,17 +498,20 @@ function TaskTabs({
                       )}
                       {(dependencies.length > 0 || data.dependencies.length === 0) && (
                         <TaskRelationList
-                          title="依赖任务"
-                          empty="暂无依赖任务。"
+                          title={tr('boards.dependencyTasks')}
+                          empty={tr('boards.noDependencies')}
                           relations={dependencies}
                           targets={pageTargets}
                           onNavigate={onNavigate}
                         />
                       )}
                       {[...pageTargets.values()].some((entry) => entry.failed) && (
-                        <TaskReferenceRetry label="部分关联任务" retry={targets.retry} />
+                        <TaskReferenceRetry
+                          label={tr('boards.someLinkedTasks')}
+                          retry={targets.retry}
+                        />
                       )}
-                      <TaskReferencePager label="关联任务" {...targets} />
+                      <TaskReferencePager label={tr('common.relatedTask')} {...targets} />
                     </div>
                   );
                 }}
@@ -476,16 +520,16 @@ function TaskTabs({
           },
           {
             id: 'comments',
-            label: '评论',
+            label: tr('boards.comments'),
             content: (
-              <TaskTabResult result={comments} label="评论">
+              <TaskTabResult result={comments} label={tr('boards.comments')}>
                 {(rows) =>
                   rows.length ? (
-                    <TaskTimeline count={rows.length} label="评论">
+                    <TaskTimeline count={rows.length} label={tr('boards.comments')}>
                       {rows.map((row) => (
                         <TimelineEntry
                           key={row.id}
-                          who={row.authorName ?? '未知作者'}
+                          who={row.authorName ?? tr('boards.unknownAuthor')}
                           createdAt={row.createdAt}
                         >
                           {row.content}
@@ -493,7 +537,7 @@ function TaskTabs({
                       ))}
                     </TaskTimeline>
                   ) : (
-                    <p>暂无评论。</p>
+                    <p>{tr('boards.noComments')}</p>
                   )
                 }
               </TaskTabResult>
@@ -501,24 +545,24 @@ function TaskTabs({
           },
           {
             id: 'activity',
-            label: '活动',
+            label: tr('common.activity'),
             content: (
-              <TaskTabResult result={activities} label="活动">
+              <TaskTabResult result={activities} label={tr('common.activity')}>
                 {(rows) =>
                   rows.length ? (
-                    <TaskTimeline count={rows.length} label="活动">
+                    <TaskTimeline count={rows.length} label={tr('common.activity')}>
                       {rows.map((row) => (
                         <TimelineEntry
                           key={row.id}
-                          who={`${row.actorName ?? '未知执行者'}${row.actorDeletedAt ? '（已删除）' : ''}`}
+                          who={`${row.actorName ?? tr('boards.unknownActor')}${row.actorDeletedAt ? tr('common.deletedSuffix') : ''}`}
                           createdAt={row.createdAt}
                         >
-                          {row.details ?? actionLabels.get(row.action) ?? row.action}
+                          {row.details ?? actionLabels().get(row.action) ?? row.action}
                         </TimelineEntry>
                       ))}
                     </TaskTimeline>
                   ) : (
-                    <p>暂无活动记录。</p>
+                    <p>{tr('boards.noActivity')}</p>
                   )
                 }
               </TaskTabResult>
@@ -547,6 +591,7 @@ function TaskSelection({
   guard: ExitGuard;
   onSaved?: (change: TaskSaved) => void;
 }) {
+  const tr = useUiText();
   const boardId = board.id;
   const read = useCallback(
     (token: string, signal: AbortSignal) => readBoardTask(token, { boardId, taskId }, signal),
@@ -559,10 +604,14 @@ function TaskSelection({
   const [activityRevision, setActivityRevision] = useState(0);
   const [saved, setSaved] = useState(false);
   const clearSaved = useCallback(() => setSaved(false), []);
-  if (state.status === 'loading') return <Loading label="正在读取任务" />;
+  if (state.status === 'loading') return <Loading label={tr('boards.loadingTask')} />;
   if (state.status === 'error') {
     return (
-      <ErrorState title="任务暂不可用" description="暂时无法读取此任务，请重试。" onRetry={retry} />
+      <ErrorState
+        title={tr('boards.taskUnavailable')}
+        description={tr('boards.loadTaskRetry')}
+        onRetry={retry}
+      />
     );
   }
   const task = editedTask === undefined ? state.data : editedTask;
@@ -571,10 +620,10 @@ function TaskSelection({
       <>
         {saved && (
           <p role="status" className="text-caption text-teal-d">
-            任务已保存
+            {tr('boards.taskSaved')}
           </p>
         )}
-        <EmptyState title="无法打开此任务" description="无法在此看板查看该任务。" />
+        <EmptyState title={tr('boards.cannotOpenTask')} description={tr('boards.cannotViewTask')} />
       </>
     );
   }
@@ -595,7 +644,7 @@ function TaskSelection({
     <>
       {saved && (
         <p role="status" className="text-caption text-teal-d">
-          任务已保存
+          {tr('boards.taskSaved')}
         </p>
       )}
       <TaskTabs
@@ -666,6 +715,7 @@ function BoardTaskDrawerSession({
   onSaved,
   navigationGuard,
 }: BoardTaskDrawerProps) {
+  const tr = useUiText();
   const [trail, setTrail] = useState<{
     currentId: string;
     previous: Pick<Task, 'id' | 'title'>[];
@@ -722,7 +772,7 @@ function BoardTaskDrawerSession({
             onSelect(null);
           })
         }
-        title="任务详情"
+        title={tr('boards.taskDetails')}
         className="max-w-2xl"
         backdrop="context"
       >
@@ -734,7 +784,9 @@ function BoardTaskDrawerSession({
               icon="back"
               onClick={() => guard(() => returnToTask(back))}
             >
-              <span className="[overflow-wrap:anywhere]">返回 {back.title}</span>
+              <span className="[overflow-wrap:anywhere]">
+                {tr('boards.backTo', { value: back.title })}
+              </span>
             </Button>
           )}
           {taskId !== null && (
@@ -754,12 +806,12 @@ function BoardTaskDrawerSession({
       <Modal
         open={pendingExit !== null && pendingExit.from === taskId}
         onClose={() => setPendingExit(null)}
-        title="放弃未保存的修改？"
+        title={tr('common.discardChanges')}
       >
-        <p className="text-body-small">当前任务的草稿尚未保存。</p>
+        <p className="text-body-small">{tr('boards.unsavedTask')}</p>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={() => setPendingExit(null)}>
-            继续编辑
+            {tr('common.keepEditing')}
           </Button>
           <Button
             onClick={() => {
@@ -771,7 +823,7 @@ function BoardTaskDrawerSession({
               });
             }}
           >
-            放弃修改
+            {tr('boards.discardChanges')}
           </Button>
         </div>
       </Modal>

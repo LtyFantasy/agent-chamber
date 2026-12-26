@@ -6,6 +6,7 @@
  * 按人类账号隔离内存态，只有用户操作才可打开原会话或新建。切换账号卸载订阅与所有正文。
  * 修改时同步权威文档并回归 tests/remote.test.tsx、Shell 和移动布局。
  */
+import { useUiText } from '../../i18n/client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RemoteEndpoint, RemoteSession } from '@agent-chamber/remote-protocol';
 import { useAuth } from '../../components/auth/AuthProvider';
@@ -29,6 +30,7 @@ import { DeviceNameDialog } from './DeviceNameDialog';
 import { BindingDialog } from './BindingDialog';
 
 export default function RemoteScene() {
+  const tr = useUiText();
   const { user, getAccessToken, refreshAccessToken } = useAuth();
   const api = useMemo(
     () => remoteApi({ getAccessToken, refreshAccessToken }),
@@ -37,11 +39,12 @@ export default function RemoteScene() {
   return user ? (
     <Workspace key={user.id + user.role} api={api} ownerId={user.id} />
   ) : (
-    <Loading label="正在确认登录状态" />
+    <Loading label={tr('remote.checkingSignIn')} />
   );
 }
 
 function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
+  const tr = useUiText();
   const {
     directory,
     error,
@@ -198,18 +201,21 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
         className={cn('flex shrink-0 items-center justify-between gap-2', detail && 'hidden')}
       >
         <div className="brackets-tl min-w-0 pl-3 py-1">
-          <div className="label text-teal-d hidden sm:block">Remote Sessions</div>
-          <h1 className="font-display whitespace-nowrap text-subtitle sm:text-title text-ink">
-            远程会话
+          <h1 className="font-display leading-tight text-subtitle sm:text-title text-ink">
+            {tr('nav.remoteSessions')}
           </h1>
         </div>
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
           <span className="hidden md:flex gap-2 items-center mr-2 text-code">
             <StatusDot status={error ? 'offline' : live ? 'online' : 'idle'} />
-            {error ? '同步中断' : live ? '实时更新' : '正在重连'}
+            {error
+              ? tr('remote.syncStopped')
+              : live
+                ? tr('remote.live')
+                : tr('remote.reconnecting')}
           </span>
           <IconButton
-            aria-label="刷新会话"
+            aria-label={tr('remote.refreshSessions')}
             name="retry"
             className="max-sm:border-transparent"
             onClick={refresh}
@@ -218,17 +224,19 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
             size="sm"
             onClick={manage}
             aria-label={
-              (devices.length ? '设备 · ' + devices.length : '设备') +
-              (updateFailures ? '，' + updateFailures + ' 台更新需处理' : '')
+              (devices.length
+                ? tr('remote.deviceCount', { value: devices.length })
+                : tr('remote.devices')) +
+              (updateFailures ? tr('remote.deviceUpdateAttention', { value: updateFailures }) : '')
             }
           >
             <span className="inline-flex items-center gap-1 whitespace-nowrap text-body-small tracking-normal">
-              设备
+              {tr('remote.devices')}
               {devices.length > 0 && <span className="hidden sm:inline"> · {devices.length}</span>}
               {updateFailures > 0 && (
                 <span
                   className="inline-grid size-4 place-items-center border border-amber bg-amber/10 font-semibold leading-none text-ink"
-                  title="Connector 更新需处理"
+                  title={tr('remote.connectorNeedsAttention')}
                   aria-hidden="true"
                 >
                   !
@@ -245,7 +253,7 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
             >
               <span className="flex items-center gap-1 text-body-small tracking-normal whitespace-nowrap">
                 <Icon name="plus" size={14} className="hidden sm:block" />
-                新建
+                {tr('remote.new')}
               </span>
             </Button>
           )}
@@ -258,7 +266,7 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
         >
           {error}
           <Button size="sm" onClick={refresh}>
-            重试
+            {tr('common.retry')}
           </Button>
         </div>
       )}
@@ -266,7 +274,7 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
         error ? (
           <ErrorState description={error} onRetry={refresh} />
         ) : (
-          <Loading label="正在读取设备和会话" />
+          <Loading label={tr('remote.loadingDevicesSessions')} />
         )
       ) : !devices.length ? (
         <div className="panel brackets brackets-teal grid min-h-0 flex-1 place-items-center overflow-y-auto p-5">
@@ -278,13 +286,10 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
               <span className="w-12 border-t border-dashed border-teal" />
               <Icon size={32} name="chat" />
             </div>
-            <h2 className="text-subtitle text-ink">连接你的电脑</h2>
-            <p>
-              Windows、Linux 和 macOS（Apple Silicon）电脑配对一次，即可发现 Codex、Kimi Code、
-              DeepSeek Harness 和 Claude Code 会话。可在设备设置中限制客户端和项目。
-            </p>
+            <h2 className="text-subtitle text-ink">{tr('remote.connectComputer')}</h2>
+            <p>{tr('remote.pairingOverview')}</p>
             <Button variant="primary" icon="link" onClick={pair} disabled={!usable}>
-              配对设备
+              {tr('remote.pairDevice')}
             </Button>
           </div>
         </div>
@@ -333,8 +338,8 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
               {session && device && (
                 <button
                   type="button"
-                  aria-label={folded ? '展开会话列表' : '收起会话列表'}
-                  title={folded ? '展开会话列表' : '收起会话列表'}
+                  aria-label={folded ? tr('remote.expandSessions') : tr('remote.collapseSessions')}
+                  title={folded ? tr('remote.expandSessions') : tr('remote.collapseSessions')}
                   aria-expanded={!folded}
                   aria-controls="remote-directory"
                   onClick={toggleList}
@@ -368,8 +373,8 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
                   <IconButton
                     name="sidebar"
                     size={19}
-                    aria-label="切换会话"
-                    title="切换会话"
+                    aria-label={tr('remote.switchSession')}
+                    title={tr('remote.switchSession')}
                     aria-haspopup="dialog"
                     className="min-h-11 min-w-11 shrink-0 border-transparent"
                     onClick={showDrawer}
@@ -399,13 +404,11 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
             <div className="hidden md:flex flex-col items-center justify-center gap-4 p-6 overflow-y-auto">
               <Icon name="terminal" size={36} className="text-teal-d" />
               <h2 className="text-subtitle text-ink">
-                {sessions.length ? '选择会话，继续电脑上的工作' : '等待电脑同步会话'}
+                {sessions.length ? tr('remote.selectToContinue') : tr('remote.waitingForSessions')}
               </h2>
-              <p>
-                {online} 台在线 · {targets.length} 个可新建会话的工作区
-              </p>
+              <p>{tr('remote.onlineWorkspaces', { value: online, value2: targets.length })}</p>
               <Button icon="settings" onClick={manage}>
-                管理设备
+                {tr('remote.manageDevices')}
               </Button>
             </div>
           )}

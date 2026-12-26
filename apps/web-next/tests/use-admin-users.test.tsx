@@ -150,7 +150,7 @@ describe('读取', () => {
     );
     render(<Probe query={{ q: '', kind: 'all', page: 1 }} />);
     await waitFor(() => expect(status()).toBe('adminRequired'));
-    expect(text('message')).toContain('不是管理员');
+    expect(text('message')).toContain('仅管理员可以查看用户列表');
     expect(auth.refreshAccessToken).not.toHaveBeenCalled();
   });
 

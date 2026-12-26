@@ -143,8 +143,11 @@ describe('logs scene', () => {
     renderScene();
     await screen.findByText('Ada');
     expect(screen.getByText('系统')).toBeInTheDocument();
-    expect(screen.getByText('task · abcdef01')).toBeInTheDocument();
-    expect(screen.getByText('doc · ffffffff')).toBeInTheDocument();
+    expect(screen.getByText('任务 · abcdef01')).toBeInTheDocument();
+    expect(screen.getByText('文档 · ffffffff')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: '看板成员' })).toHaveValue('board_member');
+    expect(screen.getByRole('option', { name: '重置 API 密钥' })).toHaveValue('reset_api_key');
+    expect(document.querySelector('option[value^="roundtable_"]')).toBeNull();
   });
 
   it('shows the orphan actor copy instead of a blank cell', async () => {
@@ -176,7 +179,7 @@ describe('logs scene', () => {
     renderScene();
     const row = await screen.findByRole('button', { name: /Ada/ });
     fireEvent.click(row);
-    expect(await screen.findByText('NEW DATA')).toBeInTheDocument();
+    expect(await screen.findByText('变更后')).toBeInTheDocument();
     expect(screen.getByText(/"status": "done"/)).toBeInTheDocument();
   });
 

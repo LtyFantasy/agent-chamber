@@ -155,12 +155,12 @@ describe('agent connect scene', () => {
     fireEvent.click(await screen.findByRole('button', { name: /影/ }));
     await screen.findByText('ci-runner');
     request.mockResolvedValueOnce({ ...activeKey, id: 'k3', name: 'laptop', apiKey: 'ask_brandnewsecret' });
-    fireEvent.change(screen.getByLabelText('新钥匙名称'), { target: { value: 'laptop' } });
-    fireEvent.click(screen.getByRole('button', { name: '创建 API Key' }));
+    fireEvent.change(screen.getByLabelText('新密钥名称'), { target: { value: 'laptop' } });
+    fireEvent.click(screen.getByRole('button', { name: '创建 API 密钥' }));
     await screen.findByText('ask_brandnewsecret');
     expect(screen.getByText('仅显示这一次')).toBeInTheDocument();
     // 两种复制是这一屏的核心动作：只转钥匙 / 转整个接入上下文。
-    expect(screen.getByRole('button', { name: '复制 API Key' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制 API 密钥' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '复制交接全文' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
     expect(screen.queryByText('ask_brandnewsecret')).not.toBeInTheDocument();
@@ -187,9 +187,9 @@ describe('agent connect scene', () => {
       throw new Error(`unexpected ${method} ${path}`);
     });
     renderScene();
-    await screen.findByText('创建第一个 Agent');
+    await screen.findByText('创建第一个智能体');
     fireEvent.change(screen.getByLabelText('名称'), { target: { value: 'Nova' } });
-    fireEvent.click(screen.getByRole('button', { name: '创建 Agent' }));
+    fireEvent.click(screen.getByRole('button', { name: '创建智能体' }));
     await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
       method: 'POST', path: '/agents', body: { name: 'Nova' },
     })));

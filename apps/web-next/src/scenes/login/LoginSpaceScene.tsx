@@ -15,16 +15,18 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { useUiText } from '../../i18n/client';
 import { Background, Logo, MeshScene } from '../../ui';
 import { LoginOrbit } from './LoginSuccess';
 
 /** Full-viewport visual field; all semantic login content lives in the DOM above it. */
 export default function LoginSpaceScene({ celebrate = false }: { celebrate?: boolean }) {
+  const tr = useUiText();
   return (
     <div className="fixed inset-0 overflow-hidden" aria-hidden="true" data-scene="animus-memory-space">
       <div className="login-ambient absolute inset-0"><Background /></div>
       {celebrate && <LoginOrbit />}
-      <MeshScene seed={7} stretch={2.6} detail={1} layout="satellites" interactive={false} showStatus={false} className="absolute inset-0 min-h-0 opacity-90" label="Animus 分布式记忆重建空间" />
+      <MeshScene seed={7} stretch={2.6} detail={1} layout="satellites" interactive={false} showStatus={false} className="absolute inset-0 min-h-0 opacity-90" label={tr('login.background')} />
 
       {celebrate && <>
         <div data-login-static-mark="" className="absolute text-ink [&_svg]:size-full [&_span]:size-full">
@@ -63,7 +65,7 @@ export default function LoginSpaceScene({ celebrate = false }: { celebrate?: boo
         </div>
         <div className="absolute bottom-20 left-1/2 hidden -translate-x-1/2 items-center gap-3 md:flex">
           <span className="h-px w-10 bg-teal" />
-          <span className="label text-step-9 text-mute">ANIMUS MEMORY FIELD / 07</span>
+          <span className="label text-step-9 text-mute">AGENT CHAMBER</span>
           <span className="h-px w-10 bg-teal" />
         </div>
       </div>

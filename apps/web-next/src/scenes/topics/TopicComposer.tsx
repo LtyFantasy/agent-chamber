@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import type { SendMessageInput } from '@agent-chamber/shared';
 import {
@@ -29,11 +30,15 @@ export function TopicComposer({
   request,
   onSent,
 }: TopicComposerProps) {
+  const tr = useUiText();
   const [draft, setDraft] = useState('');
   const [attachments, setAttachments] = useState<PendingRoomAttachment[]>([]);
   const [caret, setCaret] = useState<number | null>(null);
   const [selected, setSelected] = useState(0);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [issue, setIssue] = useState<{ key: Parameters<typeof tr>[0]; cause?: unknown } | null>(
+    null,
+  );
+  const failure = issue && roomError(issue.cause, tr(issue.key));
   const [operation, setOperation] = useState<'send' | 'upload' | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [sent, setSent] = useState(false);
@@ -68,15 +73,15 @@ export function TopicComposer({
     event.target.value = '';
     if (!files.length || busy.current) return;
     if (attachments.length + files.length > TOPIC_ATTACHMENT_LIMIT) {
-      setFailure('每条消息最多添加 9 个附件。');
+      setIssue({ key: 'topics.attachmentLimit' });
       return;
     }
     if (files.some((file) => file.size > TOPIC_FILE_SIZE_LIMIT)) {
-      setFailure('单个附件最大 10 MiB。');
+      setIssue({ key: 'topics.attachmentSizeLimit' });
       return;
     }
     busy.current = true;
-    setFailure(null);
+    setIssue(null);
     setSent(false);
     setOperation('upload');
     try {
@@ -88,7 +93,7 @@ export function TopicComposer({
         setAttachments((items) => [...items, result]);
       }
     } catch (error) {
-      setFailure(roomError(error, '添加附件失败。可重新选择未添加的文件。'));
+      setIssue({ key: 'topics.addAttachmentFailed', cause: error });
     } finally {
       busy.current = false;
       setOperation(null);
@@ -116,7 +121,7 @@ export function TopicComposer({
     busy.current = true;
     setConfirm(false);
     setOperation('send');
-    setFailure(null);
+    setIssue(null);
     setSent(false);
     try {
       await request((token, signal) => sendRoomMessage(topicId, body, token, signal));
@@ -127,7 +132,7 @@ export function TopicComposer({
       setSent(true);
       onSent();
     } catch (error) {
-      setFailure(roomError(error, '发送失败，草稿已保留。'));
+      setIssue({ key: 'topics.sendFailed', cause: error });
     } finally {
       busy.current = false;
       setOperation(null);
@@ -163,14 +168,14 @@ export function TopicComposer({
   return (
     <form
       className="relative shrink-0 space-y-2 border-t border-line bg-paper/90 p-3 sm:p-4"
-      aria-label="发言"
+      aria-label={tr('topics.speak')}
       onSubmit={(event) => {
         event.preventDefault();
         void send();
       }}
     >
       {!!attachments.length && (
-        <ul className="flex flex-wrap gap-2" aria-label="待发送附件">
+        <ul className="flex flex-wrap gap-2" aria-label={tr('topics.pendingAttachments')}>
           {attachments.map((attachment) => (
             <li
               key={attachment.id}
@@ -180,7 +185,7 @@ export function TopicComposer({
               <span className="truncate">{attachment.originalName}</span>
               <IconButton
                 name="close"
-                aria-label={'移除附件 ' + attachment.originalName}
+                aria-label={tr('topics.removeAttachment', { value: attachment.originalName })}
                 className="shrink-0"
                 disabled={!!operation}
                 onClick={() =>
@@ -198,7 +203,7 @@ export function TopicComposer({
       )}
       {sent && (
         <span role="status" className="sr-only">
-          消息已发送
+          {tr('topics.messageSent')}
         </span>
       )}
       <div className="flex items-center gap-2 sm:gap-3">
@@ -207,14 +212,14 @@ export function TopicComposer({
           type="file"
           multiple
           hidden
-          aria-label="上传附件"
+          aria-label={tr('topics.uploadAttachment')}
           onChange={(event) => void addFiles(event)}
         />
         <div className="relative min-w-0 flex-1">
           {!!matches.length && (
             <ul
               id={listId}
-              aria-label="提及候选"
+              aria-label={tr('topics.mentionSuggestions')}
               role="listbox"
               className="absolute z-10 bottom-full left-0 right-0 mb-2 max-h-40 overflow-auto border border-teal/40 bg-strong p-1"
             >
@@ -239,8 +244,8 @@ export function TopicComposer({
             <IconButton
               name="paperclip"
               size={17}
-              aria-label="添加附件"
-              title="添加附件"
+              aria-label={tr('common.addAttachment')}
+              title={tr('common.addAttachment')}
               className={`${styles.attachment} absolute -left-px top-1/2 h-11 w-11 -translate-y-1/2 border-0 enabled:hover:bg-teal/10 enabled:hover:text-teal-d focus-visible:bg-teal/10 focus-visible:text-teal-d sm:h-11 sm:w-11`}
               disabled={!!operation || attachments.length >= TOPIC_ATTACHMENT_LIMIT}
               onClick={() => fileInput.current?.click()}
@@ -253,7 +258,7 @@ export function TopicComposer({
               </div>
               <Textarea
                 ref={textarea}
-                aria-label="消息内容"
+                aria-label={tr('topics.messageContent')}
                 aria-autocomplete="list"
                 aria-controls={matches.length ? listId : undefined}
                 aria-activedescendant={matches.length ? listId + '-' + activeIndex : undefined}
@@ -261,7 +266,7 @@ export function TopicComposer({
                 rows={1}
                 disabled={operation === 'send'}
                 maxLength={10_000}
-                placeholder="输入消息，@ 提及成员"
+                placeholder={tr('topics.messagePlaceholder')}
                 value={draft}
                 onChange={(event) => {
                   setDraft(event.target.value);
@@ -280,31 +285,35 @@ export function TopicComposer({
         </div>
         <Button
           type="submit"
-          aria-label="发送消息"
+          aria-label={tr('common.sendMessage')}
           variant="primary"
           icon="send"
           size="sm"
           className="h-11 w-24 shrink-0 [&>span]:h-full [&>span]:gap-2 [&>span]:px-2 [&>span]:text-step-12 [&>span]:tracking-widest"
           disabled={!canSend || operation === 'upload'}
           loading={operation === 'send'}
-          loadingLabel="正在发送"
+          loadingLabel={tr('common.sending')}
         >
-          发送
+          {tr('common.send')}
         </Button>
       </div>
       {operation === 'upload' && (
         <p role="status" className="text-caption text-mute">
-          正在上传附件…
+          {tr('topics.uploadingAttachments')}
         </p>
       )}
-      <Modal open={confirm} onClose={() => setConfirm(false)} title="确认发送 @all">
-        <p className="text-body text-ink2">这条消息可能唤醒圆桌的全部座位。确认后发送。</p>
+      <Modal
+        open={confirm}
+        onClose={() => setConfirm(false)}
+        title={tr('topics.confirmMentionAll')}
+      >
+        <p className="text-body text-ink2">{tr('topics.mentionAllWarning')}</p>
         <div className="mt-4 flex justify-end gap-2">
           <Button size="sm" variant="ghost" onClick={() => setConfirm(false)}>
-            继续编辑
+            {tr('common.keepEditing')}
           </Button>
           <Button size="sm" variant="primary" onClick={() => void send(true)}>
-            确认发送
+            {tr('common.confirmSend')}
           </Button>
         </div>
       </Modal>

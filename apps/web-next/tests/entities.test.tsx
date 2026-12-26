@@ -257,36 +257,38 @@ function profileId(): string | null {
 describe('目录与 Tabs', () => {
   it('renders real Human and Agent fields with server kind counts', () => {
     renderScene();
-    expect(screen.getByRole('heading', { name: '用户与 Agent 实体' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '用户列表' })).toBeInTheDocument();
     // 计数来自 kindCounts（03/03 人类 03、Agent 01），不是当前页过滤出来的。
     expect(within(screen.getByRole('tab', { name: /全部/ })).getByText('04')).toBeInTheDocument();
     expect(within(screen.getByRole('tab', { name: /人类/ })).getByText('03')).toBeInTheDocument();
-    expect(within(screen.getByRole('tab', { name: /^Agent/ })).getByText('01')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('tab', { name: /^智能体/ })).getByText('01'),
+    ).toBeInTheDocument();
 
     const selfRow = rowOf('admin@dev.local');
-    expect(within(selfRow).getByText('ADMIN')).toBeInTheDocument();
-    expect(within(selfRow).getByText('2 个 Agent')).toBeInTheDocument();
+    expect(within(selfRow).getByText('管理员')).toBeInTheDocument();
+    expect(within(selfRow).getByText('2 个智能体')).toBeInTheDocument();
     expect(within(selfRow).getByText('今天')).toBeInTheDocument();
 
     const editorRow = rowOf('editor@dev.local');
-    expect(within(editorRow).getByText('EDITOR')).toBeInTheDocument();
+    expect(within(editorRow).getByText('编辑者')).toBeInTheDocument();
     expect(within(editorRow).getByText('从未')).toBeInTheDocument();
     expect(within(rowOf('paused@dev.local')).getByText('已停用')).toBeInTheDocument();
 
     const agentRow = rowOf('Atlas');
-    expect(within(agentRow).getByText('AGENT')).toBeInTheDocument();
+    expect(within(agentRow).getByText('智能体')).toBeInTheDocument();
     expect(within(agentRow).getByText('梳理跨仓库依赖与回归')).toBeInTheDocument();
     expect(within(agentRow).getByText('管理员本人')).toBeInTheDocument();
     expect(within(agentRow).getByText('42 条消息')).toBeInTheDocument();
 
-    expect(screen.getByText('SHOWING 4 / 4')).toBeInTheDocument();
+    expect(screen.getByText('显示 4 / 4')).toBeInTheDocument();
     expect(profileId()).toBe('u1');
   });
 
   it('switches kind through the server query instead of filtering the current page', async () => {
     const user = userEvent.setup();
     renderScene();
-    await user.click(screen.getByRole('tab', { name: /^Agent/ }));
+    await user.click(screen.getByRole('tab', { name: /^智能体/ }));
     expect(mock.queries.at(-1)).toEqual({ q: '', kind: 'agent', page: 1 });
     // 本页仍是被 mock 返回的同一批行：若场景自己做了角色过滤，人类行会在这里消失。
     expect(rowOf('admin@dev.local')).toBeInTheDocument();
@@ -308,7 +310,7 @@ describe('目录与 Tabs', () => {
       },
     });
     renderScene();
-    const toolbar = screen.getByText(/SHOWING 2 \/ 45/).closest('div') as HTMLElement;
+    const toolbar = screen.getByText(/显示 2 \/ 45/).closest('div') as HTMLElement;
     expect(within(toolbar).getByRole('button', { name: '上一页' })).toBeEnabled();
     expect(within(toolbar).getByRole('button', { name: '下一页' })).toBeEnabled();
     expect(within(toolbar).getByRole('button', { name: '刷新实体目录' })).toBeEnabled();
@@ -371,7 +373,7 @@ describe('空态与显式状态', () => {
     mock.state.current = ready([self, editor, atlas]);
     const user = userEvent.setup();
     const { rerender } = renderScene();
-    await user.click(screen.getByRole('tab', { name: /^Agent/ }));
+    await user.click(screen.getByRole('tab', { name: /^智能体/ }));
     await user.type(screen.getByLabelText('搜索实体名称、邮箱或描述'), '不存在');
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 350));
@@ -429,11 +431,11 @@ describe('宽屏内联 Profile', () => {
     renderScene();
     await user.click(rowOf('Atlas'));
     const inline = profile() as HTMLElement;
-    expect(within(inline).getByText('AGENT')).toBeInTheDocument();
+    expect(within(inline).getByText('智能体')).toBeInTheDocument();
     expect(within(inline).getByText('梳理跨仓库依赖与回归')).toBeInTheDocument();
     expect(within(inline).getByText('review')).toBeInTheDocument();
     expect(within(inline).getByText('docs')).toBeInTheDocument();
-    expect(within(inline).getByText('参与 Topic')).toBeInTheDocument();
+    expect(within(inline).getByText('参与的话题')).toBeInTheDocument();
     expect(within(inline).getByText('发送消息')).toBeInTheDocument();
     expect(within(inline).getAllByText('最后活跃').length).toBeGreaterThan(0);
     expect(within(inline).queryByRole('button', { name: '编辑账号' })).not.toBeInTheDocument();
@@ -447,7 +449,7 @@ describe('宽屏内联 Profile', () => {
     const inline = profile() as HTMLElement;
     expect(within(inline).getByRole('button', { name: '删除账号' })).toBeDisabled();
     expect(within(inline).getByText(/这是当前登录账号/)).toBeInTheDocument();
-    expect(within(inline).getByText('名下 Agent')).toBeInTheDocument();
+    expect(within(inline).getByText('名下智能体')).toBeInTheDocument();
 
     await user.click(rowOf('editor@dev.local'));
     expect(
@@ -534,7 +536,7 @@ describe('窄屏 Drawer', () => {
     renderScene();
 
     await user.click(rowOf('editor@dev.local'));
-    await user.click(screen.getByRole('tab', { name: /^Agent/ }));
+    await user.click(screen.getByRole('tab', { name: /^智能体/ }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     await user.click(rowOf('editor@dev.local'));
@@ -726,8 +728,8 @@ describe('功能文字的弱层级角色', () => {
     const user = userEvent.setup();
     renderScene();
     // 表头与 SHOWING 承载功能信息：回退到装饰用的 text-mute 会降对比度。
-    expect(screen.getByText('Entity').parentElement).toHaveClass('text-mute-strong');
-    expect(screen.getByText(/SHOWING 4 \/ 4/)).toHaveClass('text-mute-strong');
+    expect(screen.getByText('成员').parentElement).toHaveClass('text-mute-strong');
+    expect(screen.getByText(/显示 4 \/ 4/)).toHaveClass('text-mute-strong');
     // 行内邮箱与详情头的邮箱/归属人。
     expect(screen.getByText('editor@dev.local')).toHaveClass('text-mute-strong');
     const inline = profile() as HTMLElement;
@@ -736,11 +738,11 @@ describe('功能文字的弱层级角色', () => {
 
     await user.click(rowOf('Atlas'));
     const agent = profile() as HTMLElement;
-    expect(within(agent).getByText(/Agent 的凭证与配置由所属人类管理/)).toHaveClass(
+    expect(within(agent).getByText(/智能体的凭证与配置由所属人类管理/)).toHaveClass(
       'text-mute-strong',
     );
     // 装饰性标识仍是弱层级，不能被顺手改成功能色。
-    expect(within(agent).getByText(/^ENTITY /)).toHaveClass('text-mute/80');
+    expect(within(agent).getByText(/^成员 /)).toHaveClass('text-mute/80');
   });
 });
 
@@ -792,16 +794,16 @@ describe('归属关系浏览', () => {
     const orbit = document.querySelector('[data-fleet-orbit]') as HTMLElement;
     expect(within(orbit).getAllByRole('button')).toHaveLength(6);
     expect(fetchAgentActivity).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: '查看全部 11 名 Agent' }));
+    await user.click(screen.getByRole('button', { name: '查看全部 11 个智能体' }));
     await user.click(screen.getByRole('button', { name: '归属名单下一页' }));
-    const pick = await screen.findByRole('button', { name: '查看 Agent 巡查 11' });
+    const pick = await screen.findByRole('button', { name: '查看智能体 巡查 11' });
     pick.focus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(profileId()).toBe('remote-11'));
     expect(fetchEntityDetail).toHaveBeenCalledWith('remote-11', 'token', expect.any(AbortSignal));
     expect(fetchAgentActivity).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole('button', { name: '返回上一实体' }));
-    expect(await screen.findByRole('button', { name: '查看 Agent 巡查 11' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '查看智能体 巡查 11' })).toBeInTheDocument();
     expect(rowOf('admin@dev.local')).toHaveAttribute('aria-pressed', 'true');
     expect(mock.queries.at(-1)).toEqual({ kind: 'human', q: 'admin', page: 2 });
   });
@@ -818,7 +820,7 @@ describe('归属关系浏览', () => {
     const drawer = screen.getByRole('dialog');
     await user.click(within(drawer).getByRole('button', { name: '查看所有者 管理员本人' }));
     expect(
-      await within(drawer).findByRole('button', { name: '查看 Agent 巡查 1' }),
+      await within(drawer).findByRole('button', { name: '查看智能体 巡查 1' }),
     ).toBeInTheDocument();
     expect(document.querySelector('[data-fleet-orbit]')).toBeNull();
     expect(drawer).toContainElement(document.activeElement as HTMLElement);
@@ -832,10 +834,10 @@ describe('归属关系浏览', () => {
     mockFleet([atlas]);
     const user = userEvent.setup();
     renderScene();
-    expect(screen.getByText('尚无名下 Agent')).toBeInTheDocument();
+    expect(screen.getByText('尚无名下智能体')).toBeInTheDocument();
     expect(fetchAdminEntities).not.toHaveBeenCalled();
     await user.click(rowOf('admin@dev.local'));
-    expect(await screen.findByRole('button', { name: '查看 Agent Atlas' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '查看智能体 Atlas' })).toBeInTheDocument();
     expect(document.querySelector('[data-fleet-orbit]')).toBeNull();
   });
 
@@ -954,7 +956,7 @@ describe('实体深链（?entity=）', () => {
     // 切 Tab
     const first = renderScene({ entityLink: { status: 'id', id: 'a9' } });
     await waitFor(() => expect(profileId()).toBe('a9'));
-    await userEvent.setup().click(screen.getByRole('tab', { name: /^Agent/ }));
+    await userEvent.setup().click(screen.getByRole('tab', { name: /^智能体/ }));
     expect(routerMock.replace).toHaveBeenCalledWith('/users', { scroll: false });
     first.unmount();
 

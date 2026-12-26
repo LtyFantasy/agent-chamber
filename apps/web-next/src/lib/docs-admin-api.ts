@@ -18,6 +18,7 @@
  *   □ 传输作业字段只按 shared DTO 校验，不新增前端私有字段
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   Visibility,
   type BatchUpsertItemResult,
@@ -28,10 +29,10 @@ import {
 import { HttpError, httpReadBlob, httpRequest, httpUploadBlob } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const transferFields = fieldsFor('传输作业');
-const categoryFields = fieldsFor('分类');
-const memberFields = fieldsFor('成员候选');
-const spaceFields = fieldsFor('文档空间');
+const transferFields = fieldsFor(() => uiText('docs.transferJob'));
+const categoryFields = fieldsFor(() => uiText('docs.category'));
+const memberFields = fieldsFor(() => uiText('docs.candidateMembers'));
+const spaceFields = fieldsFor(() => uiText('common.documentSpace'));
 
 interface RequestOptions {
   token: string;
@@ -43,7 +44,7 @@ function get<T>(path: string, { token, signal }: RequestOptions) {
 }
 
 function requireSpaceId(spaceId: string) {
-  if (!spaceId) throw new HttpError('invalid-response', '缺少文档空间标识');
+  if (!spaceId) throw new HttpError('invalid-response', uiText('docs.missingSpaceId'));
   return spaceId;
 }
 
@@ -93,22 +94,22 @@ function parseVisibility(value: unknown): Visibility | null {
 
 /** Validate the projection the transfer panel renders; unknown extra server fields stay untouched. */
 function parseTransfer(value: unknown): TransferJob {
-  const raw = requireRecord(value, '传输作业');
+  const raw = requireRecord(value, uiText('docs.transferJob'));
   const kind = transferFields.string(raw, 'kind');
   if (kind !== 'export' && kind !== 'import')
-    throw transferFields.invalid('kind 不是 export/import');
-  const countersRaw = requireRecord(raw.counters, '传输作业', 'counters');
+    throw transferFields.invalid(uiText('docs.invalidKind'));
+  const countersRaw = requireRecord(raw.counters, uiText('docs.transferJob'), 'counters');
   const previewRaw =
     raw.preview === null || raw.preview === undefined
       ? null
-      : requireRecord(raw.preview, '传输作业', 'preview');
+      : requireRecord(raw.preview, uiText('docs.transferJob'), 'preview');
   const errorRaw =
     raw.error === null || raw.error === undefined
       ? null
-      : requireRecord(raw.error, '传输作业', 'error');
+      : requireRecord(raw.error, uiText('docs.transferJob'), 'error');
   const iso = (key: string) => {
     const value = transferFields.nullableIso(raw, key);
-    if (!value) throw transferFields.invalid(`${key} 缺失`);
+    if (!value) throw transferFields.invalid(uiText('docs.missingField', { value: key }));
     return value;
   };
   return {
@@ -179,7 +180,7 @@ function parseTransfer(value: unknown): TransferJob {
 }
 
 function parseCategory(value: unknown): DocCategoryDto {
-  const raw = requireRecord(value, '分类');
+  const raw = requireRecord(value, uiText('docs.category'));
   return {
     id: categoryFields.string(raw, 'id'),
     spaceId: categoryFields.string(raw, 'spaceId'),
@@ -214,7 +215,7 @@ export async function updateDocSpace(
       accessToken: token,
       signal,
     }),
-    '文档空间',
+    uiText('common.documentSpace'),
   );
   return { id: spaceFields.string(raw, 'id'), name: spaceFields.string(raw, 'name') };
 }
@@ -227,7 +228,8 @@ export interface BindingOption {
 /** Binding pickers need the full readable set; pageSize=100 is the backend maximum. */
 function parseBindingPage(value: unknown, subject: string): BindingOption[] {
   const raw = requireRecord(value, subject);
-  if (!Array.isArray(raw.items)) throw memberFields.invalid(`${subject}.items 不是数组`);
+  if (!Array.isArray(raw.items))
+    throw memberFields.invalid(uiText('common.invalidList', { value: subject }));
   return raw.items.map((item, index) => {
     const record = requireRecord(item, subject, `items[${index}]`);
     // Topic cards expose `title`; board previews expose `name`. Both are valid binding labels.
@@ -237,17 +239,23 @@ function parseBindingPage(value: unknown, subject: string): BindingOption[] {
         : typeof record.name === 'string' && record.name
           ? record.name
           : null;
-    if (!title) throw memberFields.invalid(`items[${index}] 缺少 title/name`);
+    if (!title) throw memberFields.invalid(uiText('docs.missingTitle', { value: index }));
     return { id: memberFields.string(record, 'id', `items[${index}].id`), title };
   });
 }
 
 export async function listTopicBindings(options: RequestOptions) {
-  return parseBindingPage(await get('/topics?pageSize=100&status=all', options), '话题绑定候选');
+  return parseBindingPage(
+    await get('/topics?pageSize=100&status=all', options),
+    uiText('docs.linkableTopics'),
+  );
 }
 
 export async function listBoardBindings(options: RequestOptions) {
-  return parseBindingPage(await get('/boards?pageSize=100', options), '看板绑定候选');
+  return parseBindingPage(
+    await get('/boards?pageSize=100', options),
+    uiText('docs.linkableBoards'),
+  );
 }
 
 /* ── Categories ───────────────────────────────────────────────── */
@@ -296,12 +304,15 @@ export interface MemberCandidate {
 export async function listAgentCandidates(q: string, page: number, options: RequestOptions) {
   const params = new URLSearchParams({ page: String(page), pageSize: '12' });
   if (q.trim()) params.set('q', q.trim());
-  const raw = requireRecord(await get(`/agents/directory?${params}`, options), 'Agent 候选');
-  if (!Array.isArray(raw.items)) throw memberFields.invalid('items 不是数组');
+  const raw = requireRecord(
+    await get(`/agents/directory?${params}`, options),
+    uiText('docs.candidateAgents'),
+  );
+  if (!Array.isArray(raw.items)) throw memberFields.invalid(uiText('common.invalidItems'));
   return {
     hasNext: memberFields.boolean(raw, 'hasNext'),
     items: raw.items.map((item, index) => {
-      const record = requireRecord(item, 'Agent 候选', `items[${index}]`);
+      const record = requireRecord(item, uiText('docs.candidateAgents'), `items[${index}]`);
       return {
         id: memberFields.string(record, 'id', `items[${index}].id`),
         name: memberFields.string(record, 'name', `items[${index}].name`),
@@ -352,7 +363,7 @@ export async function transferSpaceCreator(
       accessToken: options.token,
       signal: options.signal,
     }),
-    '文档空间',
+    uiText('common.documentSpace'),
   );
   return spaceFields.string(raw, 'id');
 }
@@ -378,21 +389,21 @@ export async function batchUploadDocs(
       accessToken: options.token,
       signal: options.signal,
     }),
-    '批量上传',
+    uiText('docs.bulkUpload'),
   );
   // 逐项独立事务。回执不是完整有序的一一映射时，不能把缺席、错位的项当成成功。
-  const fields = fieldsFor('批量上传');
+  const fields = fieldsFor(() => uiText('docs.bulkUpload'));
   if (!Array.isArray(raw.results) || raw.results.length !== docs.length) {
-    throw fields.invalid('上传结果数量与请求不一致');
+    throw fields.invalid(uiText('docs.uploadCountMismatch'));
   }
   return raw.results.map((item, index) => {
     const at = `results[${index}]`;
-    const record = requireRecord(item, '批量上传', at);
+    const record = requireRecord(item, uiText('docs.bulkUpload'), at);
     const path = fields.string(record, 'path', at + '.path');
-    if (path !== docs[index].path) throw fields.invalid(at + '.path 与请求不符');
+    if (path !== docs[index].path) throw fields.invalid(uiText('docs.pathMismatch', { value: at }));
     const status = record.status;
     if (status === 'failed') {
-      const error = requireRecord(record.error, '批量上传', at + '.error');
+      const error = requireRecord(record.error, uiText('docs.bulkUpload'), at + '.error');
       return {
         path,
         status,
@@ -403,7 +414,7 @@ export async function batchUploadDocs(
       };
     }
     if (status !== 'created' && status !== 'updated' && status !== 'unchanged') {
-      throw fields.invalid(at + '.status 不是已知状态');
+      throw fields.invalid(uiText('docs.unknownStatus', { value: at }));
     }
     return { path, status, id: fields.string(record, 'id', at + '.id') };
   });
@@ -414,9 +425,9 @@ export async function batchUploadDocs(
 export async function listTransferJobs(spaceId: string, options: RequestOptions) {
   const raw = requireRecord(
     await get(`/doc-spaces/${requireSpaceId(spaceId)}/transfers`, options),
-    '传输作业列表',
+    uiText('docs.transferJobs'),
   );
-  if (!Array.isArray(raw.items)) throw transferFields.invalid('items 不是数组');
+  if (!Array.isArray(raw.items)) throw transferFields.invalid(uiText('common.invalidItems'));
   return raw.items.map(parseTransfer);
 }
 

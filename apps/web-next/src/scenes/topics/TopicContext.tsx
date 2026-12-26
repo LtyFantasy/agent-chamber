@@ -1,5 +1,7 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import {
   ParticipantStatus,
@@ -39,11 +41,21 @@ import type { useRoundtableContext } from './use-roundtable-context';
 import { roomError, type RoomRequest } from './use-room-request';
 
 const actionNames: Record<TopicStatusAction, string> = {
-  pause: '暂停话题',
-  resume: '恢复话题',
-  close: '关闭话题',
-  open: '重开话题',
-  archive: '归档话题',
+  get pause() {
+    return uiText('topics.pauseTopic');
+  },
+  get resume() {
+    return uiText('topics.resumeTopic');
+  },
+  get close() {
+    return uiText('topics.closeTopic');
+  },
+  get open() {
+    return uiText('topics.reopenTopic');
+  },
+  get archive() {
+    return uiText('topics.archiveTopic');
+  },
 };
 
 const statusActions: Record<TopicStatus, TopicStatusAction[]> = {
@@ -54,15 +66,39 @@ const statusActions: Record<TopicStatus, TopicStatusAction[]> = {
   [TopicStatus.ARCHIVED]: [],
 };
 
-const agendaStatus = { pending: '待讨论', in_progress: '讨论中', completed: '已完成' };
+const agendaStatus = {
+  get pending() {
+    return uiText('topics.pendingDiscussion');
+  },
+  get in_progress() {
+    return uiText('topics.discussing');
+  },
+  get completed() {
+    return uiText('common.done');
+  },
+};
 const taskStatus: Record<string, string> = {
-  backlog: '待处理',
-  todo: '待办',
-  in_progress: '进行中',
-  review: '待审阅',
-  done: '已完成',
-  blocked: '受阻',
-  archived: '已归档',
+  get backlog() {
+    return uiText('topics.pending');
+  },
+  get todo() {
+    return uiText('topics.todo');
+  },
+  get in_progress() {
+    return uiText('common.inProgress');
+  },
+  get review() {
+    return uiText('topics.inReview');
+  },
+  get done() {
+    return uiText('common.done');
+  },
+  get blocked() {
+    return uiText('common.blocked');
+  },
+  get archived() {
+    return uiText('common.archived');
+  },
 };
 
 interface Confirmation {
@@ -116,6 +152,7 @@ function MemberList({
   empty: string;
   onRemove: (participant: TopicParticipant) => ReactNode;
 }) {
+  const tr = useUiText();
   if (!members.length) return <p className="text-body-small text-mute">{empty}</p>;
   return (
     <ul className="space-y-1.5">
@@ -135,10 +172,10 @@ function MemberList({
               {participant.name}
             </p>
             <p className="truncate text-caption text-mute">
-              {participant.participantType === 'agent' ? 'Agent' : '人类'}
-              {participant.role === TopicParticipantRole.MODERATOR && ' · 主持'}
-              {participant.role === TopicParticipantRole.EDITOR && ' · 编辑'}
-              {participant.deletedAt && ' · 已删除'}
+              {participant.participantType === 'agent' ? tr('common.agent') : tr('common.human')}
+              {participant.role === TopicParticipantRole.MODERATOR && tr('topics.hostSuffix')}
+              {participant.role === TopicParticipantRole.EDITOR && tr('topics.editorSuffix')}
+              {participant.deletedAt && tr('common.deletedMarker')}
             </p>
           </div>
           {onRemove(participant)}
@@ -149,6 +186,7 @@ function MemberList({
 }
 
 function TopicReferences({ room }: { room: RoomDetail }) {
+  const tr = useUiText();
   let agenda: ReturnType<typeof parseRoomAgenda>;
   let invalidAgenda = false;
   try {
@@ -160,10 +198,10 @@ function TopicReferences({ room }: { room: RoomDetail }) {
   const tasks = room.tasks ?? [];
   return (
     <>
-      <ContextSection title="议程">
+      <ContextSection title={tr('topics.agendaTitle')}>
         {invalidAgenda && (
           <p role="alert" className="text-body-small text-rose">
-            议程数据无法读取。
+            {tr('topics.agendaUnavailable')}
           </p>
         )}
         {agenda?.length ? (
@@ -184,10 +222,10 @@ function TopicReferences({ room }: { room: RoomDetail }) {
               ))}
           </ol>
         ) : (
-          !invalidAgenda && <p className="text-body-small text-mute">暂无议程。</p>
+          !invalidAgenda && <p className="text-body-small text-mute">{tr('topics.noAgenda')}</p>
         )}
       </ContextSection>
-      <ContextSection title="关联看板" count={room.boardCount}>
+      <ContextSection title={tr('common.linkedBoard')} count={room.boardCount}>
         {boards.length > 0 ? (
           <ul className="space-y-2 text-body-small">
             {boards.map((board) => (
@@ -197,13 +235,15 @@ function TopicReferences({ room }: { room: RoomDetail }) {
             ))}
           </ul>
         ) : (
-          <p className="text-body-small text-mute">暂无关联看板。</p>
+          <p className="text-body-small text-mute">{tr('topics.noLinkedBoards')}</p>
         )}
         {(room.boardCount ?? 0) > boards.length && (
-          <p className="text-caption text-mute">显示最近 {boards.length} 个看板。</p>
+          <p className="text-caption text-mute">
+            {tr('topics.recentBoards', { value: boards.length })}
+          </p>
         )}
       </ContextSection>
-      <ContextSection title="关联任务" count={room.taskCount}>
+      <ContextSection title={tr('common.relatedTask')} count={room.taskCount}>
         {tasks.length > 0 ? (
           <ul className="space-y-2 text-body-small">
             {tasks.map((task) => (
@@ -216,10 +256,12 @@ function TopicReferences({ room }: { room: RoomDetail }) {
             ))}
           </ul>
         ) : (
-          <p className="text-body-small text-mute">暂无关联任务。</p>
+          <p className="text-body-small text-mute">{tr('topics.noLinkedTasks')}</p>
         )}
         {(room.taskCount ?? 0) > tasks.length && (
-          <p className="text-caption text-mute">显示最近 {tasks.length} 个任务。</p>
+          <p className="text-caption text-mute">
+            {tr('topics.recentTasks', { value: tasks.length })}
+          </p>
         )}
       </ContextSection>
     </>
@@ -235,15 +277,15 @@ function busySeat(seat: TopicSeat) {
 }
 
 function seatStatus(seat: TopicSeat) {
-  if (seat.status === SEAT_LIFECYCLE_STATUS.PAUSED) return '已暂停';
-  if (seat.status === SEAT_LIFECYCLE_STATUS.PARKED) return '暂存';
-  if (!seat.runnerId) return '等待 Runner 认领';
+  if (seat.status === SEAT_LIFECYCLE_STATUS.PAUSED) return uiText('common.pausedStatus');
+  if (seat.status === SEAT_LIFECYCLE_STATUS.PARKED) return uiText('topics.staged');
+  if (!seat.runnerId) return uiText('topics.waitingForRunner');
   if (seat.status === SEAT_LIFECYCLE_STATUS.OFFLINE || seat.phase === PRESENCE_PHASE.OFFLINE)
-    return '离线';
-  if (seat.phase === PRESENCE_PHASE.THINKING) return '思考中';
-  if (seat.phase === PRESENCE_PHASE.TOOL) return '调用工具';
-  if (seat.phase === PRESENCE_PHASE.REPLYING) return '回复中';
-  return seat.phase === PRESENCE_PHASE.IDLE ? '空闲' : '已认领';
+    return uiText('common.offline');
+  if (seat.phase === PRESENCE_PHASE.THINKING) return uiText('topics.thinking');
+  if (seat.phase === PRESENCE_PHASE.TOOL) return uiText('topics.callingTool');
+  if (seat.phase === PRESENCE_PHASE.REPLYING) return uiText('topics.replying');
+  return seat.phase === PRESENCE_PHASE.IDLE ? uiText('common.idle') : uiText('topics.claimed');
 }
 
 interface TopicContextProps {
@@ -286,6 +328,7 @@ export function TopicContext({
   refreshRoom,
   refreshMessages,
 }: TopicContextProps) {
+  const tr = useUiText();
   const { toast } = useToast();
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [pending, setPending] = useState(false);
@@ -335,7 +378,7 @@ export function TopicContext({
       await refreshRoom();
       setRefreshFailed(false);
     } catch (cause) {
-      if (roomError(cause, '刷新话题失败。')) setRefreshFailed(true);
+      if (roomError(cause, tr('topics.refreshFailed'))) setRefreshFailed(true);
     }
   }
 
@@ -365,7 +408,7 @@ export function TopicContext({
       if (roundtable || settings.updateRoom) refreshMessages();
       if (settings.updateRoom) await reconcileRoom();
     } catch (cause) {
-      const failure = roomError(cause, '操作失败，可重试。');
+      const failure = roomError(cause, tr('topics.operationFailed'));
       if (failure) setError(failure);
       if (cause instanceof HttpError && cause.status === 409) {
         if (settings.updateApprovals) void roundtable?.approvals.refresh();
@@ -383,15 +426,12 @@ export function TopicContext({
       void run((token, signal) => changeTopicStatus(room.id, action, token, signal), {
         next: 'manage',
         updateRoom: true,
-        receipt: () => '话题状态已更新',
+        receipt: () => tr('topics.statusUpdated'),
       });
     if (action === 'close' || action === 'archive') {
       openDialog({
         title: actionNames[action],
-        detail:
-          action === 'close'
-            ? '关闭后频道仅供阅读。需要继续讨论时，可以重开话题。'
-            : '归档后话题将保留为历史记录，无法重开。',
+        detail: action === 'close' ? tr('topics.closeWarning') : tr('topics.archiveWarning'),
         confirm: update,
         backToManagement: true,
       });
@@ -408,7 +448,9 @@ export function TopicContext({
     )
       return null;
     const revoke = participant.status === ParticipantStatus.INVITED;
-    const title = (revoke ? '撤销邀请 ' : '移除成员 ') + participant.name;
+    const title =
+      (revoke ? tr('topics.revokeInvitationPrefix') : tr('topics.removeMemberPrefix')) +
+      participant.name;
     return (
       <ContextButton
         aria-label={title}
@@ -417,7 +459,7 @@ export function TopicContext({
         onClick={() =>
           openDialog({
             title,
-            detail: revoke ? '撤销这位成员待接受的频道邀请？' : '移除这位频道成员？',
+            detail: revoke ? tr('topics.revokeInvitationPrompt') : tr('topics.removeMemberPrompt'),
             confirm: () =>
               void run(
                 (token, signal) =>
@@ -432,13 +474,14 @@ export function TopicContext({
                 {
                   next: null,
                   updateRoom: true,
-                  receipt: () => (revoke ? '已撤销邀请' : '已移除成员'),
+                  receipt: () =>
+                    revoke ? tr('topics.invitationRevoked') : tr('topics.memberRemoved'),
                 },
               ),
           })
         }
       >
-        {revoke ? '撤销' : '移除'}
+        {revoke ? tr('common.revoke') : tr('common.remove')}
       </ContextButton>
     );
   }
@@ -446,16 +489,15 @@ export function TopicContext({
   function onSeat(seat: TopicSeat, action: 'remove' | 'cancel') {
     const remove = action === 'remove';
     openDialog({
-      title: (remove ? '移除座位 ' : '取消发言 ') + seat.label,
-      detail: remove
-        ? '移除后座位将停止参与，历史发言仍可查看。'
-        : '向 Runner 发送取消当前发言的请求？',
+      title:
+        (remove ? tr('topics.removeSeatPrefix') : tr('topics.cancelSpeechPrefix')) + seat.label,
+      detail: remove ? tr('topics.removeSeatWarning') : tr('topics.cancelSpeechPrompt'),
       confirm: () =>
         void run((token, signal) => operateTopicSeat(seat.id, action, token, signal), {
           next: null,
           updateSeats: true,
           updateApprovals: remove,
-          receipt: () => (remove ? '已移除座位' : '已请求取消发言'),
+          receipt: () => (remove ? tr('topics.seatRemoved') : tr('topics.cancellationRequested')),
         }),
     });
   }
@@ -463,25 +505,25 @@ export function TopicContext({
   const content = (
     <div className="space-y-3">
       {roundtable && (
-        <ContextSection title="待审批" count={awaiting?.total}>
+        <ContextSection title={tr('common.awaitingApproval')} count={awaiting?.total}>
           {roundtable.approvals.error && (
             <div className="space-y-1">
               <p className="break-words text-body-small text-rose" role="alert">
                 {roundtable.approvals.error}
               </p>
               <ContextButton onClick={() => void roundtable.approvals.refresh()}>
-                重试审批列表
+                {tr('topics.retryApprovals')}
               </ContextButton>
             </div>
           )}
           {!awaiting && !roundtable.approvals.error && (
-            <Loading variant="shimmer" label="读取待审批请求" />
+            <Loading variant="shimmer" label={tr('topics.loadPendingApprovals')} />
           )}
           {awaiting && awaiting.total === 0 && (
-            <p className="text-body-small text-mute">暂无待审批请求。</p>
+            <p className="text-body-small text-mute">{tr('topics.noPendingApprovals')}</p>
           )}
           {awaiting && awaiting.total > 0 && !canManage && (
-            <p className="text-caption text-mute">等待话题管理者处理。</p>
+            <p className="text-caption text-mute">{tr('topics.waitingForManager')}</p>
           )}
           {awaiting?.items.map((item) => (
             <article key={item.id} className="space-y-2 border border-line bg-paper/70 p-2">
@@ -502,7 +544,7 @@ export function TopicContext({
                           (token, signal) => submitTopicVerdict(item.id, option.id, token, signal),
                           {
                             updateApprovals: true,
-                            receipt: () => '审批已提交',
+                            receipt: () => tr('topics.approvalSubmitted'),
                           },
                         )
                       }
@@ -511,25 +553,25 @@ export function TopicContext({
                     </ContextButton>
                   ))}
                   {!item.options.length && (
-                    <p className="text-caption text-mute">此请求暂时没有可选操作。</p>
+                    <p className="text-caption text-mute">{tr('topics.noApprovalOptions')}</p>
                   )}
                 </div>
               )}
             </article>
           ))}
           {(roundtable.page > 1 || awaiting?.hasNext) && (
-            <nav aria-label="审批分页" className="flex flex-wrap gap-2">
+            <nav aria-label={tr('topics.approvalPagination')} className="flex flex-wrap gap-2">
               <ContextButton
                 disabled={pending || roundtable.page === 1}
                 onClick={() => roundtable.setPage(roundtable.page - 1)}
               >
-                上一页
+                {tr('common.previous')}
               </ContextButton>
               <ContextButton
                 disabled={pending || !awaiting?.hasNext}
                 onClick={() => roundtable.setPage(roundtable.page + 1)}
               >
-                下一页
+                {tr('common.next')}
               </ContextButton>
             </nav>
           )}
@@ -542,46 +584,48 @@ export function TopicContext({
       )}
       {refreshFailed && (
         <div className="space-y-1 text-body-small" role="status">
-          <p>话题资料刷新失败。</p>
-          <ContextButton onClick={() => void reconcileRoom()}>刷新话题资料</ContextButton>
+          <p>{tr('topics.detailsRefreshFailed')}</p>
+          <ContextButton onClick={() => void reconcileRoom()}>
+            {tr('topics.refreshDetails')}
+          </ContextButton>
         </div>
       )}
       {ownership.state.status === 'error' && (
-        <ContextButton onClick={ownership.retry}>重试读取治理权限</ContextButton>
+        <ContextButton onClick={ownership.retry}>{tr('topics.retryPermissions')}</ContextButton>
       )}
       {(canEdit || canManage) && (
         <div className="flex flex-wrap gap-1.5">
           {canEdit && (
             <ContextButton disabled={pending} onClick={() => openDialog('manage')}>
-              话题管理
+              {tr('topics.manageTopic')}
             </ContextButton>
           )}
           {canManage &&
             room.status !== TopicStatus.CLOSED &&
             room.status !== TopicStatus.ARCHIVED && (
               <ContextButton disabled={pending} onClick={() => openDialog('invite')}>
-                邀请成员
+                {tr('common.inviteMember')}
               </ContextButton>
             )}
         </div>
       )}
       {roundtable && (
-        <ContextSection title="圆桌座位" count={roundtable.seats.data?.length}>
+        <ContextSection title={tr('topics.roundtableSeat')} count={roundtable.seats.data?.length}>
           {roundtable.seats.error && (
             <div className="space-y-1">
               <p className="break-words text-body-small text-rose" role="alert">
                 {roundtable.seats.error}
               </p>
               <ContextButton onClick={() => void roundtable.seats.refresh()}>
-                重试座位列表
+                {tr('topics.retrySeats')}
               </ContextButton>
             </div>
           )}
           {!roundtable.seats.data && !roundtable.seats.error && (
-            <Loading variant="shimmer" label="读取圆桌座位" />
+            <Loading variant="shimmer" label={tr('topics.loadSeats')} />
           )}
           {roundtable.seats.data && seats.length === 0 && (
-            <p className="text-body-small text-mute">暂无座位。</p>
+            <p className="text-body-small text-mute">{tr('topics.noSeats')}</p>
           )}
           {seats.length > 0 && (
             <ul className="space-y-2">
@@ -592,27 +636,27 @@ export function TopicContext({
                     <span>{seat.vendor}</span>
                     <span>·</span>
                     <span>{seatStatus(seat)}</span>
-                    {seat.coordinator && <Tag tone="teal">协调座位</Tag>}
+                    {seat.coordinator && <Tag tone="teal">{tr('topics.coordinatorSeat')}</Tag>}
                   </div>
                   {canManage && (
                     <div className="flex flex-wrap gap-1">
                       {busySeat(seat) && (
                         <ContextButton
-                          aria-label={'取消发言 ' + seat.label}
+                          aria-label={tr('topics.cancelNamedTurn', { value: seat.label })}
                           variant="ghost"
                           disabled={pending}
                           onClick={() => onSeat(seat, 'cancel')}
                         >
-                          取消发言
+                          {tr('topics.cancelTurn')}
                         </ContextButton>
                       )}
                       <ContextButton
-                        aria-label={'移除座位 ' + seat.label}
+                        aria-label={tr('topics.removeNamedSeat', { value: seat.label })}
                         variant="ghost"
                         disabled={pending}
                         onClick={() => onSeat(seat, 'remove')}
                       >
-                        移除座位
+                        {tr('topics.removeSeat')}
                       </ContextButton>
                     </div>
                   )}
@@ -622,16 +666,20 @@ export function TopicContext({
           )}
           {canManage && (
             <ContextButton variant="ghost" disabled={pending} onClick={() => openDialog('seat')}>
-              创建座位
+              {tr('topics.createSeatAction')}
             </ContextButton>
           )}
         </ContextSection>
       )}
-      <ContextSection title="活跃成员" count={active.length}>
-        <MemberList members={active} empty="暂无活跃成员。" onRemove={memberAction} />
+      <ContextSection title={tr('topics.activeMembers')} count={active.length}>
+        <MemberList members={active} empty={tr('topics.noActiveMembers')} onRemove={memberAction} />
       </ContextSection>
-      <ContextSection title="待接受邀请" count={invited.length}>
-        <MemberList members={invited} empty="暂无待接受的邀请。" onRemove={memberAction} />
+      <ContextSection title={tr('topics.pendingInvitations')} count={invited.length}>
+        <MemberList
+          members={invited}
+          empty={tr('topics.noPendingInvitations')}
+          onRemove={memberAction}
+        />
       </ContextSection>
       <TopicReferences room={room} />
     </div>
@@ -646,7 +694,7 @@ export function TopicContext({
 
   return (
     <>
-      <Drawer open={drawerOpen} onClose={closeDrawer} title="频道成员">
+      <Drawer open={drawerOpen} onClose={closeDrawer} title={tr('topics.channelMembers')}>
         {content}
       </Drawer>
       {dialog === 'manage' && canEdit && (
@@ -658,7 +706,7 @@ export function TopicContext({
           save={(title, description) =>
             void run(
               (token, signal) => updateTopicText(room.id, title, description, token, signal),
-              { next: null, updateRoom: true, receipt: () => '话题已保存' },
+              { next: null, updateRoom: true, receipt: () => tr('topics.topicSaved') },
             )
           }
         />
@@ -677,7 +725,8 @@ export function TopicContext({
             void run((token, signal) => inviteTopicMember(room.id, kind, id, token, signal), {
               next: null,
               updateRoom: true,
-              receipt: () => (kind === 'human' ? '人类成员已加入' : '已发送 Agent 邀请'),
+              receipt: () =>
+                kind === 'human' ? tr('topics.humanJoined') : tr('topics.agentInvited'),
             })
           }
         />
@@ -693,7 +742,7 @@ export function TopicContext({
               next: null,
               updateRoom: true,
               updateSeats: true,
-              receipt: (seat) => seat.label + ' 已创建，等待 Runner 认领',
+              receipt: (seat) => tr('topics.createdAwaitingRunner', { value: seat.label }),
             })
           }
         />

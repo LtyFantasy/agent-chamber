@@ -84,11 +84,13 @@ it('shows persisted warnings, openable duplicates and nullable judgment without 
   render(<ExperienceWorkbench open onClose={jest.fn()} onSaved={jest.fn()} />);
   fillRequired();
   fireEvent.submit(screen.getByRole('form', { name: '录入经验' }));
-  expect(await screen.findByTestId('experience-form-result')).toHaveTextContent('已真实落库');
+  expect(await screen.findByTestId('experience-form-result')).toHaveTextContent('经验已保存');
   expect(screen.getByText('请补验证方式')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: '既有经验' })).toHaveAttribute('href', `/experiences/${otherExperienceId}`);
   expect(screen.getByTestId('experience-judgment-body')).toHaveTextContent('完整度');
-  expect(screen.getByText(/不是待确认写入/)).toBeInTheDocument();
+  const result = within(screen.getByTestId('experience-form-result'));
+  expect(result.getByRole('status')).toHaveTextContent('经验已保存。请查看以下提示。');
+  expect(result.queryByText(/待确认写入/)).not.toBeInTheDocument();
 });
 
 it('keeps an edit draft on 409, requires explicit reread and submits with the new expectedUpdatedAt', async () => {
@@ -241,7 +243,7 @@ it('keeps a persisted receipt and open link even when create has no warnings, du
   render(<ExperienceWorkbench open onClose={jest.fn()} onSaved={onSaved} />);
   fillRequired();
   fireEvent.submit(screen.getByRole('form', { name: '录入经验' }));
-  expect(await screen.findByTestId('experience-form-result')).toHaveTextContent('已真实落库');
+  expect(await screen.findByTestId('experience-form-result')).toHaveTextContent('经验已保存');
   expect(screen.getByRole('link', { name: '打开新经验' })).toHaveAttribute('href', `/experiences/${experienceId}`);
   expect(onSaved).toHaveBeenCalledTimes(1);
 });

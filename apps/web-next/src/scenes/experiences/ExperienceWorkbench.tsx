@@ -16,6 +16,7 @@
  *   □ 缺陷修复已完成根因、影响面、风险匹配测试与验证
  * =============================================================================
  */
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import {
   useEffect,
@@ -58,7 +59,7 @@ import {
   useToast,
 } from '../../ui';
 import { ExperienceJudgment } from './ExperienceJudgment';
-import { EXPERIENCE_INTENT_LABELS } from './experience-display';
+import { EXPERIENCE_INTENT_LABELS, EXPERIENCE_QUALITY_LABELS } from './experience-display';
 import {
   createExperiencePayload,
   editExperiencePayload,
@@ -93,18 +94,19 @@ function ChipEditor({
   draft: string;
   onDraft: (value: string) => void;
 }) {
+  const tr = useUiText();
   const [error, setError] = useState('');
   function add() {
     const reason = validateExperienceChip(draft, values);
     if (reason) {
       setError(
         reason === 'empty'
-          ? '请输入词条。'
+          ? tr('experiences.termRequired')
           : reason === 'comma'
-            ? '一个词条不能含逗号，请逐个添加。'
+            ? tr('experiences.noComma')
             : reason === 'too_long'
-              ? `每项最多 ${EXPERIENCE_ELEMENT_MAX_LENGTH} 字符。`
-              : '最多 20 项。',
+              ? tr('experiences.termLength', { value: EXPERIENCE_ELEMENT_MAX_LENGTH })
+              : tr('experiences.maxTerms'),
       );
       return;
     }
@@ -115,11 +117,7 @@ function ChipEditor({
   }
   return (
     <div className="space-y-2">
-      <Field
-        label={label}
-        hint="Enter 或添加按钮提交；每项一个关键词，不依赖 Backspace 删除。"
-        error={error || undefined}
-      >
+      <Field label={label} hint={tr('experiences.termEntryHint')} error={error || undefined}>
         <Input
           value={draft}
           disabled={disabled}
@@ -133,7 +131,7 @@ function ChipEditor({
           trailing={
             <IconButton
               name="plus"
-              aria-label={`添加${label}`}
+              aria-label={tr('experiences.addTerm', { value: label })}
               disabled={disabled}
               className="border-0"
               onClick={add}
@@ -142,7 +140,10 @@ function ChipEditor({
         />
       </Field>
       {values.length > 0 && (
-        <ul className="flex flex-wrap gap-2" aria-label={`已填${label}`}>
+        <ul
+          className="flex flex-wrap gap-2"
+          aria-label={tr('experiences.enteredTerms', { value: label })}
+        >
           {values.map((value) => (
             <li key={value}>
               <Tag className="max-w-full whitespace-normal break-all">
@@ -151,7 +152,7 @@ function ChipEditor({
                   type="button"
                   className="ml-2 min-h-6 min-w-6 disabled:opacity-45"
                   disabled={disabled}
-                  aria-label={`移除${label} ${value}`}
+                  aria-label={tr('experiences.removeTerm', { value: label, value2: value })}
                   onClick={() => onChange(values.filter((item) => item !== value))}
                 >
                   ×
@@ -177,6 +178,7 @@ function ExperienceSnapshot({
   latest: ExperienceDetail;
   draft: ExperienceDraft;
 }) {
+  const tr = useUiText();
   const sameList = (server: string[], local: string[]) =>
     server
       .map((value) => value.trim().toLowerCase())
@@ -189,19 +191,19 @@ function ExperienceSnapshot({
   const rows: { field: string; label: string; changed: boolean; value: ReactNode }[] = [
     {
       field: 'title',
-      label: '标题',
+      label: tr('common.title'),
       changed: latest.title !== draft.title.trim(),
       value: latest.title,
     },
     {
       field: 'summary',
-      label: '摘要',
+      label: tr('experiences.summary'),
       changed: latest.summary !== draft.summary.trim(),
       value: latest.summary,
     },
     {
       field: 'content',
-      label: 'Markdown 正文',
+      label: tr('common.markdownBody'),
       changed: latest.content !== draft.content,
       value: (
         <pre className="whitespace-pre-wrap break-words font-mono text-code text-ink2">
@@ -211,19 +213,19 @@ function ExperienceSnapshot({
     },
     {
       field: 'intent',
-      label: '价值类型',
+      label: tr('experiences.intent'),
       changed: latest.intent !== draft.intent,
       value: EXPERIENCE_INTENT_LABELS[latest.intent],
     },
     {
       field: 'signals',
-      label: '症状信号',
+      label: tr('experiences.signals'),
       changed: !sameList(latest.signals, draft.signals),
       value: <SnapshotList values={latest.signals} />,
     },
     {
       field: 'domains',
-      label: '领域',
+      label: tr('experiences.domain'),
       changed: !sameList(latest.domains, draft.domains),
       value: <SnapshotList values={latest.domains} />,
     },
@@ -237,15 +239,15 @@ function ExperienceSnapshot({
     })),
     {
       field: 'sourceProject',
-      label: '来源项目（自报）',
+      label: tr('experiences.sourceProject'),
       changed: draft.sourceProject.trim() !== (latest.sourceProject ?? ''),
       value: latest.sourceProject ?? '—',
     },
     {
       field: 'expiresAt',
-      label: '过期时间',
+      label: tr('experiences.expiresAt'),
       changed: draft.expiresAt !== (latest.expiresAt ? String(latest.expiresAt).slice(0, 10) : ''),
-      value: latest.expiresAt ? String(latest.expiresAt) : '—（永不过期）',
+      value: latest.expiresAt ? String(latest.expiresAt) : tr('experiences.neverExpires'),
     },
   ];
   return (
@@ -263,7 +265,11 @@ function ExperienceSnapshot({
           <dt className="label">{row.label}</dt>
           <dd className="break-words text-ink2">
             {row.value}
-            {row.changed && <span className="ml-2 text-caption text-amber">与草稿不同</span>}
+            {row.changed && (
+              <span className="ml-2 text-caption text-amber">
+                {tr('experiences.differsFromDraft')}
+              </span>
+            )}
           </dd>
         </div>
       ))}
@@ -278,20 +284,21 @@ function CreateResult({
   result: RecordExperienceResponse;
   onClose: () => void;
 }) {
+  const tr = useUiText();
   return (
     <div className="space-y-4" data-testid="experience-form-result">
       <p role="status" className="text-body text-teal-d">
-        经验已真实落库。以下是服务端返回的非阻断提示，不是待确认写入。
+        {tr('experiences.savedWithNotices')}
       </p>
       <Link
         className="inline-flex text-body-small text-teal-d underline"
         href={`/experiences/${result.id}`}
       >
-        打开新经验
+        {tr('experiences.openNewEntry')}
       </Link>
       {result.warnings && result.warnings.length > 0 && (
         <section className="border border-amber/60 bg-amber/10 p-3">
-          <h3 className="label text-amber">服务端警告</h3>
+          <h3 className="label text-amber">{tr('experiences.serverWarnings')}</h3>
           <ul className="mt-2 list-disc pl-5 text-body-small text-ink2">
             {result.warnings.map((warning) => (
               <li key={warning}>{warning}</li>
@@ -301,23 +308,28 @@ function CreateResult({
       )}
       {result.possibleDuplicates && result.possibleDuplicates.length > 0 && (
         <section>
-          <h3 className="label">可能重复（软提示）</h3>
+          <h3 className="label">{tr('experiences.possibleDuplicates')}</h3>
           <ul className="mt-2 space-y-2">
             {result.possibleDuplicates.map((duplicate) => (
               <li key={duplicate.id}>
                 <Link href={`/experiences/${duplicate.id}`} className="text-teal-d underline">
                   {duplicate.title}
                 </Link>
-                <span className="ml-2 text-caption text-mute-strong">{duplicate.quality}</span>
+                <span className="ml-2 text-caption text-mute-strong">
+                  {EXPERIENCE_QUALITY_LABELS[duplicate.quality]}
+                </span>
               </li>
             ))}
           </ul>
         </section>
       )}
       {result.judgment && (
-        <ExperienceJudgment judgment={result.judgment} title="本次录入的机器初判" />
+        <ExperienceJudgment
+          judgment={result.judgment}
+          title={tr('experiences.creationAssessment')}
+        />
       )}
-      <Button onClick={onClose}>完成</Button>
+      <Button onClick={onClose}>{tr('common.finish')}</Button>
     </div>
   );
 }
@@ -328,6 +340,7 @@ function WorkbenchBody({
   onSaved,
   closeControl,
 }: Omit<ExperienceWorkbenchProps, 'open'> & { closeControl: RefObject<(() => void) | null> }) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   const [draft, setDraft] = useState<ExperienceDraft>(() =>
@@ -386,7 +399,8 @@ function WorkbenchBody({
   }
   function requestScope() {
     const controller = scope.current;
-    if (!controller || controller.signal.aborted) throw new HttpError('aborted', '请求已取消。');
+    if (!controller || controller.signal.aborted)
+      throw new HttpError('aborted', tr('common.canceled'));
     return {
       controller,
       run: <T,>(call: (token: string) => Promise<T>) =>
@@ -399,19 +413,19 @@ function WorkbenchBody({
     if (busy) return;
     const payload = createExperiencePayload(draft);
     if (!payload.title || !payload.summary || !payload.content.trim() || !payload.signals.length) {
-      setError('标题、摘要、正文与至少一个症状信号均为必填。');
+      setError(tr('experiences.requiredFields'));
       return;
     }
     if (entry && changedExperienceExpiryIsPast(draft, entry)) {
-      setError('变更后的过期日期必须在未来；不改日期可保留原状态，清空表示永不过期。');
+      setError(tr('experiences.invalidExpiry'));
       return;
     }
     if (conflict && !latest) {
-      setError('请先显式重读最新条目，再提交草稿。');
+      setError(tr('experiences.reloadBeforeSave'));
       return;
     }
     if (conflict && !overwriteConfirmed) {
-      setError('请核对最新完整快照，并显式确认用草稿覆盖此版本。');
+      setError(tr('experiences.reviewBeforeOverwrite'));
       return;
     }
     const { controller, run } = requestScope();
@@ -429,7 +443,7 @@ function WorkbenchBody({
         );
         if (controller.signal.aborted) return;
         onSaved();
-        toast('经验已保存，详情与目录正在刷新。', 'success');
+        toast(tr('experiences.savedRefreshing'), 'success');
         onClose();
       } else {
         const signature = experiencePayloadSignature(payload);
@@ -453,8 +467,9 @@ function WorkbenchBody({
         setConflict(true);
         setLatest(null);
         setOverwriteConfirmed(false);
-        setError('条目已有并发修改。草稿已保留；请显式重读最新条目，核对后再提交。');
-      } else setError(failure instanceof HttpError ? failure.message : '写入失败，请重试。');
+        setError(tr('experiences.concurrentEdit'));
+      } else
+        setError(failure instanceof HttpError ? failure.message : tr('experiences.saveFailed'));
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -476,7 +491,9 @@ function WorkbenchBody({
     } catch (failure) {
       if (!controller.signal.aborted)
         setError(
-          failure instanceof HttpError ? `重读失败：${failure.message}` : '重读失败，草稿仍保留。',
+          failure instanceof HttpError
+            ? tr('experiences.reloadError', { value: failure.message })
+            : tr('experiences.reloadFailed'),
         );
     } finally {
       if (!controller.signal.aborted) setBusy(false);
@@ -486,25 +503,27 @@ function WorkbenchBody({
   if (result) return <CreateResult result={result} onClose={onClose} />;
   return (
     <>
-      <form aria-label={entry ? '编辑经验' : '录入经验'} onSubmit={submit} className="space-y-5">
+      <form
+        aria-label={entry ? tr('experiences.editExperience') : tr('experiences.addExperience')}
+        onSubmit={submit}
+        className="space-y-5"
+      >
         <p className="border border-amber/60 bg-amber/10 p-3 text-body-small text-amber">
-          经验对全部认证身份可读：请勿写入密钥、凭据、个人隐私或不可外送的内部信息。
+          {tr('experiences.visibilityWarning')}
         </p>
         {entry?.quality === 'verified' && (
-          <p className="text-body-small text-ink2">
-            修改标题、摘要、正文或信号后，质量将回落为未终审。
-          </p>
+          <p className="text-body-small text-ink2">{tr('experiences.qualityResetHint')}</p>
         )}
         {entry?.quality === 'suspect' && (
-          <p className="text-body-small text-ink2">编辑不会解除嫌疑；只有新的终审结论可以变更。</p>
+          <p className="text-body-small text-ink2">{tr('experiences.suspectPreserved')}</p>
         )}
         {entry?.expired && (
           <p className="text-body-small text-amber" data-testid="experience-expired-edit-hint">
-            不改日期会保留原过期状态；清空表示永不过期，选择未来日期可续期。
+            {tr('experiences.expiryHint')}
           </p>
         )}
         <fieldset disabled={busy} className="space-y-5 disabled:opacity-70">
-          <Field label="标题（写症状，不写解法）">
+          <Field label={tr('experiences.titleHint')}>
             <Input
               required
               value={draft.title}
@@ -512,7 +531,7 @@ function WorkbenchBody({
               onChange={(event) => set('title', event.target.value)}
             />
           </Field>
-          <Field label="摘要（必填）" hint="列表不携带正文；摘要需同时说明症状与修法要点。">
+          <Field label={tr('experiences.summaryRequired')} hint={tr('experiences.summaryHint')}>
             <Textarea
               required
               rows={3}
@@ -521,7 +540,7 @@ function WorkbenchBody({
               onChange={(event) => set('summary', event.target.value)}
             />
           </Field>
-          <Field label="价值类型">
+          <Field label={tr('experiences.intent')}>
             <Select
               value={draft.intent}
               onChange={(event) => set('intent', event.target.value as ExperienceDraft['intent'])}
@@ -534,7 +553,7 @@ function WorkbenchBody({
             </Select>
           </Field>
           <ChipEditor
-            label="症状信号"
+            label={tr('experiences.signals')}
             values={draft.signals}
             disabled={busy}
             draft={signalDraft}
@@ -542,17 +561,14 @@ function WorkbenchBody({
             onChange={(signals) => set('signals', signals)}
           />
           <ChipEditor
-            label="领域"
+            label={tr('experiences.domain')}
             values={draft.domains}
             disabled={busy}
             draft={domainDraft}
             onDraft={setDomainDraft}
             onChange={(domains) => set('domains', domains)}
           />
-          <Field
-            label="Markdown 正文"
-            hint="使用 Symptom / Root cause / Fix / How verified 四节，验证方式不可省。"
-          >
+          <Field label={tr('common.markdownBody')} hint={tr('experiences.contentHint')}>
             <Textarea
               required
               rows={14}
@@ -562,7 +578,7 @@ function WorkbenchBody({
             />
           </Field>
           <fieldset className="space-y-3">
-            <legend className="label">环境指纹</legend>
+            <legend className="label">{tr('experiences.environment')}</legend>
             <div className="grid gap-4 sm:grid-cols-2">
               {EXPERIENCE_ENV_KEYS.map((key) => (
                 <Field key={key} label={key}>
@@ -576,14 +592,14 @@ function WorkbenchBody({
             </div>
           </fieldset>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="来源项目（自报）">
+            <Field label={tr('experiences.sourceProject')}>
               <Input
                 value={draft.sourceProject}
                 maxLength={EXPERIENCE_SOURCE_PROJECT_MAX_LENGTH}
                 onChange={(event) => set('sourceProject', event.target.value)}
               />
             </Field>
-            <Field label="过期日期" hint="留空表示永不过期；按所选日期 UTC 当日末刻提交。">
+            <Field label={tr('experiences.expiryDate')} hint={tr('experiences.expiryDateHint')}>
               <Input
                 type="date"
                 value={draft.expiresAt}
@@ -595,10 +611,10 @@ function WorkbenchBody({
         {latest && (
           <section
             className="space-y-3 border border-teal/60 bg-teal/10 p-3"
-            aria-label="服务端最新版本"
+            aria-label={tr('experiences.latestVersion')}
           >
             <p role="status" className="text-body-small text-ink2">
-              最新版本 {String(latest.updatedAt)}；草稿未覆盖，确认前不能保存。
+              {tr('experiences.latestVersionHint', { value: String(latest.updatedAt) })}
             </p>
             <Link
               href={`/experiences/${latest.id}`}
@@ -606,7 +622,7 @@ function WorkbenchBody({
               rel="noopener noreferrer"
               className="inline-flex text-body-small text-teal-d underline"
             >
-              新标签打开最新详情
+              {tr('experiences.openLatestTab')}
             </Link>
             <div className="max-h-64 space-y-3 overflow-y-auto border border-line bg-input p-3">
               <ExperienceSnapshot latest={latest} draft={draft} />
@@ -619,7 +635,9 @@ function WorkbenchBody({
               }}
               disabled={overwriteConfirmed}
             >
-              {overwriteConfirmed ? '已确认用草稿覆盖此版本' : '确认用草稿覆盖此版本'}
+              {overwriteConfirmed
+                ? tr('experiences.overwriteConfirmed')
+                : tr('experiences.confirmOverwrite')}
             </Button>
           </section>
         )}
@@ -628,7 +646,7 @@ function WorkbenchBody({
             {error}
             {conflict && (
               <Button className="ml-3" size="sm" loading={busy} onClick={() => void rereadLatest()}>
-                重读最新条目
+                {tr('experiences.reloadLatest')}
               </Button>
             )}
           </div>
@@ -640,31 +658,30 @@ function WorkbenchBody({
               data-testid="experience-close-wait"
               className="mr-auto text-body-small text-ink2"
             >
-              正在等待服务端回执，完成前不能关闭。
+              {tr('experiences.awaitingReceipt')}
             </p>
           )}
-          <Button onClick={requestClose}>取消</Button>
+          <Button onClick={requestClose}>{tr('common.cancel')}</Button>
           <Button
             type="submit"
             variant="primary"
             loading={busy}
-            loadingLabel={entry ? '正在保存' : '正在录入'}
+            loadingLabel={entry ? tr('common.saving') : tr('experiences.submitting')}
           >
-            {entry ? '保存编辑' : '录入经验'}
+            {entry ? tr('experiences.saveEdits') : tr('experiences.addExperience')}
           </Button>
         </div>
       </form>
       <Modal
         open={confirmClose}
         onClose={() => setConfirmClose(false)}
-        title="放弃未保存草稿？"
-        code="DIRTY DRAFT"
+        title={tr('common.discardDraft')}
       >
-        <p className="text-body-small text-ink2">当前修改尚未保存。关闭会放弃草稿。</p>
+        <p className="text-body-small text-ink2">{tr('experiences.discardDraftWarning')}</p>
         <div className="mt-5 flex justify-end gap-3">
-          <Button onClick={() => setConfirmClose(false)}>继续编辑</Button>
+          <Button onClick={() => setConfirmClose(false)}>{tr('common.keepEditing')}</Button>
           <Button variant="primary" onClick={discardAndClose}>
-            放弃并关闭
+            {tr('common.discardAndClose')}
           </Button>
         </div>
       </Modal>
@@ -673,13 +690,13 @@ function WorkbenchBody({
 }
 
 export function ExperienceWorkbench({ open, entry, onClose, onSaved }: ExperienceWorkbenchProps) {
+  const tr = useUiText();
   const closeControl = useRef<(() => void) | null>(null);
   return (
     <Drawer
       open={open}
       onClose={() => (closeControl.current ?? onClose)()}
-      title={entry ? '编辑经验' : '录入经验'}
-      code="EXPERIENCE WORKBENCH"
+      title={entry ? tr('experiences.editExperience') : tr('experiences.addExperience')}
       className="max-w-2xl"
     >
       {open && (

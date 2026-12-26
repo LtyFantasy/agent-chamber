@@ -130,7 +130,7 @@ describe('settings contract parsing', () => {
 describe('settings scene', () => {
   it('renders the profile tab with the fetched identity', async () => {
     renderScene();
-    expect(screen.getByRole('heading', { name: 'Settings 个人设置' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '个人设置' })).toBeInTheDocument();
     await screen.findByText('ada@example.com');
     expect(screen.getByText('Ada')).toBeInTheDocument();
     expect(screen.getByText('编辑者')).toBeInTheDocument();
@@ -151,7 +151,7 @@ describe('settings scene', () => {
   it('rejects a short new password before any request is sent', async () => {
     currentParams = new URLSearchParams('tab=security');
     renderScene();
-    await screen.findByRole('heading', { name: 'Settings 个人设置' });
+    await screen.findByRole('heading', { name: '个人设置' });
     fireEvent.change(screen.getByLabelText('当前密码'), { target: { value: 'old-password' } });
     fireEvent.change(screen.getByLabelText('新密码'), { target: { value: 'short' } });
     fireEvent.change(screen.getByLabelText('确认新密码'), { target: { value: 'short' } });

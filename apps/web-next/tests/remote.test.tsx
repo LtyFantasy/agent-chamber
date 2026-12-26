@@ -1510,7 +1510,7 @@ describe('device Agent collaboration', () => {
   const edit = async () => {
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '管理设备 主机' }));
-    fireEvent.click(button('Agent 协作'));
+    fireEvent.click(button('智能体协作'));
   };
   const writes = (policy: CollaborationPolicy) => {
     const saved: CollaborationPolicy[] = [];
@@ -1542,11 +1542,11 @@ describe('device Agent collaboration', () => {
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '设备 · 1' }));
     expect(mockFetch.mock.calls.some(([url]) => url.endsWith(path))).toBe(false);
-    fireEvent.click(button('Agent 协作'));
+    fireEvent.click(button('智能体协作'));
     const select = await screen.findByLabelText('设置范围');
     expect(within(select).getAllByRole('option')).toHaveLength(3);
     expect(screen.getByText(/可见 2 \/ 2 个项目/)).toBeVisible();
-    expect(screen.getByText(/仅向你名下的活跃 Agent/)).toBeVisible();
+    expect(screen.getByText(/仅向你名下的活跃智能体/)).toBeVisible();
     expect(button('保存设置')).toBeDisabled();
     toggle('查看工作进展');
     for (const value of ['', '-1', '1.5', '101']) {
@@ -1566,7 +1566,7 @@ describe('device Agent collaboration', () => {
     toggle('忙时插话');
     expect(saved).toEqual([]);
     fireEvent.click(button('保存设置'));
-    expect(await screen.findByText(/已保存「主机」的 Agent 协作设置/)).toBeVisible();
+    expect(await screen.findByText(/已保存「主机」的智能体协作设置/)).toBeVisible();
     expect(saved).toEqual([
       {
         ...initial,
@@ -1598,7 +1598,7 @@ describe('device Agent collaboration', () => {
     expect(screen.queryByRole('switch')).toBeNull();
     fireEvent.click(button('移除旧设置'));
     fireEvent.click(button('保存设置'));
-    await screen.findByText(/已保存「主机」的 Agent 协作设置/);
+    await screen.findByText(/已保存「主机」的智能体协作设置/);
     expect(saved).toEqual([initial]);
   });
 
@@ -1614,7 +1614,7 @@ describe('device Agent collaboration', () => {
     fireEvent.click(await screen.findByRole('button', { name: paused ? '恢复协作' : '暂停协作' }));
     expect(saved).toEqual([]);
     fireEvent.click(button('保存设置'));
-    await screen.findByText(/已保存「主机」的 Agent 协作设置/);
+    await screen.findByText(/已保存「主机」的智能体协作设置/);
     expect(saved).toEqual([{ ...policy, paused: !paused }]);
     expect(button('查看全部设备')).toBeVisible();
   });
@@ -1640,7 +1640,7 @@ describe('device Agent collaboration', () => {
       fireEvent.click(button(keepDirectory ? '仅保留原目录' : '关闭全部协作权限'));
       expect(saved).toEqual([]);
       fireEvent.click(button('保存设置'));
-      await screen.findByText(/已保存「主机」的 Agent 协作设置/);
+      await screen.findByText(/已保存「主机」的智能体协作设置/);
       const access = keepDirectory ? directory : closed;
       expect(saved).toEqual([
         {
@@ -2197,7 +2197,7 @@ describe('remote device authorization', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: '同意授权' })).toBeNull();
     expect(confirmation.getByText('#854aa051')).toBeVisible();
-    expect(confirmation.getByText(/旧授权失效/)).toHaveTextContent(/重新开启 Agent 协作/);
+    expect(confirmation.getByText(/旧授权失效/)).toHaveTextContent(/重新开启智能体协作/);
     expect(confirmation.getByText('此设备上所有现有和新增项目')).toBeVisible();
     expect(confirmation.queryByText(/Kimi Code Web/)).toBeNull();
     expect(confirmation.getByText(testUser.email)).toBeVisible();
@@ -2223,7 +2223,7 @@ describe('remote device authorization', () => {
     );
     result.resolve(ok({ status: 'approved', confirmOnDevice: false }));
     await screen.findByText(/等待设备完成配对/);
-    expect(screen.getByText(/旧会话绑定会清除/)).toHaveTextContent(/重新开启 Agent 协作/);
+    expect(screen.getByText(/旧会话绑定会清除/)).toHaveTextContent(/重新开启智能体协作/);
   });
 
   it('discards the entire replacement flow when the signed-in account changes', async () => {
@@ -2335,7 +2335,7 @@ describe('remote device authorization', () => {
     render(<RemotePage />);
     expect(await screen.findByText('此设备上所有现有和新增项目')).toBeVisible();
     expect(
-      screen.getByText('Codex、Kimi Code Desktop、DeepSeek Harness、Claude Code'),
+      screen.getByText('Codex · Kimi Code Desktop · DeepSeek Harness · Claude Code'),
     ).toBeVisible();
     expect(screen.getByText(/一次性配置 Claude Code hooks/)).toBeVisible();
     expect(screen.queryByText(/Kimi Code Web/)).toBeNull();
@@ -2923,7 +2923,7 @@ it('binds an owned Agent and shares only selected states without ever opening th
   render(<RemotePage />);
   fireEvent.click(await screen.findByRole('button', { name: '更多会话操作' }));
   fireEvent.click(button('会话协作'));
-  const select = await screen.findByLabelText('绑定我的 Agent');
+  const select = await screen.findByLabelText('绑定我的智能体');
   expect(screen.getByText(/解绑后将恢复继承/)).toBeVisible();
   expect(select).not.toHaveTextContent('其他人名下');
   fireEvent.change(select, { target: { value: linkId } });
@@ -2969,7 +2969,7 @@ async function openBindingEditor(initial: SessionBinding) {
   render(<RemotePage />);
   fireEvent.click(await screen.findByRole('button', { name: '更多会话操作' }));
   fireEvent.click(button('会话协作'));
-  await screen.findByLabelText('绑定我的 Agent');
+  await screen.findByLabelText('绑定我的智能体');
   return { writes };
 }
 
@@ -3086,7 +3086,7 @@ it.each(['directory', 'selected', 'rebind'])(
       ],
     });
     if (source === 'rebind') {
-      fireEvent.change(screen.getByLabelText('绑定我的 Agent'), { target: { value: device.id } });
+      fireEvent.change(screen.getByLabelText('绑定我的智能体'), { target: { value: device.id } });
       expect(screen.getByRole('switch', { name: '暂停接收所有话题提醒' })).not.toBeChecked();
     } else {
       const reader = screen.getByRole('checkbox', { name: /协作者/ });
@@ -3782,8 +3782,8 @@ describe('phone session controls', () => {
     };
     await open();
     fireEvent.click(button(/^查看会话信息/));
-    expect(screen.getByText(/已派遣 4 个子 Agent · 运行状态未知/)).toBeVisible();
-    expect(within(button(/^查看会话信息/)).getByLabelText('已派遣 4 个子 Agent')).toHaveTextContent(
+    expect(screen.getByText(/已派遣 4 个子智能体 · 运行状态未知/)).toBeVisible();
+    expect(within(button(/^查看会话信息/)).getByLabelText('已派遣 4 个子智能体')).toHaveTextContent(
       '已派 4',
     );
     expect(screen.getByText(/已用 0 tokens.*2 轮/)).toBeVisible();
@@ -3792,8 +3792,8 @@ describe('phone session controls', () => {
     fireEvent.click(button('暂停目标'));
     await screen.findByText('目标已暂停');
     fireEvent.click(button(/^查看会话信息/));
-    expect(screen.getByText(/已派遣 4 个子 Agent · 0 个运行中/)).toBeVisible();
-    expect(within(button(/^查看会话信息/)).getByLabelText('已派遣 4 个子 Agent')).toHaveTextContent(
+    expect(screen.getByText(/已派遣 4 个子智能体 · 0 个运行中/)).toBeVisible();
+    expect(within(button(/^查看会话信息/)).getByLabelText('已派遣 4 个子智能体')).toHaveTextContent(
       '已派 4',
     );
     expect(screen.queryByRole('button', { name: '取消目标' })).toBeNull();

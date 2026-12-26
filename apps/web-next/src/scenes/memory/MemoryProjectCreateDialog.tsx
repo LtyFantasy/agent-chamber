@@ -1,5 +1,7 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   MEMORY_BINDING_TYPES,
@@ -22,9 +24,15 @@ import { Button, Field, Input, Modal, Select, Tag } from '../../ui';
 
 export const MEMORY_PROJECT_SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
 const BINDING_TYPE_LABEL: Record<MemoryBindingType, string> = {
-  topic: 'Topic 话题',
-  board: 'Board 看板',
-  docSpace: 'DocSpace 文档空间',
+  get topic() {
+    return uiText('memory.topic');
+  },
+  get board() {
+    return uiText('memory.board');
+  },
+  get docSpace() {
+    return uiText('memory.docSpace');
+  },
 };
 interface SelectedBinding extends MemoryBinding {
   label: string;
@@ -52,22 +60,18 @@ export function memoryCredentialRefLooksSecret(value: string): boolean {
 }
 
 function memoryCreateFailureMessage(error: unknown): string {
-  if (!(error instanceof HttpError)) return '创建失败，草稿已保留。请稍后手动重试。';
-  if (error.status === 400)
-    return '项目参数或绑定权限未通过校验。草稿已保留，请检查绑定目标和引擎信息。';
-  if (error.status === 401) return '登录状态已失效，草稿已保留。请重新登录后再创建。';
-  if (error.status === 403) return '当前账号没有创建项目或绑定这些目标的权限，草稿已保留。';
-  if (error.status === 404) return '绑定目标不存在或已不可见，草稿已保留。请刷新候选后重试。';
-  if (error.status === 429) return '创建请求过于频繁，草稿已保留。请稍后手动重试。';
-  if (error.status === 502) return '服务网关暂时无法完成创建，草稿已保留。请稍后手动重试。';
-  if (error.status === 503)
-    return '引擎注册暂未完成，草稿已保留。再次尝试请保持项目名称与 slug 不变。';
-  if (error.status !== undefined && error.status >= 500)
-    return '服务暂时无法完成创建，草稿已保留。请稍后手动重试。';
-  if (error.kind === 'network') return '无法连接 Chamber 服务，草稿已保留。请检查网络后手动重试。';
-  if (error.kind === 'timeout')
-    return '创建请求超时，结果未知。草稿已保留，请先刷新项目列表再决定下一步。';
-  return '创建结果无法确认，草稿已保留。请刷新项目列表后再试。';
+  if (!(error instanceof HttpError)) return uiText('memory.createFailed');
+  if (error.status === 400) return uiText('memory.createInvalid');
+  if (error.status === 401) return uiText('memory.createExpired');
+  if (error.status === 403) return uiText('memory.createForbidden');
+  if (error.status === 404) return uiText('memory.createTargetMissing');
+  if (error.status === 429) return uiText('memory.createRateLimited');
+  if (error.status === 502) return uiText('memory.createGatewayError');
+  if (error.status === 503) return uiText('memory.registrationPending');
+  if (error.status !== undefined && error.status >= 500) return uiText('memory.createServiceError');
+  if (error.kind === 'network') return uiText('memory.createOffline');
+  if (error.kind === 'timeout') return uiText('memory.createTimeout');
+  return uiText('memory.createUnconfirmed');
 }
 
 export function MemoryProjectCreateDialog({
@@ -79,6 +83,7 @@ export function MemoryProjectCreateDialog({
   onClose: () => void;
   onCreated: (project: MemoryProject) => Promise<void>;
 }) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -165,19 +170,17 @@ export function MemoryProjectCreateDialog({
   }
   function validate(): MemoryCreateProjectInput | null {
     const next: typeof errors = {};
-    if (!name.trim()) next.name = '请输入项目名称。';
-    if (!slug.trim()) next.slug = '请输入 slug；它不会从名称自动填充。';
-    else if (!MEMORY_PROJECT_SLUG_PATTERN.test(slug.trim()))
-      next.slug = 'slug 须以小写字母或数字开头，只能包含 a-z、0-9、点、下划线和连字符。';
-    if (!bindings.length) next.binding = '至少添加一个你有权读取的绑定目标。';
+    if (!name.trim()) next.name = tr('memory.nameRequired');
+    if (!slug.trim()) next.slug = tr('memory.slugRequired');
+    else if (!MEMORY_PROJECT_SLUG_PATTERN.test(slug.trim())) next.slug = tr('memory.slugFormat');
+    if (!bindings.length) next.binding = tr('memory.bindingRequired');
     if (engine === 'hument' && credentialSecret)
-      next.credential =
-        'Credential Ref 看起来是真实密钥，已阻止提交。请改用 ref-* 等非机密引用名。';
+      next.credential = tr('memory.credentialLooksSecret');
     if (engineInvalid && !credentialSecret)
       next.engine =
         triple === 'partial'
-          ? '引擎三键必须全部填写或全部留空，不能只填一部分。'
-          : '当前部署未开放自助开通，请完整填写引擎三键，或改用本地账本。';
+          ? tr('memory.engineFieldsIncomplete')
+          : tr('memory.selfProvisioningDisabled');
     setErrors(next);
     if (next.name) nameRef.current?.focus();
     else if (next.slug) slugRef.current?.focus();
@@ -229,7 +232,7 @@ export function MemoryProjectCreateDialog({
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof HttpError && error.status === 409) {
-        setErrors({ slug: '这个 slug 已被占用，请另选一个。' });
+        setErrors({ slug: tr('memory.slugTaken') });
         slugRef.current?.focus();
       } else {
         setFailure(memoryCreateFailureMessage(error));
@@ -246,7 +249,7 @@ export function MemoryProjectCreateDialog({
   }
   function requestClose() {
     if (pending) {
-      setCloseNotice('创建仍在处理中，暂时不能关闭。请等待请求结束。');
+      setCloseNotice(tr('memory.createInProgress'));
       return;
     }
     if (dirty) {
@@ -258,18 +261,15 @@ export function MemoryProjectCreateDialog({
   }
 
   return (
-    <Modal
-      open
-      onClose={requestClose}
-      title="新建 Memory 项目"
-      code="PROJECT.CREATE"
-      className="max-w-2xl"
-    >
-      <form aria-label="创建 Memory 项目" onSubmit={submit} noValidate className="space-y-4">
-        <p className="text-body-small text-ink2">
-          绑定决定账本可见范围。Hument 自助注册会创建不可在界面注销的引擎工作区，请明确选择。
-        </p>
-        <Field label="项目名称" error={errors.name}>
+    <Modal open onClose={requestClose} title={tr('memory.newProject')} className="max-w-2xl">
+      <form
+        aria-label={tr('memory.createProject')}
+        onSubmit={submit}
+        noValidate
+        className="space-y-4"
+      >
+        <p className="text-body-small text-ink2">{tr('memory.bindingHint')}</p>
+        <Field label={tr('memory.projectName')} error={errors.name}>
           <Input
             ref={nameRef}
             autoFocus
@@ -278,7 +278,7 @@ export function MemoryProjectCreateDialog({
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
-        <Field label="Slug" hint="不会根据名称自动填充；创建后不能在此修改。" error={errors.slug}>
+        <Field label={tr('memory.slug')} hint={tr('memory.slugHint')} error={errors.slug}>
           <Input
             ref={slugRef}
             value={slug}
@@ -290,7 +290,7 @@ export function MemoryProjectCreateDialog({
                 ...current,
                 slug:
                   value.trim() && !MEMORY_PROJECT_SLUG_PATTERN.test(value.trim())
-                    ? 'slug 须以小写字母或数字开头，只能包含 a-z、0-9、点、下划线和连字符。'
+                    ? tr('memory.slugFormat')
                     : undefined,
               }));
             }}
@@ -298,16 +298,16 @@ export function MemoryProjectCreateDialog({
         </Field>
         {engine === 'hument' && provisioningAvailable && (
           <p role="status" className="text-body-small text-ink2">
-            三键留空将尝试自助注册 Hument 工作区，创建后无法从此界面注销。
+            {tr('memory.provisionHint')}
           </p>
         )}
-        <Field label="引擎">
+        <Field label={tr('memory.engine')}>
           <Select
             value={engine}
             onChange={(event) => setEngine(event.target.value as MemoryEngine)}
           >
-            <option value="none">本地账本（不提供语义召回）</option>
-            <option value="hument">Hument 引擎</option>
+            <option value="none">{tr('memory.localLedger')}</option>
+            <option value="hument">{tr('memory.humentEngine')}</option>
           </Select>
         </Field>
         {engine === 'hument' && (
@@ -317,10 +317,10 @@ export function MemoryProjectCreateDialog({
             className="border border-line p-3"
           >
             <summary className="min-h-11 cursor-pointer content-center text-body-small">
-              已有引擎绑定三键
+              {tr('memory.existingEngineFields')}
             </summary>
             <div className="mt-3 space-y-3">
-              <Field label="Workspace ID">
+              <Field label={tr('memory.workspaceId')}>
                 <Input
                   ref={workspaceRef}
                   value={workspace}
@@ -328,7 +328,7 @@ export function MemoryProjectCreateDialog({
                   onChange={(event) => setWorkspace(event.target.value)}
                 />
               </Field>
-              <Field label="Actor ID">
+              <Field label={tr('memory.actorId')}>
                 <Input
                   value={actor}
                   maxLength={128}
@@ -336,11 +336,10 @@ export function MemoryProjectCreateDialog({
                 />
               </Field>
               <Field
-                label="Credential Ref"
-                hint="只填非机密引用名，不填真实密钥。"
+                label={tr('memory.credentialRef')}
+                hint={tr('memory.credentialHint')}
                 error={
-                  errors.credential ??
-                  (credentialSecret ? '检测到疑似真实密钥，已禁止提交。' : undefined)
+                  errors.credential ?? (credentialSecret ? tr('memory.secretDetected') : undefined)
                 }
               >
                 <Input
@@ -362,7 +361,10 @@ export function MemoryProjectCreateDialog({
           </p>
         )}
 
-        <section aria-label="绑定目标" className="space-y-3 border border-line p-3">
+        <section
+          aria-label={tr('memory.bindingTargets')}
+          className="space-y-3 border border-line p-3"
+        >
           {bindings.length > 0 && (
             <ul className="space-y-2">
               {bindings.map((binding, index) => (
@@ -375,19 +377,19 @@ export function MemoryProjectCreateDialog({
                   <Button
                     size="sm"
                     variant="ghost"
-                    aria-label={`移除绑定 ${binding.label}`}
+                    aria-label={tr('memory.removeBinding', { value: binding.label })}
                     onClick={() =>
                       setBindings((current) => current.filter((_, row) => row !== index))
                     }
                   >
-                    移除
+                    {tr('common.remove')}
                   </Button>
                 </li>
               ))}
             </ul>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="绑定类型">
+            <Field label={tr('memory.bindingType')}>
               <Select
                 value={bindingType}
                 onChange={(event) => {
@@ -402,7 +404,7 @@ export function MemoryProjectCreateDialog({
                 ))}
               </Select>
             </Field>
-            <Field label="可读目标" error={errors.binding}>
+            <Field label={tr('memory.readableTargets')} error={errors.binding}>
               <Select
                 ref={targetRef}
                 value={targetId}
@@ -411,12 +413,12 @@ export function MemoryProjectCreateDialog({
               >
                 <option value="">
                   {candidatesRead.state.status === 'loading'
-                    ? '正在读取候选'
+                    ? tr('common.loadingSuggestions')
                     : candidatesRead.state.status === 'error'
-                      ? '候选读取失败'
+                      ? tr('common.suggestionsFailed')
                       : candidates.length
-                        ? '选择目标'
-                        : '没有可读目标'}
+                        ? tr('memory.chooseTarget')
+                        : tr('memory.noReadableTargets')}
                 </option>
                 {candidates.map((target) => (
                   <option key={target.id} value={target.id}>
@@ -434,13 +436,13 @@ export function MemoryProjectCreateDialog({
                 variant="ghost"
                 onClick={() => setCandidateRevision((value) => value + 1)}
               >
-                重试候选读取
+                {tr('memory.retryTargets')}
               </Button>
             </div>
           )}
           {duplicate && (
             <p role="status" className="text-caption text-ink2">
-              这个目标已经添加，不会重复绑定。
+              {tr('memory.alreadyBound')}
             </p>
           )}
           <Button
@@ -449,12 +451,9 @@ export function MemoryProjectCreateDialog({
             disabled={!targetId || duplicate || bindings.length >= 20}
             onClick={addBinding}
           >
-            添加绑定
+            {tr('memory.addBinding')}
           </Button>
-          <p className="text-caption text-mute-strong">
-            候选只读取各资源第一页，最多 100 条；超过此范围的目标不会出现在本表单中。单项目最多 20
-            条绑定。
-          </p>
+          <p className="text-caption text-mute-strong">{tr('memory.targetLimit')}</p>
         </section>
         {failure && (
           <div
@@ -470,13 +469,13 @@ export function MemoryProjectCreateDialog({
             className="border border-amber/60 bg-amber/5 p-3 text-body text-ink2"
             data-testid="memory-registration-confirmation"
           >
-            <p>确认创建项目并注册 Hument 工作区？注册后不能从此界面注销。</p>
+            <p>{tr('memory.confirmProvision')}</p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Button type="submit" size="sm">
-                确认注册并创建
+                {tr('memory.registerAndCreate')}
               </Button>
               <Button size="sm" variant="ghost" onClick={() => setRegistrationConfirmation(null)}>
-                继续编辑
+                {tr('common.keepEditing')}
               </Button>
             </div>
           </div>
@@ -492,29 +491,31 @@ export function MemoryProjectCreateDialog({
             className="border border-amber/60 p-3 text-body text-ink2"
             data-testid="memory-draft-close-confirmation"
           >
-            <p>放弃未保存草稿？</p>
+            <p>{tr('common.discardDraft')}</p>
             <div className="mt-3 flex flex-wrap gap-2">
               <Button size="sm" variant="ghost" onClick={() => setCloseConfirmation(false)}>
-                继续编辑
+                {tr('common.keepEditing')}
               </Button>
               <Button size="sm" onClick={onClose}>
-                放弃并关闭
+                {tr('common.discardAndClose')}
               </Button>
             </div>
           </div>
         )}
         <div className="flex flex-wrap justify-end gap-3 border-t border-line pt-4">
           <Button variant="ghost" onClick={requestClose}>
-            取消
+            {tr('common.cancel')}
           </Button>
           {!registrationConfirmation && (
             <Button
               type="submit"
               loading={pending}
-              loadingLabel={autoRegister ? '正在创建并注册' : '正在创建'}
+              loadingLabel={
+                autoRegister ? tr('memory.creatingAndRegistering') : tr('common.creating')
+              }
               disabled={pending || engineInvalid || !bindings.length}
             >
-              {autoRegister ? '创建项目并注册 Hument 工作区' : '创建项目'}
+              {autoRegister ? tr('memory.createAndProvision') : tr('memory.create')}
             </Button>
           )}
         </div>
@@ -522,11 +523,11 @@ export function MemoryProjectCreateDialog({
           <p role="status" className="text-caption text-mute-strong">
             {engineInvalid
               ? credentialSecret
-                ? '疑似真实密钥已阻止提交，请改用非机密引用名。'
+                ? tr('memory.secretBlocked')
                 : triple === 'partial'
-                  ? '引擎三键必须全部填写或全部留空，不能只填一部分。'
-                  : '当前部署未开放自助开通，请完整填写引擎三键，或改用本地账本。'
-              : '提交前必须至少添加一条绑定。'}
+                  ? tr('memory.engineFieldsIncomplete')
+                  : tr('memory.selfProvisioningDisabled')
+              : tr('memory.addBeforeSubmit')}
           </p>
         )}
       </form>

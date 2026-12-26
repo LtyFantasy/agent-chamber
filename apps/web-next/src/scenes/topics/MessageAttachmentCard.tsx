@@ -1,5 +1,7 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useRef, useState } from 'react';
 import type { MessageAttachment } from '@agent-chamber/shared';
 import { HttpError } from '../../lib/http';
@@ -10,9 +12,9 @@ import { roomError, type RoomRequest } from './use-room-request';
 const previewTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function attachmentFailure(error: unknown): string | null {
-  if (error instanceof HttpError && error.status === 410) return '附件已过期';
-  if (error instanceof HttpError && error.status === 404) return '附件已移除或无法访问';
-  return roomError(error, '附件暂不可读取');
+  if (error instanceof HttpError && error.status === 410) return uiText('topics.expiredAttachment');
+  if (error instanceof HttpError && error.status === 404) return uiText('topics.attachmentRemoved');
+  return roomError(error, uiText('topics.attachmentUnavailable'));
 }
 
 function formatSize(bytes: number) {
@@ -28,6 +30,7 @@ export function MessageAttachmentCard({
   attachment: MessageAttachment;
   request: RoomRequest;
 }) {
+  const tr = useUiText();
   const preview = previewTypes.has(attachment.mimeType);
   const [inView, setInView] = useState(false);
   const [objectUrl, setObjectUrl] = useState<string>();
@@ -117,7 +120,7 @@ export function MessageAttachmentCard({
           />
         ) : (
           <div className="grid min-h-16 place-items-center px-3">
-            {inView && <Loading variant="shimmer" label="图片加载中" />}
+            {inView && <Loading variant="shimmer" label={tr('topics.loadingImage')} />}
           </div>
         ))}
       <figcaption className="flex max-w-full items-center gap-2 px-2.5 py-1.5 text-caption">
@@ -125,17 +128,17 @@ export function MessageAttachmentCard({
         <span className="min-w-0 break-all text-ink">{attachment.originalName}</span>
         <span className="shrink-0 text-mute">{formatSize(attachment.sizeBytes)}</span>
         {attachment.expired ? (
-          <span className="shrink-0 text-rose">已过期</span>
+          <span className="shrink-0 text-rose">{tr('common.expiredStatus')}</span>
         ) : (
           <Button
             size="sm"
             variant="ghost"
             className="shrink-0"
-            aria-label={'下载附件 ' + attachment.originalName}
+            aria-label={tr('topics.downloadAttachment', { value: attachment.originalName })}
             loading={downloading}
             onClick={() => void download()}
           >
-            下载
+            {tr('common.download')}
           </Button>
         )}
       </figcaption>

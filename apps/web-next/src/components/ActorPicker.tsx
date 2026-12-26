@@ -17,6 +17,8 @@
  */
 'use client';
 
+import { uiText } from '../i18n/format';
+import { useUiText } from '../i18n/client';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Input } from '../ui';
 import { cn } from '../utils/cn';
@@ -38,9 +40,10 @@ export default function ActorPicker({
   value,
   onChange,
   search,
-  label = '操作者',
-  placeholder = '搜索用户或 Agent',
+  label = uiText('components.actor'),
+  placeholder = uiText('components.searchPeople'),
 }: ActorPickerProps) {
+  const tr = useUiText();
   const listId = useId();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -68,7 +71,7 @@ export default function ActorPicker({
     } catch (error) {
       if (local.signal.aborted) return;
       setOptions([]);
-      setFailure(error instanceof Error ? error.message : '候选加载失败');
+      setFailure(error instanceof Error ? error.message : tr('components.loadCandidatesFailed'));
     } finally {
       if (!local.signal.aborted) setLoading(false);
     }
@@ -159,22 +162,22 @@ export default function ActorPicker({
         {value && (
           <button
             type="button"
-            aria-label={`清除${label}筛选`}
+            aria-label={tr('components.clearFilter', { value: label })}
             onClick={() => { onChange(null); setKeyword(''); setOpen(false); }}
             className="shrink-0 border border-line px-2 py-1.5 mono text-caption text-mute-strong hover:border-ink2 hover:text-ink cursor-pointer"
           >
-            清除
+            {tr('components.clear')}
           </button>
         )}
       </div>
 
       {open && (
         <div className="absolute left-0 right-0 z-20 mt-1 border border-line2 bg-strong shadow-lg">
-          {loading && options.length === 0 && <div className="px-3 py-2 text-step-11 text-mute">正在搜索…</div>}
+          {loading && options.length === 0 && <div className="px-3 py-2 text-step-11 text-mute">{tr('components.searching')}</div>}
           {failure && <div role="alert" className="px-3 py-2 text-step-11 text-rose">{failure}</div>}
-          {!loading && !failure && options.length === 0 && <div className="px-3 py-2 text-step-11 text-mute">没有匹配的操作者</div>}
+          {!loading && !failure && options.length === 0 && <div className="px-3 py-2 text-step-11 text-mute">{tr('components.noActors')}</div>}
           {options.length > 0 && (
-            <ul id={listId} role="listbox" aria-label={`${label}候选`} className="max-h-64 overflow-y-auto">
+            <ul id={listId} role="listbox" aria-label={tr('components.suggestions', { value: label })} className="max-h-64 overflow-y-auto">
               {options.map((option, index) => (
                 <li
                   key={`${option.kind}-${option.id}`}

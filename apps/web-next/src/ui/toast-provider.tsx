@@ -1,4 +1,5 @@
 'use client';
+import { useUiText } from '../i18n/client';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { cn } from '../utils/cn';
@@ -22,6 +23,7 @@ const TOAST_ICON = { success: 'check', warning: 'alert', error: 'alert', info: '
 
 /** Layout-lifetime notifications; all timers are cancelled on dismiss and provider teardown. */
 export function ToastProvider({ children }: { children: ReactNode }) {
+  const tr = useUiText();
   const [toasts, setToasts] = useState<ChamberToast[]>([]);
   const sequence = useRef(0);
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
@@ -44,12 +46,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <Context.Provider value={value}>
       {children}
       {toasts.length > 0 && typeof document !== 'undefined' && createPortal(
-        <div aria-label="通知" className="fixed right-4 bottom-20 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2" style={{ zIndex: TOAST_Z_INDEX }}>
+        <div aria-label={tr('common.notifications')} className="fixed right-4 bottom-20 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2" style={{ zIndex: TOAST_Z_INDEX }}>
           {toasts.map((item) => (
             <div key={item.id} role={item.kind === 'error' || item.kind === 'warning' ? 'alert' : 'status'} aria-live={item.kind === 'error' || item.kind === 'warning' ? 'assertive' : 'polite'} className={cn('panel bg-strong brackets anim-up flex items-center gap-3 pl-4 pr-2 py-3 border-l-2', TOAST_STYLE[item.kind])}>
               <Icon name={TOAST_ICON[item.kind]} size={16} />
               <span className="text-code text-ink flex-1">{item.text}</span>
-              <IconButton name="close" aria-label={`关闭通知：${item.text}`} onClick={() => dismissToast(item.id)} />
+              <IconButton name="close" aria-label={tr('ui.dismissNotice', { value: item.text })} onClick={() => dismissToast(item.id)} />
             </div>
           ))}
         </div>, document.body,

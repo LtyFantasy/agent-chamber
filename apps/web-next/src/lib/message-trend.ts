@@ -1,12 +1,13 @@
+import { uiText } from '../i18n/format';
 import type { DashboardMessageTrend, MessageTrendWindow } from '@agent-chamber/shared';
 import { httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const fields = fieldsFor('话题发言趋势');
+const fields = fieldsFor(() => uiText('common.topicMessageTrend'));
 
 function timestamp(row: Record<string, unknown>, key: string): string {
   const value = fields.nullableIso(row, key);
-  if (!value) throw fields.invalid(`缺少日期 ${key}`);
+  if (!value) throw fields.invalid(uiText('api.dateMissing', { value: key }));
   return value;
 }
 
@@ -16,7 +17,7 @@ export function parseMessageTrend(
   window: MessageTrendWindow,
   offset: number,
 ): DashboardMessageTrend {
-  const row = requireRecord(value, '话题发言趋势');
+  const row = requireRecord(value, uiText('common.topicMessageTrend'));
   const size = window === '7d' ? 7 : 24;
   const step = window === '7d' ? 86_400_000 : 3_600_000;
   const from = timestamp(row, 'from');
@@ -31,13 +32,13 @@ export function parseMessageTrend(
     startMs % step !== 0 ||
     Date.parse(to) - startMs !== size * step
   ) {
-    throw fields.invalid('窗口或桶数与请求不符');
+    throw fields.invalid(uiText('api.windowMismatch'));
   }
   const buckets = row.buckets.map((item, index) => {
-    const bucket = requireRecord(item, '话题发言趋势', `buckets[${index}]`);
+    const bucket = requireRecord(item, uiText('common.topicMessageTrend'), `buckets[${index}]`);
     const start = timestamp(bucket, 'start');
     if (Date.parse(start) !== startMs + step * index)
-      throw fields.invalid(`buckets[${index}] 日期不连续`);
+      throw fields.invalid(uiText('api.discontinuousDates', { value: index }));
     return { start, human: fields.count(bucket, 'human'), agent: fields.count(bucket, 'agent') };
   });
   return {

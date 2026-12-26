@@ -23,6 +23,7 @@
     "@agent-chamber/shared": "workspace:*",
     "@hument/memory-browser": "file:vendor/hument-memory-browser",
     "next": "16.4.6",
+    "next-intl": "4.13.4",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "react-markdown": "^10.1.0",

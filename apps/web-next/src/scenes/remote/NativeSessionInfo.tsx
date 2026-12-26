@@ -2,6 +2,8 @@
  * AGENT-CODE-HOOK | Agent Chamber / plans/remote-harness-sessions-prototype.md RH-22
  * 只消费当前会话原生事实。标题和目标的编辑基线不能跟随刷新，子 Agent 不读取正文。
  */
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useRef, useState } from 'react';
 import {
   nativeTitleSchema,
@@ -14,19 +16,39 @@ import {
 import { Button, Field, Icon, Input, Modal } from '../../ui';
 
 const goalStatus: Record<NativeGoal['status'], string> = {
-  active: '执行中',
-  paused: '已暂停',
-  blocked: '受阻',
-  usageLimited: '用量受限',
-  budgetLimited: '预算受限',
-  complete: '已完成',
-  unknown: '状态未知',
+  get active() {
+    return uiText('remote.inProgress');
+  },
+  get paused() {
+    return uiText('common.pausedStatus');
+  },
+  get blocked() {
+    return uiText('common.blocked');
+  },
+  get usageLimited() {
+    return uiText('remote.usageLimited');
+  },
+  get budgetLimited() {
+    return uiText('remote.budgetLimited');
+  },
+  get complete() {
+    return uiText('common.done');
+  },
+  get unknown() {
+    return uiText('remote.unknownStatus');
+  },
 };
 
 const goalAction: Record<GoalOperation, string> = {
-  pause: '暂停目标',
-  resume: '继续目标',
-  cancel: '取消目标',
+  get pause() {
+    return uiText('remote.pauseGoal');
+  },
+  get resume() {
+    return uiText('remote.resumeGoal');
+  },
+  get cancel() {
+    return uiText('remote.cancelGoal');
+  },
 };
 
 type NativeProps = {
@@ -37,20 +59,26 @@ type NativeProps = {
 
 /** 手机拆到标题与状态两处，给权限摘要留空间。 */
 export function GoalSummary({ session }: { session: RemoteSession }) {
+  const tr = useUiText();
   const goal = session.capabilities.native?.goal;
   if (!goal) return null;
   return (
-    <span className="ml-auto shrink-0 text-code text-teal-d">目标{goalStatus[goal.status]}</span>
+    <span className="ml-auto shrink-0 text-code text-teal-d">
+      {tr('remote.goalStatus', { value: goalStatus[goal.status] })}
+    </span>
   );
 }
 
 /** 有正在运行的才高亮运行数，零和未知均回到明确标注的派遣数。 */
 export function SubagentSummary({ session }: { session: RemoteSession }) {
+  const tr = useUiText();
   const agents = session.capabilities.native?.subagents;
   if (!agents) return null;
   const running = !!agents.running;
   const count = running ? agents.running : agents.dispatched;
-  const label = running ? count + ' 个子 Agent 运行中' : '已派遣 ' + count + ' 个子 Agent';
+  const label = running
+    ? tr('remote.runningSubagents', { value: count })
+    : tr('remote.delegatedSubagents', { value: count });
   return (
     <span
       role="img"
@@ -61,19 +89,22 @@ export function SubagentSummary({ session }: { session: RemoteSession }) {
       }
     >
       <Icon name="bot" size={13} />
-      {running ? count : '已派 ' + count}
+      {running ? count : tr('remote.dispatchedCount', { value: count })}
     </span>
   );
 }
 
 function GoalDetails({ goal, session, reason, submit }: NativeProps & { goal: NativeGoal }) {
+  const tr = useUiText();
   const [confirm, setConfirm] = useState(false);
   const { tokensUsed, tokenBudget, timeUsedSeconds, turnsUsed } = goal;
   const stats = [
-    tokensUsed !== undefined && '已用 ' + tokensUsed.toLocaleString('zh-CN') + ' tokens',
-    tokenBudget !== undefined && '预算 ' + tokenBudget.toLocaleString('zh-CN') + ' tokens',
-    timeUsedSeconds !== undefined && '已用 ' + timeUsedSeconds + ' 秒',
-    turnsUsed !== undefined && turnsUsed + ' 轮',
+    tokensUsed !== undefined &&
+      tr('remote.tokensUsed', { value: tokensUsed.toLocaleString(uiLocale()) }),
+    tokenBudget !== undefined &&
+      tr('remote.tokenBudget', { value: tokenBudget.toLocaleString(uiLocale()) }),
+    timeUsedSeconds !== undefined && tr('remote.elapsedSeconds', { value: timeUsedSeconds }),
+    turnsUsed !== undefined && tr('remote.turnCount', { value: turnsUsed }),
   ].filter(Boolean);
   const action = (operation: GoalOperation) =>
     ({ kind: 'goal', operation, expectedRevision: goal.revision }) as const;
@@ -82,22 +113,22 @@ function GoalDetails({ goal, session, reason, submit }: NativeProps & { goal: Na
     if (!reason && allowed.includes(op)) submit(action(op));
   };
   return (
-    <section aria-label="原生目标" className="space-y-2 border-l-2 border-teal pl-3">
+    <section aria-label={tr('remote.nativeGoal')} className="space-y-2 border-l-2 border-teal pl-3">
       <div className="flex flex-wrap items-center justify-between gap-1">
-        <strong className="font-medium text-ink">目标 · Goal</strong>
+        <strong className="font-medium text-ink">{tr('remote.goal')}</strong>
         <span className="text-teal-d">{goalStatus[goal.status]}</span>
       </div>
       <p
         tabIndex={0}
-        aria-label="目标内容"
+        aria-label={tr('remote.goalDetails')}
         className="max-h-[30dvh] overflow-y-auto whitespace-pre-wrap text-ink"
       >
         {goal.objective}
       </p>
-      {goal.truncated && <p>仅显示部分目标，请在电脑端查看全文。</p>}
+      {goal.truncated && <p>{tr('remote.truncatedGoal')}</p>}
       {!!stats.length && <p className="text-code text-mute-strong">{stats.join(' · ')}</p>}
       {allowed.includes('pause') && (
-        <p className="text-code text-mute-strong">暂停后，当前轮次是否继续由原生客户端决定。</p>
+        <p className="text-code text-mute-strong">{tr('remote.pauseGoalHint')}</p>
       )}
       {allowed.length ? (
         <div className="flex flex-wrap gap-2">
@@ -114,21 +145,21 @@ function GoalDetails({ goal, session, reason, submit }: NativeProps & { goal: Na
           ))}
         </div>
       ) : (
-        <p className="text-mute-strong">当前原生目标仅供查看。</p>
+        <p className="text-mute-strong">{tr('remote.readOnlyGoal')}</p>
       )}
       {confirm && !reason && allowed.includes('cancel') && (
-        <Modal open title="取消原生目标？" onClose={() => setConfirm(false)}>
+        <Modal open title={tr('remote.cancelGoalPrompt')} onClose={() => setConfirm(false)}>
           <div className="space-y-4 text-body-small text-ink2 [overflow-wrap:anywhere]">
-            <p className="text-ink">{session.title || '未命名会话'}</p>
+            <p className="text-ink">{session.title || tr('remote.untitledSession')}</p>
             <p className="max-h-[30dvh] overflow-y-auto whitespace-pre-wrap">{goal.objective}</p>
-            {goal.truncated && <p>这里只显示了部分目标。</p>}
-            <p>将清除电脑端的这个目标。当前轮次仍可能继续执行，具体由原生客户端决定。</p>
+            {goal.truncated && <p>{tr('remote.goalPartial')}</p>}
+            <p>{tr('remote.cancelGoalWarning')}</p>
             <div className="flex flex-wrap justify-end gap-2">
               <Button size="sm" onClick={() => setConfirm(false)}>
-                保留目标
+                {tr('remote.keepGoal')}
               </Button>
               <Button size="sm" variant="primary" onClick={() => apply('cancel')}>
-                确认取消目标
+                {tr('remote.confirmCancelGoal')}
               </Button>
             </div>
           </div>
@@ -145,25 +176,27 @@ export function NativeSessionInfo({
   rename,
   current,
 }: NativeProps & { rename: () => void; current: boolean }) {
+  const tr = useUiText();
   const { goal, subagents, rename: editable } = session.capabilities.native ?? {};
   return (
     <div className="space-y-3 border-y border-line py-3">
-      {!current && (goal || subagents) && (
-        <p role="status">以下为上次同步的记录，当前状态待确认。</p>
-      )}
+      {!current && (goal || subagents) && <p role="status">{tr('remote.lastSyncedState')}</p>}
       {editable && (
         <Button size="sm" icon="edit" disabled={!!reason} onClick={rename}>
-          重命名会话
+          {tr('remote.renameSession')}
         </Button>
       )}
       {subagents && (
         <p>
-          已派遣 {subagents.dispatched} 个子 Agent ·{' '}
-          {subagents.running === undefined
-            ? '运行状态未知'
-            : current
-              ? subagents.running + ' 个运行中'
-              : '上次运行中 ' + subagents.running + ' 个'}
+          {tr('remote.subagentSummary', {
+            value: subagents.dispatched,
+            value2:
+              subagents.running === undefined
+                ? tr('remote.unknownRunState')
+                : current
+                  ? tr('remote.runningCount', { value: subagents.running })
+                  : tr('remote.previouslyRunning', { value: subagents.running }),
+          })}
         </p>
       )}
       {goal ? (
@@ -172,9 +205,9 @@ export function NativeSessionInfo({
           {...{ session, goal, reason, submit }}
         />
       ) : (
-        <p className="text-mute-strong">未同步到原生目标。</p>
+        <p className="text-mute-strong">{tr('remote.noSyncedGoal')}</p>
       )}
-      {!editable && <p className="text-mute-strong">当前会话未提供原生改名。</p>}
+      {!editable && <p className="text-mute-strong">{tr('remote.renameUnsupported')}</p>}
       {reason && (editable || !!goal?.operations.length) && <p role="status">{reason}</p>}
     </div>
   );
@@ -187,6 +220,7 @@ export function RenameSessionDialog({
   submit,
   close,
 }: NativeProps & { target: RemoteSession; close: () => void }) {
+  const tr = useUiText();
   const [title, setTitle] = useState(target.title);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.select(), []);
@@ -196,9 +230,9 @@ export function RenameSessionDialog({
   const bytes = limit ? new TextEncoder().encode(title.trim()).length : 0;
   const error =
     limit && bytes > limit
-      ? '超过原生标题上限，请缩短名称。'
+      ? tr('remote.nativeTitleTooLong')
       : !parsed.success && title !== target.title
-        ? '请输入 1–200 个字符的单行名称。'
+        ? tr('remote.sessionNameRange')
         : undefined;
   const changed =
     target.id !== session.id ||
@@ -208,11 +242,11 @@ export function RenameSessionDialog({
     target.workspaceId !== session.workspaceId ||
     target.title !== session.title;
   const blocked = changed
-    ? '会话或标题已变化，请关闭后重新核对。'
-    : reason || (!session.capabilities.native?.rename ? '当前会话未提供原生改名。' : '');
+    ? tr('remote.sessionTitleChanged')
+    : reason || (!session.capabilities.native?.rename ? tr('remote.renameUnsupported') : '');
   const disabled = !!blocked || !!error || !parsed.success || parsed.data === target.title;
   return (
-    <Modal open title="重命名会话" onClose={close}>
+    <Modal open title={tr('remote.renameSession')} onClose={close}>
       <form
         className="space-y-3 text-body-small text-ink2 [overflow-wrap:anywhere]"
         onSubmit={(event) => {
@@ -222,11 +256,10 @@ export function RenameSessionDialog({
         }}
       >
         <Field
-          label="会话名称"
-          hint={
-            '直接修改电脑端的原生标题。' +
-            (limit ? '已用 ' + bytes + ' / ' + limit + ' 字节（UTF-8）。' : '')
-          }
+          label={tr('remote.sessionName')}
+          hint={tr('remote.nativeTitleHint', {
+            value: limit ? tr('remote.titleBytes', { value: bytes, value2: limit }) : '',
+          })}
           error={error}
         >
           <Input
@@ -242,10 +275,10 @@ export function RenameSessionDialog({
         {blocked && <p role="status">{blocked}</p>}
         <div className="flex flex-wrap justify-end gap-3">
           <Button size="sm" onClick={close}>
-            取消
+            {tr('common.cancel')}
           </Button>
           <Button type="submit" size="sm" variant="primary" disabled={disabled}>
-            保存名称
+            {tr('remote.saveName')}
           </Button>
         </div>
       </form>

@@ -16,6 +16,7 @@
  *   □ 缺陷修复已完成根因、影响面、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   EXPERIENCE_ENV_KEYS,
   EXPERIENCE_INTENTS,
@@ -49,8 +50,8 @@ import {
   type ExperienceDirectoryQuery,
 } from './experience-routes';
 
-const fields = fieldsFor('经验库');
-const memberFields = fieldsFor('经验库成员');
+const fields = fieldsFor(() => uiText('nav.experiences'));
+const memberFields = fieldsFor(() => uiText('experiences.libraryMembers'));
 
 function enumValue<T extends string>(
   raw: Record<string, unknown>,
@@ -60,13 +61,13 @@ function enumValue<T extends string>(
 ): T {
   const value = fields.string(raw, key, path);
   if (!(values as readonly string[]).includes(value))
-    throw fields.invalid(`${path} 不在受控词表内`);
+    throw fields.invalid(uiText('experiences.invalidTerm', { value: path }));
   return value as T;
 }
 
 function requiredIso(raw: Record<string, unknown>, key: string, path = key) {
   const value = fields.nullableIso(raw, key, path);
-  if (!value) throw fields.invalid(`${path} 缺少时间值`);
+  if (!value) throw fields.invalid(uiText('common.missingTime', { value: path }));
   return value;
 }
 
@@ -75,22 +76,23 @@ function optionalBoolean(raw: Record<string, unknown>, key: string) {
 }
 
 function readEnv(value: unknown, path: string): ExperienceEnv {
-  const raw = requireRecord(value, '经验库', path);
+  const raw = requireRecord(value, uiText('nav.experiences'), path);
   const env: ExperienceEnv = {};
   for (const key of EXPERIENCE_ENV_KEYS) {
     const item = raw[key];
     if (item === undefined) continue;
-    if (typeof item !== 'string') throw fields.invalid(`${path}.${key} 不是字符串`);
+    if (typeof item !== 'string')
+      throw fields.invalid(uiText('common.expectedFieldString', { value: path, value2: key }));
     env[key] = item;
   }
   return env;
 }
 
 function readSummary(value: unknown, path: string): ExperienceSummary {
-  const raw = requireRecord(value, '经验库', path);
+  const raw = requireRecord(value, uiText('nav.experiences'), path);
   const score = raw.score;
   if (score !== undefined && (typeof score !== 'number' || !Number.isFinite(score))) {
-    throw fields.invalid(`${path}.score 不是有限数值`);
+    throw fields.invalid(uiText('experiences.invalidScore', { value: path }));
   }
   return {
     id: fields.string(raw, 'id', `${path}.id`),
@@ -139,14 +141,14 @@ function readSummary(value: unknown, path: string): ExperienceSummary {
 function confidence(raw: Record<string, unknown>, path: string) {
   const value = raw.confidence;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw fields.invalid(`${path}.confidence 不是 0–1 数值`);
+    throw fields.invalid(uiText('experiences.invalidConfidence', { value: path }));
   }
   return value;
 }
 
 function readDimension(value: unknown, path: string) {
   if (value === null || value === undefined) return null;
-  return requireRecord(value, '经验判别', path);
+  return requireRecord(value, uiText('experiences.assessment'), path);
 }
 
 function readLevel<T extends string>(
@@ -177,7 +179,7 @@ function readVerdict<T extends string>(
 /** Every dimension is independently nullable; no machine verdict is inferred from absence. */
 export function readExperienceJudgment(value: unknown): ExperienceJudgment | null {
   if (value === null || value === undefined) return null;
-  const raw = requireRecord(value, '经验判别');
+  const raw = requireRecord(value, uiText('experiences.assessment'));
   const intent = readDimension(raw.intentSuggestion, 'judgment.intentSuggestion');
   const domain = readDimension(raw.domainSuggestion, 'judgment.domainSuggestion');
   let intentValue: ExperienceIntent | null = null;
@@ -259,7 +261,7 @@ function readViewerFeedbackOutcome(
 }
 
 function readDetail(value: unknown): ExperienceDetail {
-  const raw = requireRecord(value, '经验库详情');
+  const raw = requireRecord(value, uiText('experiences.entryDetails'));
   const summary = readSummary(raw, 'detail');
   return {
     ...summary,
@@ -300,9 +302,9 @@ export async function readExperiences(
   params.set('pageSize', String(EXPERIENCE_PAGE_SIZE));
   const raw = requireRecord(
     await request<unknown>('GET', `/experiences?${params}`, token, signal),
-    '经验库目录',
+    uiText('experiences.directory'),
   );
-  if (!Array.isArray(raw.items)) throw fields.invalid('items 不是数组');
+  if (!Array.isArray(raw.items)) throw fields.invalid(uiText('common.invalidItems'));
   const result: ExperienceListResponse = {
     items: raw.items.map((item, index) => readSummary(item, `items[${index}]`)),
     total: fields.count(raw, 'total'),
@@ -316,14 +318,14 @@ export async function readExperiences(
       raw.availableDomains === undefined ? undefined : fields.stringArray(raw, 'availableDomains'),
   };
   if (result.page !== query.page || result.pageSize !== EXPERIENCE_PAGE_SIZE) {
-    throw fields.invalid('分页回执与请求不匹配');
+    throw fields.invalid(uiText('experiences.paginationMismatch'));
   }
   return result;
 }
 
 function readCreatorFacet(value: unknown, index: number): ExperienceCreatorFacet {
   const path = `byCreator[${index}]`;
-  const raw = requireRecord(value, '经验库分面', path);
+  const raw = requireRecord(value, uiText('experiences.facets'), path);
   return {
     createdById: fields.string(raw, 'createdById', `${path}.createdById`),
     createdByType: enumValue(
@@ -344,10 +346,10 @@ export async function readExperienceFacets(
 ): Promise<ExperienceFacetsResponse> {
   const raw = requireRecord(
     await request<unknown>('GET', '/experiences/facets', token, signal),
-    '经验库分面',
+    uiText('experiences.facets'),
   );
-  const byIntentRaw = requireRecord(raw.byIntent, '经验库分面', 'byIntent');
-  const byQualityRaw = requireRecord(raw.byQuality, '经验库分面', 'byQuality');
+  const byIntentRaw = requireRecord(raw.byIntent, uiText('experiences.facets'), 'byIntent');
+  const byQualityRaw = requireRecord(raw.byQuality, uiText('experiences.facets'), 'byQuality');
   const byIntent = {} as Record<ExperienceIntent, number>;
   const byQuality = {} as Record<ExperienceQuality, number>;
   for (const key of EXPERIENCE_INTENTS)
@@ -355,7 +357,7 @@ export async function readExperienceFacets(
   for (const key of EXPERIENCE_QUALITIES)
     byQuality[key] = fields.count(byQualityRaw, key, `byQuality.${key}`);
   if (raw.byCreator !== undefined && !Array.isArray(raw.byCreator))
-    throw fields.invalid('byCreator 不是数组');
+    throw fields.invalid(uiText('experiences.invalidCreators'));
   return {
     total: fields.count(raw, 'total'),
     byIntent,
@@ -370,7 +372,7 @@ export async function readExperienceFacets(
 
 export async function readExperience(id: string, token: string, signal: AbortSignal) {
   if (!isExperienceId(id))
-    throw new HttpError('http', '经验条目不存在或已删除，请返回目录重新检索。', 404, 13000);
+    throw new HttpError('http', uiText('experiences.entryUnavailable'), 404, 13000);
   const detail = readDetail(
     await request<unknown>(
       'GET',
@@ -380,7 +382,7 @@ export async function readExperience(id: string, token: string, signal: AbortSig
     ),
   );
   if (detail.id.toLowerCase() !== id.toLowerCase())
-    throw new HttpError('invalid-response', '经验详情回执与请求 ID 不匹配');
+    throw new HttpError('invalid-response', uiText('experiences.entryIdMismatch'));
   return detail;
 }
 
@@ -415,17 +417,17 @@ export async function createExperience(
 ): Promise<RecordExperienceResponse> {
   const raw = requireRecord(
     await request<unknown>('POST', '/experiences', token, signal, payload),
-    '经验录入结果',
+    uiText('experiences.creationResult'),
   );
   const duplicates = raw.possibleDuplicates === undefined ? [] : raw.possibleDuplicates;
-  if (!Array.isArray(duplicates)) throw fields.invalid('possibleDuplicates 不是数组');
+  if (!Array.isArray(duplicates)) throw fields.invalid(uiText('experiences.invalidDuplicates'));
   return {
     id: fields.string(raw, 'id'),
     quality: enumValue(raw, 'quality', EXPERIENCE_QUALITIES),
     warnings: raw.warnings === undefined ? [] : fields.stringArray(raw, 'warnings'),
     possibleDuplicates: duplicates.map((value, index) => {
       const path = `possibleDuplicates[${index}]`;
-      const duplicate = requireRecord(value, '经验录入结果', path);
+      const duplicate = requireRecord(value, uiText('experiences.creationResult'), path);
       return {
         id: fields.string(duplicate, 'id', `${path}.id`),
         title: fields.string(duplicate, 'title', `${path}.title`),
@@ -459,7 +461,7 @@ export async function updateExperience(
     ),
   );
   if (detail.id.toLowerCase() !== id.toLowerCase())
-    throw new HttpError('invalid-response', '编辑回执与请求 ID 不匹配');
+    throw new HttpError('invalid-response', uiText('experiences.editIdMismatch'));
   return detail;
 }
 
@@ -478,7 +480,7 @@ export async function reportExperienceFeedback(
       signal,
       { outcome, clientRequestId },
     ),
-    '经验反馈结果',
+    uiText('experiences.feedbackResult'),
   );
   const response: ExperienceFeedbackResponse = {
     experienceId: fields.string(raw, 'experienceId'),
@@ -490,7 +492,7 @@ export async function reportExperienceFeedback(
     idempotentReplay: optionalBoolean(raw, 'idempotentReplay'),
   };
   if (response.experienceId.toLowerCase() !== id.toLowerCase())
-    throw fields.invalid('反馈回执与条目 ID 不匹配');
+    throw fields.invalid(uiText('experiences.feedbackIdMismatch'));
   return response;
 }
 
@@ -513,9 +515,9 @@ export async function withdrawExperienceFeedback(
       token,
       signal,
     ),
-    '经验反馈撤销结果',
+    uiText('experiences.withdrawalResult'),
   );
-  if (raw.outcome !== null) throw fields.invalid('outcome 必须为 null');
+  if (raw.outcome !== null) throw fields.invalid(uiText('experiences.outcomeMustBeNull'));
   const response: ExperienceFeedbackWithdrawalResponse = {
     experienceId: fields.string(raw, 'experienceId'),
     outcome: null,
@@ -524,7 +526,7 @@ export async function withdrawExperienceFeedback(
     distinctHelpedCount: fields.count(raw, 'distinctHelpedCount'),
   };
   if (response.experienceId.toLowerCase() !== id.toLowerCase())
-    throw fields.invalid('撤销回执与条目 ID 不匹配');
+    throw fields.invalid(uiText('experiences.withdrawalIdMismatch'));
   return response;
 }
 
@@ -543,7 +545,7 @@ export async function reviewExperience(
       signal,
       { quality, reason },
     ),
-    '经验终审结果',
+    uiText('experiences.reviewResult'),
   );
   const response = {
     id: fields.string(raw, 'id'),
@@ -553,26 +555,26 @@ export async function reviewExperience(
     verifiedAt: fields.nullableIso(raw, 'verifiedAt'),
   };
   if (response.id.toLowerCase() !== id.toLowerCase())
-    throw fields.invalid('终审回执与请求 ID 不匹配');
+    throw fields.invalid(uiText('experiences.reviewIdMismatch'));
   return response;
 }
 
 export async function deleteExperience(id: string, token: string, signal: AbortSignal) {
   const raw = requireRecord(
     await request<unknown>('DELETE', `/experiences/${encodeURIComponent(id)}`, token, signal),
-    '经验删除结果',
+    uiText('experiences.deletionResult'),
   );
   if (
     typeof raw.id !== 'string' ||
     raw.id.toLowerCase() !== id.toLowerCase() ||
     raw.deleted !== true
   )
-    throw fields.invalid('删除回执与请求不匹配');
+    throw fields.invalid(uiText('common.deleteMismatch'));
 }
 
 function readMember(value: unknown, index: number): ExperienceMemberDto {
   const path = `items[${index}]`;
-  const raw = requireRecord(value, '经验库成员', path);
+  const raw = requireRecord(value, uiText('experiences.libraryMembers'), path);
   return {
     actorId: memberFields.string(raw, 'actorId', `${path}.actorId`),
     actorType:
@@ -599,9 +601,9 @@ export async function readExperienceMembers(
 ): Promise<ExperienceMembersResponse> {
   const raw = requireRecord(
     await request<unknown>('GET', '/experiences/members', token, signal),
-    '经验库成员',
+    uiText('experiences.libraryMembers'),
   );
-  if (!Array.isArray(raw.items)) throw memberFields.invalid('items 不是数组');
+  if (!Array.isArray(raw.items)) throw memberFields.invalid(uiText('common.invalidItems'));
   return { items: raw.items.map(readMember) };
 }
 

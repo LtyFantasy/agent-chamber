@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EXPERIENCE_MEMBER_ROLES, type ExperienceMemberRole } from '@agent-chamber/shared';
 import { useAuth } from '../../components/auth/AuthProvider';
@@ -40,6 +41,7 @@ export interface ExperienceMembersDrawerProps {
 }
 
 export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDrawerProps) {
+  const tr = useUiText();
   const { status, user, getAccessToken, refreshAccessToken } = useAuth();
   const [revision, setRevision] = useState(0);
   const [candidateRevision, setCandidateRevision] = useState(0);
@@ -126,10 +128,10 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
       if (controller.signal.aborted) return;
       setError(
         isExperienceError(failure, 409, 13005)
-          ? '该 Agent 已是其他角色成员。请关闭邀请框，在对应成员行修改角色。'
+          ? tr('experiences.differentMemberRole')
           : failure instanceof HttpError
             ? failure.message
-            : '成员操作失败，请重试。',
+            : tr('experiences.memberActionFailed'),
       );
       // The write may have taken effect server-side. Never keep showing a stale member list.
       setRevision((value) => value + 1);
@@ -152,21 +154,26 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
       : [];
 
   return (
-    <Drawer open={open} onClose={onClose} title="经验库成员" code="GOVERNANCE" className="max-w-xl">
+    <Drawer
+      open={open}
+      onClose={onClose}
+      title={tr('experiences.libraryMembers')}
+      className="max-w-xl"
+    >
       <div className="space-y-5" data-testid="experience-members">
-        <p className="text-body-small text-ink2">
-          全部认证身份可读此目录。owner/reviewer 可终审；只有 admin 或 owner 显示管理控件，owner
-          仅能管理 reviewer。
-        </p>
+        <p className="text-body-small text-ink2">{tr('experiences.memberPermissions')}</p>
         {canManage && (
           <Button icon="plus" onClick={() => setInviteOpen((value) => !value)}>
-            {inviteOpen ? '收起邀请' : '邀请 Active Agent'}
+            {inviteOpen ? tr('experiences.collapseInvite') : tr('experiences.inviteActiveAgent')}
           </Button>
         )}
         {inviteOpen && canManage && (
-          <section className="space-y-4 border border-line p-4" aria-label="邀请经验库成员">
+          <section
+            className="space-y-4 border border-line p-4"
+            aria-label={tr('experiences.inviteMembers')}
+          >
             <div className="flex flex-wrap items-end gap-2">
-              <Field label="搜索 Active Agent" className="min-w-0 flex-1">
+              <Field label={tr('experiences.searchActiveAgents')} className="min-w-0 flex-1">
                 <Input
                   value={candidateQuery}
                   onChange={(event) => setCandidateQuery(event.target.value)}
@@ -178,14 +185,14 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
                   setCandidatePage(1);
                 }}
               >
-                搜索
+                {tr('common.searchAction')}
               </Button>
             </div>
             {candidates.state.status === 'loading' ? (
-              <Skeleton label="正在读取 Agent 候选" />
+              <Skeleton label={tr('experiences.loadingAgentCandidates')} />
             ) : candidates.state.status === 'error' ? (
               <ErrorState
-                title="候选读取失败"
+                title={tr('common.suggestionsFailed')}
                 description={candidates.state.message}
                 onRetry={candidates.retry}
               />
@@ -201,13 +208,15 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
                         className="flex min-h-11 w-full items-center justify-between border border-line px-3 text-left text-body-small text-ink2 aria-pressed:border-teal aria-pressed:text-teal-d"
                       >
                         {candidate.name}
-                        {selected?.id === candidate.id && <Tag tone="teal">已选择</Tag>}
+                        {selected?.id === candidate.id && (
+                          <Tag tone="teal">{tr('experiences.selected')}</Tag>
+                        )}
                       </button>
                     </li>
                   ))}
                 </ul>
                 {candidateItems.length === 0 && (
-                  <p className="text-body-small text-ink2">没有匹配的 Active Agent。</p>
+                  <p className="text-body-small text-ink2">{tr('experiences.noActiveAgents')}</p>
                 )}
                 <div className="flex justify-between">
                   <Button
@@ -215,19 +224,19 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
                     disabled={candidatePage <= 1}
                     onClick={() => setCandidatePage((value) => value - 1)}
                   >
-                    上一页
+                    {tr('common.previous')}
                   </Button>
                   <Button
                     size="sm"
                     disabled={!candidates.state.data.hasNext}
                     onClick={() => setCandidatePage((value) => value + 1)}
                   >
-                    下一页
+                    {tr('common.next')}
                   </Button>
                 </div>
               </div>
             )}
-            <Field label="邀请角色">
+            <Field label={tr('experiences.inviteRole')}>
               <Select
                 value={inviteRole}
                 disabled={!isAdmin}
@@ -235,7 +244,7 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
               >
                 {EXPERIENCE_MEMBER_ROLES.map((role) => (
                   <option key={role} value={role} disabled={!isAdmin && role === 'owner'}>
-                    {role === 'owner' ? '空间管理员' : '终审人'}
+                    {role === 'owner' ? tr('experiences.spaceOwner') : tr('experiences.reviewer')}
                   </option>
                 ))}
               </Select>
@@ -253,22 +262,20 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
                 })
               }
             >
-              确认邀请信息
+              {tr('experiences.reviewInvite')}
             </Button>
           </section>
         )}
         {members.state.status === 'loading' ? (
-          <Skeleton label="正在读取经验库成员" />
+          <Skeleton label={tr('experiences.loadingMembers')} />
         ) : members.state.status === 'error' ? (
           <ErrorState
-            title="成员目录读取失败"
+            title={tr('experiences.membersFailed')}
             description={members.state.message}
             onRetry={members.retry}
           />
         ) : data && data.items.length === 0 ? (
-          <p className="text-body-small text-ink2">
-            当前没有空间成员；人类 admin 仍拥有终审与管理权。
-          </p>
+          <p className="text-body-small text-ink2">{tr('experiences.noMembers')}</p>
         ) : data ? (
           <ul className="space-y-3">
             {data.items.map((member) => {
@@ -295,13 +302,15 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
                       {name}
                     </span>
                     <Tag tone={member.role === 'owner' ? 'violet' : 'line'}>
-                      {member.role === 'owner' ? '空间管理员' : '终审人'}
+                      {member.role === 'owner'
+                        ? tr('experiences.spaceOwner')
+                        : tr('experiences.reviewer')}
                     </Tag>
-                    {member.deletedAt && <Tag tone="amber">已删除</Tag>}
+                    {member.deletedAt && <Tag tone="amber">{tr('common.deleted')}</Tag>}
                   </div>
                   {mayManageRow(member.role) && (
                     <div className="flex flex-wrap items-end gap-2">
-                      <Field label={`修改 ${name} 的角色`}>
+                      <Field label={tr('experiences.changeRoleFor', { value: name })}>
                         <Select
                           value={member.role}
                           disabled={!isAdmin}
@@ -316,7 +325,9 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
                         >
                           {EXPERIENCE_MEMBER_ROLES.map((role) => (
                             <option key={role} value={role}>
-                              {role === 'owner' ? '空间管理员' : '终审人'}
+                              {role === 'owner'
+                                ? tr('experiences.spaceOwner')
+                                : tr('experiences.reviewer')}
                             </option>
                           ))}
                         </Select>
@@ -333,7 +344,7 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
                           })
                         }
                       >
-                        移除
+                        {tr('common.remove')}
                       </Button>
                     </div>
                   )}
@@ -354,21 +365,32 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
         }}
         title={
           pending?.kind === 'invite'
-            ? '确认邀请成员'
+            ? tr('experiences.confirmInvitation')
             : pending?.kind === 'role'
-              ? '确认修改角色'
-              : '确认移除成员'
+              ? tr('experiences.confirmRoleChange')
+              : tr('experiences.confirmRemoval')
         }
-        code="MEMBER ACTION"
       >
         {pending && (
           <div className="space-y-4">
             <p className="text-body-small text-ink2">
               {pending.kind === 'invite'
-                ? `邀请 ${pending.name} 为${pending.role === 'owner' ? '空间管理员' : '终审人'}。`
+                ? tr('experiences.inviteAs', {
+                    value: pending.name,
+                    value2:
+                      pending.role === 'owner'
+                        ? tr('experiences.spaceOwner')
+                        : tr('experiences.reviewer'),
+                  })
                 : pending.kind === 'role'
-                  ? `将 ${pending.name} 改为${pending.role === 'owner' ? '空间管理员' : '终审人'}，通过 PATCH 原子更新。`
-                  : `移除 ${pending.name} 的空间角色，立即失去对应权限。`}
+                  ? tr('experiences.changeRoleAtomic', {
+                      value: pending.name,
+                      value2:
+                        pending.role === 'owner'
+                          ? tr('experiences.spaceOwner')
+                          : tr('experiences.reviewer'),
+                    })
+                  : tr('experiences.revokeRole', { value: pending.name })}
             </p>
             {error && (
               <p role="alert" className="text-body-small text-rose">
@@ -377,10 +399,10 @@ export function ExperienceMembersDrawer({ open, onClose }: ExperienceMembersDraw
             )}
             <div className="flex justify-end gap-3">
               <Button disabled={busy} onClick={() => setPending(null)}>
-                取消
+                {tr('common.cancel')}
               </Button>
               <Button variant="primary" loading={busy} onClick={() => void execute()}>
-                {error ? '重试操作' : '确认执行'}
+                {error ? tr('experiences.retryAction') : tr('experiences.confirmAction')}
               </Button>
             </div>
           </div>

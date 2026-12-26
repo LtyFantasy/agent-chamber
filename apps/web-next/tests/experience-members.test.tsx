@@ -65,7 +65,7 @@ it('opens a readable directory for every authenticated identity without manageme
   render(<ExperienceMembersDrawer open onClose={jest.fn()} />);
   expect(await drawer().findByText('Reviewer')).toBeInTheDocument();
   expect(drawer().getByText('已删除')).toBeInTheDocument();
-  expect(drawer().queryByRole('button', { name: '邀请 Active Agent' })).not.toBeInTheDocument();
+  expect(drawer().queryByRole('button', { name: '邀请已启用的智能体' })).not.toBeInTheDocument();
   expect(drawer().queryByRole('button', { name: '移除' })).not.toBeInTheDocument();
 });
 
@@ -91,7 +91,7 @@ it('invites a selected Active Agent as reviewer by default after confirmation an
   mockAuth.user = { id: 'admin', role: 'admin' };
   mockMembers();
   render(<ExperienceMembersDrawer open onClose={jest.fn()} />);
-  fireEvent.click(await drawer().findByRole('button', { name: '邀请 Active Agent' }));
+  fireEvent.click(await drawer().findByRole('button', { name: '邀请已启用的智能体' }));
   fireEvent.click(await drawer().findByRole('button', { name: 'Active Candidate' }));
   expect(drawer().getByRole('combobox', { name: '邀请角色' })).toHaveValue('reviewer');
   fireEvent.click(drawer().getByRole('button', { name: '确认邀请信息' }));
@@ -120,7 +120,7 @@ it('supports candidate pagination, failure retry and actionable 13005 role confl
   mockAuth.user = { id: 'admin', role: 'admin' };
   mockMembers({ hasNext: true });
   render(<ExperienceMembersDrawer open onClose={jest.fn()} />);
-  fireEvent.click(await drawer().findByRole('button', { name: '邀请 Active Agent' }));
+  fireEvent.click(await drawer().findByRole('button', { name: '邀请已启用的智能体' }));
   await drawer().findByRole('button', { name: 'Active Candidate' });
   fireEvent.click(drawer().getByRole('button', { name: '下一页' }));
   await waitFor(() =>
@@ -244,11 +244,11 @@ it('aborts and resets a pending write on close, then rereads and allows a new op
     return Promise.reject(new Error(path));
   });
   const view = render(<ExperienceMembersDrawer open onClose={jest.fn()} />);
-  fireEvent.click(await drawer().findByRole('button', { name: '邀请 Active Agent' }));
+  fireEvent.click(await drawer().findByRole('button', { name: '邀请已启用的智能体' }));
   await drawer().findByRole('button', { name: 'Active Candidate' });
   expect(drawer().queryByRole('button', { name: 'Existing Reviewer' })).not.toBeInTheDocument();
   fireEvent.click(drawer().getByRole('button', { name: 'Active Candidate' }));
-  fireEvent.change(drawer().getByRole('textbox', { name: '搜索 Active Agent' }), {
+  fireEvent.change(drawer().getByRole('textbox', { name: '搜索已启用的智能体' }), {
     target: { value: 'stale-search' },
   });
   fireEvent.click(drawer().getByRole('button', { name: '确认邀请信息' }));
@@ -263,8 +263,8 @@ it('aborts and resets a pending write on close, then rereads and allows a new op
   expect(firstSignal?.aborted).toBe(true);
   view.rerender(<ExperienceMembersDrawer open onClose={jest.fn()} />);
   await drawer().findByText('Reviewer');
-  fireEvent.click(drawer().getByRole('button', { name: '邀请 Active Agent' }));
-  expect(drawer().getByRole('textbox', { name: '搜索 Active Agent' })).toHaveValue('');
+  fireEvent.click(drawer().getByRole('button', { name: '邀请已启用的智能体' }));
+  expect(drawer().getByRole('textbox', { name: '搜索已启用的智能体' })).toHaveValue('');
   await drawer().findByRole('button', { name: 'Active Candidate' });
   fireEvent.click(drawer().getByRole('button', { name: 'Active Candidate' }));
   fireEvent.click(drawer().getByRole('button', { name: '确认邀请信息' }));

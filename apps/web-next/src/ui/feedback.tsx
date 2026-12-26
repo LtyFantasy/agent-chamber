@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/format';
 import type { ReactNode } from 'react';
 import { cn } from '../utils/cn';
 import { Button } from './buttons';
@@ -10,7 +11,7 @@ export interface LoadingProps {
 }
 
 /** Loading indicator always has a readable status and a reduced-motion static state. */
-export function Loading({ variant = 'spinner', label = '加载中', className }: LoadingProps) {
+export function Loading({ variant = 'spinner', label = uiText('ui.loading'), className }: LoadingProps) {
   return (
     <span role="status" aria-label={label} className={cn('inline-flex items-center gap-2 text-ink2', className)}>
       <span className="sr-only">{label}</span>
@@ -22,7 +23,7 @@ export function Loading({ variant = 'spinner', label = '加载中', className }:
 }
 
 /** Layout-preserving placeholder; descriptive status remains available to screen readers. */
-export function Skeleton({ lines = 3, label = '内容加载中', className }: { lines?: number; label?: string; className?: string }) {
+export function Skeleton({ lines = 3, label = uiText('ui.loadingContent'), className }: { lines?: number; label?: string; className?: string }) {
   return (
     <div role="status" aria-label={label} className={cn('space-y-3', className)}>
       <span className="sr-only">{label}</span>
@@ -60,7 +61,7 @@ export interface ErrorStateProps {
 }
 
 /** Error state exposes an assertive message and an optional real retry/action. */
-export function ErrorState({ title = '暂时无法显示', description, onRetry, retryLabel = '重试', action, className }: ErrorStateProps) {
+export function ErrorState({ title = uiText('ui.notAvailable'), description, onRetry, retryLabel = uiText('common.retry'), action, className }: ErrorStateProps) {
   return (
     <div role="alert" className={cn('brackets border border-rose/40 px-6 py-8 grid justify-items-center gap-3 text-center', className)}>
       <Icon name="alert" size={28} className="text-rose" />

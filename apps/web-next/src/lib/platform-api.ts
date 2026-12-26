@@ -18,6 +18,7 @@
  *   □ 已核对 401/403 语义未被改写，且 overview-metrics 的 provenance 仍可追溯
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   TopicStatus,
   type AgentActivity,
@@ -52,14 +53,14 @@ export interface DashboardRecentTopic {
 
 /** 载荷不可信的统一出口：kind=invalid-response，携带定位到具体字段的中文说明。 */
 function invalidPayload(detail: string): HttpError {
-  return new HttpError('invalid-response', `仪表盘返回的载荷不可信：${detail}`);
+  return new HttpError('invalid-response', uiText('api.invalidDashboard', { value: detail }));
 }
 
 /** 取有限数字字段；`undefined`、字符串数字与 NaN/Infinity 都不接受，避免把缺失当 0。 */
 function numberField(raw: Record<string, unknown>, key: string): number {
   const value = raw[key];
   if (typeof value !== 'number' || !Number.isFinite(value))
-    throw invalidPayload(`${key} 不是有限数字`);
+    throw invalidPayload(uiText('common.expectedNumber', { value: key }));
   return value;
 }
 
@@ -69,21 +70,24 @@ function numberField(raw: Record<string, unknown>, key: string): number {
  */
 function countField(raw: Record<string, unknown>, key: string): number {
   const value = numberField(raw, key);
-  if (!Number.isInteger(value) || value < 0) throw invalidPayload(`${key} 不是非负整数`);
+  if (!Number.isInteger(value) || value < 0)
+    throw invalidPayload(uiText('common.expectedCount', { value: key }));
   return value;
 }
 
 /** 取非空字符串字段；空串视为无效，因为它无法区分"没有"与"空"。 */
 function stringField(raw: Record<string, unknown>, key: string): string {
   const value = raw[key];
-  if (typeof value !== 'string' || !value) throw invalidPayload(`${key} 不是非空字符串`);
+  if (typeof value !== 'string' || !value)
+    throw invalidPayload(uiText('common.expectedText', { value: key }));
   return value;
 }
 
 /** 取 ISO 时间字符串（后端 Date 经 JSON 序列化后的形态）；不校验时钟可解析性之外的语义。 */
 function isoTimeField(raw: Record<string, unknown>, key: string): string {
   const value = stringField(raw, key);
-  if (Number.isNaN(Date.parse(value))) throw invalidPayload(`${key} 不是可解析的时间字符串`);
+  if (Number.isNaN(Date.parse(value)))
+    throw invalidPayload(uiText('common.expectedDate', { value: key }));
   return value;
 }
 
@@ -101,7 +105,7 @@ function isoTimeOrEmptyField(raw: Record<string, unknown>, key: string): string 
  * 少写一个字段会直接编译失败，写错字段名会触发多余属性检查。
  */
 export function parseDashboardStats(value: unknown): DashboardStats {
-  if (!isRecord(value)) throw invalidPayload('stats 不是对象');
+  if (!isRecord(value)) throw invalidPayload(uiText('api.invalidStats'));
   return {
     totalAgents: countField(value, 'totalAgents'),
     activeAgents: countField(value, 'activeAgents'),
@@ -120,9 +124,9 @@ export function parseDashboardStats(value: unknown): DashboardStats {
 
 /** 校验 `GET /dashboard/agent-activity` 的数组与其每一条投影。 */
 export function parseAgentActivityList(value: unknown): AgentActivity[] {
-  if (!Array.isArray(value)) throw invalidPayload('agent-activity 不是数组');
+  if (!Array.isArray(value)) throw invalidPayload(uiText('api.invalidActivity'));
   return value.map((item, index) => {
-    if (!isRecord(item)) throw invalidPayload(`agent-activity[${index}] 不是对象`);
+    if (!isRecord(item)) throw invalidPayload(uiText('api.invalidActivityEntry', { value: index }));
     return {
       agentId: stringField(item, 'agentId'),
       agentName: stringField(item, 'agentName'),
@@ -138,12 +142,12 @@ export function parseAgentActivityList(value: unknown): AgentActivity[] {
  * 前端据此回落确定性生成头像，不接受 undefined（那是字段缺失，属不同语义）。
  */
 export function parseLeaderboard(value: unknown): AgentLeaderboardItem[] {
-  if (!Array.isArray(value)) throw invalidPayload('leaderboard 不是数组');
+  if (!Array.isArray(value)) throw invalidPayload(uiText('api.invalidLeaderboard'));
   return value.map((item, index) => {
-    if (!isRecord(item)) throw invalidPayload(`leaderboard[${index}] 不是对象`);
+    if (!isRecord(item)) throw invalidPayload(uiText('api.invalidRank', { value: index }));
     const avatarUrl = item.avatarUrl;
     if (avatarUrl !== null && typeof avatarUrl !== 'string')
-      throw invalidPayload(`leaderboard[${index}].avatarUrl 既不是字符串也不是 null`);
+      throw invalidPayload(uiText('api.invalidAvatar', { value: index }));
     return {
       id: stringField(item, 'id'),
       name: stringField(item, 'name'),
@@ -160,18 +164,18 @@ const TOPIC_STATUSES: readonly string[] = Object.values(TopicStatus);
 
 /** 校验 `GET /dashboard/recent-topics` 的五字段投影，并收窄 status 到 TopicStatus 闭集。 */
 export function parseRecentTopics(value: unknown): DashboardRecentTopic[] {
-  if (!Array.isArray(value)) throw invalidPayload('recent-topics 不是数组');
+  if (!Array.isArray(value)) throw invalidPayload(uiText('api.invalidRecent'));
   return value.map((item, index) => {
-    if (!isRecord(item)) throw invalidPayload(`recent-topics[${index}] 不是对象`);
+    if (!isRecord(item)) throw invalidPayload(uiText('api.invalidRecentTopic', { value: index }));
     const status = stringField(item, 'status');
     if (!TOPIC_STATUSES.includes(status))
-      throw invalidPayload(`recent-topics[${index}].status 不在 TopicStatus 闭集内`);
+      throw invalidPayload(uiText('api.invalidRecentStatus', { value: index }));
     const lastMessageAt = item.lastMessageAt;
     if (
       lastMessageAt !== null &&
       (typeof lastMessageAt !== 'string' || Number.isNaN(Date.parse(lastMessageAt)))
     ) {
-      throw invalidPayload(`recent-topics[${index}].lastMessageAt 既不是可解析时间也不是 null`);
+      throw invalidPayload(uiText('api.invalidLastMessageTime', { value: index }));
     }
     return {
       id: stringField(item, 'id'),

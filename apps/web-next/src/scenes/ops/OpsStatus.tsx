@@ -16,6 +16,7 @@
  */
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useCallback, useMemo, useState } from 'react';
 import { readHealth, readSystemPulse, type OpsSystemPulse } from '../../lib/ops-api';
 import { useAuthenticatedRead, type AuthenticatedRead } from '../../lib/use-authenticated-read';
@@ -27,6 +28,7 @@ export interface OpsStatusProps {
 }
 
 export default function OpsStatus({ admin }: OpsStatusProps) {
+  const tr = useUiText();
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
 
@@ -46,32 +48,32 @@ export default function OpsStatus({ admin }: OpsStatusProps) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-step-11 text-mute-strong">
-          存活探针每 60 秒可手动刷新，系统脉冲来自只读聚合端点。
+          {tr('ops.refreshHint')}
         </p>
-        <Button variant="ghost" size="sm" icon="retry" onClick={refresh}>刷新</Button>
+        <Button variant="ghost" size="sm" icon="retry" onClick={refresh}>{tr('common.refresh')}</Button>
       </div>
 
-      <Panel title="System Pulse" code="HEALTH" teal>
+      <Panel title={tr('ops.systemHealth')} teal>
         {health.state.status === 'loading' ? (
-          <Skeleton lines={3} label="正在读取存活探针" />
+          <Skeleton lines={3} label={tr('ops.loadingProbe')} />
         ) : health.state.status === 'error' ? (
-          <ErrorState title="存活探针不可用" description={health.state.message} onRetry={health.retry} />
+          <ErrorState title={tr('ops.probeUnavailable')} description={health.state.message} onRetry={health.retry} />
         ) : (
           <div className="grid gap-x-8 gap-y-2 sm:grid-cols-2 xl:grid-cols-4">
             <div>
-              <div className="label text-step-9 text-mute">VERSION</div>
+              <div className="label text-step-9 text-mute">{tr('ops.version')}</div>
               <div className="mono mt-1 text-step-13 text-ink">{health.state.data.version ?? '—'}</div>
             </div>
             <div>
-              <div className="label text-step-9 text-mute">COMMIT</div>
+              <div className="label text-step-9 text-mute">{tr('ops.commit')}</div>
               <div className="mono mt-1 text-step-13 text-ink">{health.state.data.commit ?? '—'}</div>
             </div>
             <div>
-              <div className="label text-step-9 text-mute">UPTIME</div>
+              <div className="label text-step-9 text-mute">{tr('ops.uptime')}</div>
               <div className="mono mt-1 text-step-13 text-ink">{formatUptime(health.state.data.uptime)}</div>
             </div>
             <div>
-              <div className="label text-step-9 text-mute">LAST PROBE</div>
+              <div className="label text-step-9 text-mute">{tr('ops.lastProbe')}</div>
               <div className="mono mt-1 text-step-13 text-ink">{formatTime(health.state.data.timestamp)}</div>
             </div>
           </div>
@@ -79,25 +81,24 @@ export default function OpsStatus({ admin }: OpsStatusProps) {
       </Panel>
 
       {!admin ? (
-        <Panel title="System Pulse" code="ADMIN ONLY">
+        <Panel title={tr('ops.metrics')}>
           <p className="text-body-small text-ink2">
-            事件总线、Webhook 投递与 SSE 连接数仅对管理员开放。当前账号可以查看上方存活探针，
-            活动日志里只显示自己与名下 Agent 的记录。
+            {tr('ops.adminMetricsOnly')}
           </p>
         </Panel>
       ) : pulse.state.status === 'loading' ? (
-        <Panel title="System Pulse" code="OVERVIEW"><Skeleton lines={5} label="正在读取系统脉冲" /></Panel>
+        <Panel title={tr('ops.metrics')}><Skeleton lines={5} label={tr('ops.loadingMetrics')} /></Panel>
       ) : pulse.state.status === 'error' ? (
-        <Panel title="System Pulse" code="OVERVIEW">
-          <ErrorState title="系统脉冲不可用" description={pulse.state.message} onRetry={pulse.retry} />
+        <Panel title={tr('ops.metrics')}>
+          <ErrorState title={tr('ops.metricsUnavailable')} description={pulse.state.message} onRetry={pulse.retry} />
         </Panel>
       ) : (
         <>
           <div className="grid gap-4 xl:grid-cols-3">
-            <Panel title="Event Bus" code="EVENTS">
-              <Kv k="累计事件" v={pulse.state.data.events.total} />
-              <Kv k="近 24 小时" v={pulse.state.data.events.last24h} />
-              <Kv k="最新事件" v={formatTime(pulse.state.data.events.latestEventAt)} />
+            <Panel title={tr('ops.eventBus')}>
+              <Kv k={tr('ops.totalEvents')} v={pulse.state.data.events.total} />
+              <Kv k={tr('common.lastDay')} v={pulse.state.data.events.last24h} />
+              <Kv k={tr('ops.latestEvent')} v={formatTime(pulse.state.data.events.latestEventAt)} />
               {pulse.state.data.events.byTypeLast24h.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-2 border-t border-line pt-3">
                   {pulse.state.data.events.byTypeLast24h.map((item) => (
@@ -107,25 +108,25 @@ export default function OpsStatus({ admin }: OpsStatusProps) {
               )}
             </Panel>
 
-            <Panel title="Webhooks" code="DELIVERY">
-              <Kv k="累计投递" v={pulse.state.data.webhooks.total} />
-              <Kv k="等待中" v={pulse.state.data.webhooks.pending} />
-              <Kv k="成功 / 失败" v={`${pulse.state.data.webhooks.success} / ${pulse.state.data.webhooks.failed}`} />
-              <Kv k="重试队列" v={pulse.state.data.webhooks.retrying} />
-              <Kv k="成功率" v={formatRate(pulse.state.data.webhooks.successRate)} />
-              <Kv k="平均耗时" v={formatMs(pulse.state.data.webhooks.avgResponseTimeMs)} />
+            <Panel title="Webhooks">
+              <Kv k={tr('ops.totalDeliveries')} v={pulse.state.data.webhooks.total} />
+              <Kv k={tr('ops.pending')} v={pulse.state.data.webhooks.pending} />
+              <Kv k={tr('ops.succeededFailed')} v={`${pulse.state.data.webhooks.success} / ${pulse.state.data.webhooks.failed}`} />
+              <Kv k={tr('ops.retryQueue')} v={pulse.state.data.webhooks.retrying} />
+              <Kv k={tr('ops.successRate')} v={formatRate(pulse.state.data.webhooks.successRate)} />
+              <Kv k={tr('ops.averageDuration')} v={formatMs(pulse.state.data.webhooks.avgResponseTimeMs)} />
             </Panel>
 
-            <Panel title="SSE" code="STREAM">
-              <Kv k="活跃连接" v={pulse.state.data.sse.activeConnections} />
+            <Panel title="SSE">
+              <Kv k={tr('ops.activeConnections')} v={pulse.state.data.sse.activeConnections} />
               <p className="mt-3 text-step-11 text-mute-strong">
-                进程内瞬时值，来自 `/events/stream` 的 gauge；不跨重启累计。
+                {tr('ops.connectionGauge')}
               </p>
             </Panel>
           </div>
 
           <p className="text-step-11 text-mute-strong">
-            数据生成于 {formatTime(pulse.state.data.generatedAt)} · 自动刷新未启用，请用上方「刷新」按钮获取最新快照。
+            {tr('ops.snapshotTime', { value: formatTime(pulse.state.data.generatedAt) })}
           </p>
         </>
       )}

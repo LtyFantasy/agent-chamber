@@ -17,6 +17,7 @@
  */
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../../components/auth/AuthProvider';
@@ -30,6 +31,7 @@ import CreateTopicDialog from './CreateTopicDialog';
 const unreadLimit = 50;
 
 export default function TopicsScene({ query }: { query: TopicDirectoryQuery }) {
+  const tr = useUiText();
   const router = useRouter();
   const { status, user } = useAuth();
   const { toast } = useToast();
@@ -73,29 +75,28 @@ export default function TopicsScene({ query }: { query: TopicDirectoryQuery }) {
 
   function created(id: string) {
     setCreateOwner(undefined);
-    toast('话题已创建', 'success');
+    toast(tr('topics.topicCreated'), 'success');
     router.push(topicDetailHref(id, query));
   }
 
-  const clearSearch = <Button size="sm" onClick={() => navigate({ view, q: '', page: 1 })}>清除搜索</Button>;
+  const clearSearch = <Button size="sm" onClick={() => navigate({ view, q: '', page: 1 })}>{tr('topics.clearSearch')}</Button>;
   const directory = listing.state.status === 'ready' ? listing.state.data : undefined;
   const unreadMatches = unreadItems?.filter((topic) => topic.topicName.toLocaleLowerCase().includes(q.toLocaleLowerCase()));
 
   return (
     <section className="space-y-5">
       <SectionTitle
-        seq="Topics"
-        title="Topics 协作频道"
-        right={<Button variant="dark" icon="plus" disabled={!userId} onClick={() => setCreateOwner(userId)}>新建 Topic</Button>}
+        title={tr('nav.chat')}
+        right={<Button variant="dark" icon="plus" disabled={!userId} onClick={() => setCreateOwner(userId)}>{tr('topics.createTitle')}</Button>}
       />
       <div ref={listTop} className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
         <FilterGroup
-          label="频道范围"
+          label={tr('topics.channelScope')}
           value={view}
           items={[
-            { id: 'all', label: '全部' },
-            { id: 'mine', label: '我参与的' },
-            { id: 'unread', label: '未读', count: unreadItems && unreadItems.length < unreadLimit ? unreadItems.length : undefined },
+            { id: 'all', label: tr('common.all') },
+            { id: 'mine', label: tr('topics.joined') },
+            { id: 'unread', label: tr('topics.unread'), count: unreadItems && unreadItems.length < unreadLimit ? unreadItems.length : undefined },
           ]}
           onChange={changeView}
         />
@@ -104,33 +105,33 @@ export default function TopicsScene({ query }: { query: TopicDirectoryQuery }) {
             wrapperClassName="min-w-0 flex-1 sm:w-56"
             type="search"
             icon="search"
-            aria-label="搜索话题"
+            aria-label={tr('topics.searchTopics')}
             value={search}
             maxLength={200}
-            placeholder={unreadView ? '搜索未读话题标题' : '搜索标题或描述'}
+            placeholder={unreadView ? tr('topics.searchUnreadTitles') : tr('common.searchDetails')}
             onChange={(event) => setSearch(event.target.value)}
           />
-          <Button type="submit" size="sm" className="shrink-0">搜索</Button>
+          <Button type="submit" size="sm" className="shrink-0">{tr('common.searchAction')}</Button>
         </form>
       </div>
 
       {!unreadView && unread.state.status === 'error' && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 border border-line bg-paper/70 px-4 py-2 text-body-small">
-          <span>未读数暂不可用。</span>
-          <Button size="sm" variant="ghost" onClick={unread.retry}>重新读取未读</Button>
+          <span>{tr('topics.unreadCountUnavailable')}</span>
+          <Button size="sm" variant="ghost" onClick={unread.retry}>{tr('topics.reloadUnread')}</Button>
         </div>
       )}
 
       {unreadView ? (
-        <section aria-label="未读话题" className="space-y-4">
-          {unread.state.status === 'loading' && <Panel><Loading label="正在读取未读频道" /></Panel>}
-          {unread.state.status === 'error' && <ErrorState title="未读频道暂不可用" description={unread.state.message} onRetry={unread.retry} />}
-          {unreadItems?.length === unreadLimit && <p className="text-body-small text-ink2">最多显示 50 个未读话题。</p>}
+        <section aria-label={tr('topics.unreadTopics')} className="space-y-4">
+          {unread.state.status === 'loading' && <Panel><Loading label={tr('topics.loadingUnreadChannels')} /></Panel>}
+          {unread.state.status === 'error' && <ErrorState title={tr('topics.unreadUnavailable')} description={unread.state.message} onRetry={unread.retry} />}
+          {unreadItems?.length === unreadLimit && <p className="text-body-small text-ink2">{tr('topics.unreadLimit')}</p>}
           {unreadMatches?.length === 0 && (
             <EmptyState
-              title={q ? '没有匹配的未读频道' : '没有未读频道'}
-              description={q ? '可清除搜索，查看当前有未读消息的频道。' : '可以回到目录查看其他频道。'}
-              action={q ? clearSearch : <Button size="sm" onClick={() => changeView('all')}>查看全部频道</Button>}
+              title={q ? tr('topics.noMatchingUnread') : tr('topics.noUnread')}
+              description={q ? tr('topics.clearToViewUnread') : tr('topics.browseOtherChannels')}
+              action={q ? clearSearch : <Button size="sm" onClick={() => changeView('all')}>{tr('topics.viewAllChannels')}</Button>}
             />
           )}
           {!!unreadMatches?.length && (
@@ -140,9 +141,9 @@ export default function TopicsScene({ query }: { query: TopicDirectoryQuery }) {
           )}
         </section>
       ) : (
-        <section aria-label="频道目录" className="space-y-4">
-          {listing.state.status === 'loading' && <Panel><Loading label="正在读取频道目录" /></Panel>}
-          {listing.state.status === 'error' && <ErrorState title="频道目录暂不可用" description={listing.state.message} onRetry={listing.retry} />}
+        <section aria-label={tr('topics.channelDirectory')} className="space-y-4">
+          {listing.state.status === 'loading' && <Panel><Loading label={tr('topics.loadingDirectory')} /></Panel>}
+          {listing.state.status === 'error' && <ErrorState title={tr('topics.directoryUnavailable')} description={listing.state.message} onRetry={listing.retry} />}
           {directory && (
             <>
               {directory.items.length > 0 ? (
@@ -155,21 +156,21 @@ export default function TopicsScene({ query }: { query: TopicDirectoryQuery }) {
                 </ul>
               ) : (
                 <EmptyState
-                  title={directory.total > 0 ? '本页没有频道' : q ? '没有匹配的频道' : mine ? '尚未参与频道' : '还没有频道'}
-                  description={directory.total > 0 ? '可以回到第一页，查看当前结果。' : q ? '试试更短的关键词，或清除搜索。' : '可查看其他频道或创建新话题。'}
-                  action={directory.total > 0 ? <Button size="sm" onClick={() => navigate({ view, q, page: 1 })}>返回第一页</Button> : q ? clearSearch : mine ? (
-                    <Button size="sm" onClick={() => changeView('all')}>查看全部频道</Button>
+                  title={directory.total > 0 ? tr('topics.emptyPage') : q ? tr('topics.noMatchingChannels') : mine ? tr('topics.noneJoined') : tr('topics.noChannels')}
+                  description={directory.total > 0 ? tr('topics.firstPageHint') : q ? tr('topics.shorterSearchHint') : tr('topics.browseOrCreate')}
+                  action={directory.total > 0 ? <Button size="sm" onClick={() => navigate({ view, q, page: 1 })}>{tr('common.firstPage')}</Button> : q ? clearSearch : mine ? (
+                    <Button size="sm" onClick={() => changeView('all')}>{tr('topics.viewAllChannels')}</Button>
                   ) : undefined}
                 />
               )}
               {(directory.total > 0 || page > 1) && (
-                <nav aria-label="目录分页" className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+                <nav aria-label={tr('topics.directoryPagination')} className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
                   <span className="mono text-caption text-ink2" role="status">
-                    {directory.total} 个频道{directory.totalPages > 0 && ` · 第 ${directory.page} / ${directory.totalPages} 页`}
+                    {tr('topics.channelCount', { value: directory.total, value2: directory.totalPages > 0 && tr('topics.pageRange', { value: directory.page, value2: directory.totalPages }) })}
                   </span>
                   <div className="flex gap-2">
-                    <Button size="sm" disabled={!directory.hasPrev} onClick={() => navigate({ view, q, page: page - 1 }, true)}>上一页</Button>
-                    <Button size="sm" disabled={!directory.hasNext} onClick={() => navigate({ view, q, page: page + 1 }, true)}>下一页</Button>
+                    <Button size="sm" disabled={!directory.hasPrev} onClick={() => navigate({ view, q, page: page - 1 }, true)}>{tr('common.previous')}</Button>
+                    <Button size="sm" disabled={!directory.hasNext} onClick={() => navigate({ view, q, page: page + 1 }, true)}>{tr('common.next')}</Button>
                   </div>
                 </nav>
               )}

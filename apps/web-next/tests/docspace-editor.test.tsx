@@ -1074,7 +1074,8 @@ it('guards dirty cancel/new/search and the programmatic Shell logout button', as
   mockWorkspace();
   const logout = jest.fn();
   const button = document.createElement('button');
-  button.textContent = '退出登录';
+  button.textContent = 'ログアウト';
+  button.setAttribute('data-chamber-logout', '');
   button.addEventListener('click', logout);
   document.body.appendChild(button);
   try {

@@ -16,12 +16,13 @@
  *   □ 新增端点前核对后端 DTO；不把上游 4xx 包装成 500
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { HttpError, httpRequest, isRecord } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const profileFields = fieldsFor('个人资料');
-const avatarFields = fieldsFor('头像上传');
-const notifyFields = fieldsFor('通知设置');
+const profileFields = fieldsFor(() => uiText('settings.profile'));
+const avatarFields = fieldsFor(() => uiText('settings.avatarUpload'));
+const notifyFields = fieldsFor(() => uiText('settings.notificationSettings'));
 
 /** 当前用户的完整资料投影（`GET /users/me`，比认证壳的 User 多状态与时间字段）。 */
 export interface MyProfile {
@@ -114,34 +115,34 @@ function parseCategoryKey(value: unknown, path: string): NotificationCategoryKey
   if (typeof value === 'string' && (NOTIFICATION_CATEGORY_KEYS as readonly string[]).includes(value)) {
     return value as NotificationCategoryKey;
   }
-  throw notifyFields.invalid(`${path} 不是已知的通知类别`);
+  throw notifyFields.invalid(uiText('settings.unknownNotificationType', { value: path }));
 }
 
 /** 归一偏好必须是 10 键全布尔；少一个键说明服务端归一失效，不能猜默认值。 */
 function parseCategoryPrefs(value: unknown, path: string): NotificationCategoryPrefs {
-  const raw = requireRecord(value, '通知设置', path);
+  const raw = requireRecord(value, uiText('settings.notificationSettings'), path);
   const result = {} as NotificationCategoryPrefs;
   for (const key of NOTIFICATION_CATEGORY_KEYS) {
     const current = raw[key];
-    if (typeof current !== 'boolean') throw notifyFields.invalid(`${path}.${key} 不是布尔值`);
+    if (typeof current !== 'boolean') throw notifyFields.invalid(uiText('common.expectedFieldBoolean', { value: path, value2: key }));
     result[key] = current;
   }
   return result;
 }
 
 function parseCategoryKeyArray(value: unknown, path: string): NotificationCategoryKey[] {
-  if (!Array.isArray(value)) throw notifyFields.invalid(`${path} 不是数组`);
+  if (!Array.isArray(value)) throw notifyFields.invalid(uiText('common.expectedArray', { value: path }));
   return value.map((item, index) => parseCategoryKey(item, `${path}[${index}]`));
 }
 
 /** 校验完整资料投影；role 值域与认证壳一致（admin / editor）。 */
 export function parseMyProfile(value: unknown): MyProfile {
-  const raw = requireRecord(value, '个人资料');
+  const raw = requireRecord(value, uiText('settings.profile'));
   const role = raw.role;
-  if (role !== 'admin' && role !== 'editor') throw profileFields.invalid('role 不是 admin/editor');
+  if (role !== 'admin' && role !== 'editor') throw profileFields.invalid(uiText('settings.invalidRole'));
   const preferences = raw.preferences === undefined
     ? {}
-    : requireRecord(raw.preferences, '个人资料', 'preferences');
+    : requireRecord(raw.preferences, uiText('settings.profile'), 'preferences');
   return {
     id: profileFields.string(raw, 'id'),
     email: profileFields.string(raw, 'email'),
@@ -158,14 +159,14 @@ export function parseMyProfile(value: unknown): MyProfile {
 function parseTestStatus(value: unknown, path: string): NotificationTestStatus {
   if (value === null || value === undefined) return null;
   if (value === 'ok' || value === 'failed' || value === 'seeded') return value;
-  throw notifyFields.invalid(`${path} 不是已知的验证状态`);
+  throw notifyFields.invalid(uiText('settings.unknownVerificationStatus', { value: path }));
 }
 
 function parseChannel(value: unknown, path: string): NotificationChannel {
-  const raw = requireRecord(value, '通知设置', path);
+  const raw = requireRecord(value, uiText('settings.notificationSettings'), path);
   const source = raw.source;
   if (source !== 'env_seed' && source !== 'user') {
-    throw notifyFields.invalid(`${path}.source 不是 env_seed/user`);
+    throw notifyFields.invalid(uiText('settings.invalidSource', { value: path }));
   }
   return {
     provider: notifyFields.string(raw, 'provider', `${path}.provider`),
@@ -180,12 +181,12 @@ function parseChannel(value: unknown, path: string): NotificationChannel {
 
 /** 校验通知设置完整响应；channels / prefs / platform 三块缺一不可。 */
 export function parseNotificationSettings(value: unknown): NotificationSettings {
-  const raw = requireRecord(value, '通知设置');
-  if (!Array.isArray(raw.channels)) throw notifyFields.invalid('channels 不是数组');
-  const prefs = requireRecord(raw.prefs, '通知设置', 'prefs');
-  const scopes = requireRecord(prefs.relevantScopes, '通知设置', 'prefs.relevantScopes');
-  const platform = requireRecord(raw.platform, '通知设置', 'platform');
-  if (!Array.isArray(platform.providers)) throw notifyFields.invalid('platform.providers 不是数组');
+  const raw = requireRecord(value, uiText('settings.notificationSettings'));
+  if (!Array.isArray(raw.channels)) throw notifyFields.invalid(uiText('settings.invalidChannels'));
+  const prefs = requireRecord(raw.prefs, uiText('settings.notificationSettings'), 'prefs');
+  const scopes = requireRecord(prefs.relevantScopes, uiText('settings.notificationSettings'), 'prefs.relevantScopes');
+  const platform = requireRecord(raw.platform, uiText('settings.notificationSettings'), 'platform');
+  if (!Array.isArray(platform.providers)) throw notifyFields.invalid(uiText('settings.invalidProviders'));
   return {
     channels: raw.channels.map((item, index) => parseChannel(item, `channels[${index}]`)),
     prefs: {
@@ -199,7 +200,7 @@ export function parseNotificationSettings(value: unknown): NotificationSettings 
     },
     platform: {
       providers: platform.providers.map((item, index) => {
-        const provider = requireRecord(item, '通知设置', `platform.providers[${index}]`);
+        const provider = requireRecord(item, uiText('settings.notificationSettings'), `platform.providers[${index}]`);
         return {
           key: notifyFields.string(provider, 'key', `platform.providers[${index}].key`),
           configured: notifyFields.boolean(provider, 'configured', `platform.providers[${index}].configured`),
@@ -244,7 +245,7 @@ export async function changeMyPassword(
     accessToken: token,
     signal,
   });
-  if (result !== true) throw new HttpError('invalid-response', '密码修改接口返回的载荷不可信：期望 true');
+  if (result !== true) throw new HttpError('invalid-response', uiText('settings.invalidPasswordResponse'));
 }
 
 /** 上传 SVG 自绘头像（≤32KB 由后端裁定），返回新的短链。 */
@@ -255,7 +256,7 @@ export async function uploadMyAvatarSvg(
 ): Promise<{ avatarUrl: string }> {
   const raw = requireRecord(
     await httpRequest({ method: 'PUT', path: '/avatars/me/svg', body: { svg }, accessToken: token, signal }),
-    '头像上传',
+    uiText('settings.avatarUpload'),
   );
   return { avatarUrl: avatarFields.string(raw, 'avatarUrl') };
 }
@@ -283,7 +284,7 @@ export async function upsertNotificationChannel(
     body: input,
     accessToken: token,
     signal,
-  }), '通知渠道');
+  }), uiText('settings.notificationChannels'));
   return parseChannel(raw, 'channel');
 }
 
@@ -298,8 +299,8 @@ export async function deleteNotificationChannel(
     path: `/notification-settings/me/channels/${encodeURIComponent(provider)}`,
     accessToken: token,
     signal,
-  }), '通知渠道');
-  if (raw.deleted !== true) throw new HttpError('invalid-response', '解绑接口返回的载荷不可信：期望 deleted=true');
+  }), uiText('settings.notificationChannels'));
+  if (raw.deleted !== true) throw new HttpError('invalid-response', uiText('settings.invalidUnlinkResponse'));
 }
 
 /** 发送一条真实测试消息；失败原因看信封 reason，不影响验证状态。 */
@@ -313,9 +314,9 @@ export async function testNotificationChannel(
     path: `/notification-settings/me/channels/${encodeURIComponent(provider)}/test`,
     accessToken: token,
     signal,
-  }), '通知测试');
+  }), uiText('settings.notificationTest'));
   const delivered = raw.delivered;
-  if (delivered !== 0 && delivered !== 1) throw new HttpError('invalid-response', '通知测试接口返回的 delivered 不是 0/1');
+  if (delivered !== 0 && delivered !== 1) throw new HttpError('invalid-response', uiText('settings.invalidDeliveryFlag'));
   const channels = notifyFields.stringArray(raw, 'channels');
   const reason = typeof raw.reason === 'string' && raw.reason ? raw.reason : undefined;
   return { delivered, channels, ...(reason ? { reason } : {}) };

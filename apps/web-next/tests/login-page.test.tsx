@@ -1,10 +1,15 @@
 import React from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render as renderPage, screen } from '@testing-library/react';
+import { ToastProvider } from '../src/ui';
+import { LanguageProvider } from '../src/i18n/client';
+import english from '../src/i18n/messages/en.json';
+import chinese from '../src/i18n/messages/zh-CN.json';
 import { loginFlights } from '../src/ui/login-flight';
 import LoginPage from '../src/scenes/LoginPage';
 import { AuthApiError } from '../src/lib/auth-api';
 import { authResponse, deferred, testUser } from './auth-fixtures';
 
+const render = (page: React.ReactElement) => renderPage(page, { wrapper: ToastProvider });
 const replace = jest.fn();
 const router = { replace };
 const login = jest.fn();
@@ -128,6 +133,20 @@ it.each([
   expect(screen.getByLabelText('密码')).toHaveValue('secret');
   expect(screen.queryByText(/登录成功，正在进入工作台/)).toBeNull();
   expect(document.querySelector('[data-login-orbit]')).toBeNull();
+  expect(replace).not.toHaveBeenCalled();
+});
+
+it('updates an existing failure without losing a draft or retrying the request', async () => {
+  login.mockRejectedValue(new AuthApiError('http', 'denied', 401));
+  const view = render(<LanguageProvider locale="zh-CN" messages={chinese}><LoginPage next="/boards" /></LanguageProvider>);
+  fill();
+  await act(async () => { submit(); await Promise.resolve(); });
+  expect(screen.getByRole('alert')).toHaveTextContent(chinese.api.invalidCredentials);
+  view.rerender(<LanguageProvider locale="en" messages={english}><LoginPage next="/boards" /></LanguageProvider>);
+  expect(screen.getByRole('alert')).toHaveTextContent(english.api.invalidCredentials);
+  expect(screen.getByLabelText(english.common.email)).toHaveValue(testUser.email);
+  expect(screen.getByLabelText(english.login.password)).toHaveValue('secret');
+  expect(login).toHaveBeenCalledTimes(1);
   expect(replace).not.toHaveBeenCalled();
 });
 

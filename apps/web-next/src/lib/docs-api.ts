@@ -4,6 +4,7 @@
  * DocSpaceScene 先鉴权读取路由空间，再以 outline-only 门控文档归属。写请求绑定不可变快照、
  * contentHash 与稳定幂等键；附件 docId 只在 query。403/404 以外的权限探测失败不得转成授权。
  */
+import { uiText } from '../i18n/format';
 import {
   type AgentDetail,
   type DocBacklinks,
@@ -33,7 +34,7 @@ function get<T>(path: string, accessToken: string, signal: AbortSignal) {
 }
 
 function missing(): never {
-  throw new HttpError('http', '未找到文档或空间', 404);
+  throw new HttpError('http', uiText('docs.documentOrSpaceMissing'), 404);
 }
 
 function requireRouteId(id: string) {
@@ -139,7 +140,7 @@ export async function findSpaceDocumentByPath(
 export async function readDocContent(doc: DocDetail, token: string, signal: AbortSignal) {
   const content = await get<DocFullContent>(`/docs/${doc.id}/content`, token, signal);
   if (content?.docId !== doc.id || typeof content.content !== 'string') {
-    throw new HttpError('invalid-response', '服务返回了无法识别的文档正文');
+    throw new HttpError('invalid-response', uiText('docs.invalidContent'));
   }
   return content.content;
 }
@@ -149,7 +150,7 @@ export async function readFullDocContent(docId: string, token: string, signal: A
   const id = requireRouteId(docId);
   const content = await get<DocFullContent>(`/docs/${id}/content?full=true`, token, signal);
   if (content?.docId !== id || typeof content.content !== 'string') {
-    throw new HttpError('invalid-response', '服务返回了无法识别的完整文档正文');
+    throw new HttpError('invalid-response', uiText('docs.invalidFullContent'));
   }
   return content;
 }
@@ -181,7 +182,7 @@ export async function saveSpaceDocument(
     signal,
   })) as UpsertDocResult;
   if (!isDocRouteId(result?.id) || typeof result.path !== 'string') {
-    throw new HttpError('invalid-response', '服务返回了无法识别的文档保存结果');
+    throw new HttpError('invalid-response', uiText('docs.invalidSaveResult'));
   }
   return result;
 }
@@ -226,19 +227,24 @@ export async function uploadDocImage(
     signal,
   })) as UploadedDocImage;
   if (typeof result?.originalName !== 'string' || typeof result.contentUrl !== 'string') {
-    throw new HttpError('invalid-response', '服务返回了无法识别的图片上传结果');
+    throw new HttpError('invalid-response', uiText('docs.invalidImageResult'));
   }
   return result;
 }
 
-export async function readDiagramSnapshot(doc: DocDetail, token: string, signal: AbortSignal) {
+export async function readDiagramSnapshot(
+  doc: DocDetail,
+  token: string,
+  signal: AbortSignal,
+  lang: 'zh-CN' | 'en',
+) {
   const snapshot = await httpReadBlob({
-    path: `/docs/${doc.id}/diagram.html?lang=zh-CN`,
+    path: `/docs/${doc.id}/diagram.html?lang=${lang}`,
     accessToken: token,
     signal,
   });
   if (snapshot.type.split(';')[0] !== 'text/html')
-    throw new HttpError('invalid-response', '服务返回了无法识别的图文档');
+    throw new HttpError('invalid-response', uiText('docs.invalidDiagram'));
   return snapshot.text();
 }
 
@@ -259,7 +265,7 @@ export async function readDocVersion(
 ) {
   const detail = await get<DocVersionDetail>(`/docs/${doc.id}/versions/${version}`, token, signal);
   if (detail?.version !== version || typeof detail.content !== 'string') {
-    throw new HttpError('invalid-response', '服务返回了无法识别的版本详情');
+    throw new HttpError('invalid-response', uiText('docs.invalidVersionDetails'));
   }
   return detail;
 }
@@ -280,7 +286,7 @@ export async function readDocContinuationFlags(
       signal,
     );
     if (result?.docId !== doc.id)
-      throw new HttpError('invalid-response', '服务返回了无法识别的章节。');
+      throw new HttpError('invalid-response', uiText('docs.invalidSection'));
     for (const section of result.sections) {
       if (typeof section.isContinuation === 'boolean')
         flags.set(section.position, section.isContinuation);

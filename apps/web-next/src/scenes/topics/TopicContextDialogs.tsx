@@ -1,5 +1,7 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useId, useState, type FormEvent } from 'react';
 import {
   PERMISSION_MODES,
@@ -27,6 +29,7 @@ function DialogActions({
   close,
   children,
 }: ActionState & { children: React.ReactNode }) {
+  const tr = useUiText();
   return (
     <>
       {error && (
@@ -36,7 +39,7 @@ function DialogActions({
       )}
       <div className="flex flex-wrap justify-end gap-2">
         <Button size="sm" className="min-h-11" variant="ghost" disabled={pending} onClick={close}>
-          取消
+          {tr('common.cancel')}
         </Button>
         {children}
       </div>
@@ -54,6 +57,7 @@ interface PickerProps {
 }
 
 function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: PickerProps) {
+  const tr = useUiText();
   const group = useId();
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
@@ -80,7 +84,7 @@ function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: 
 
   return (
     <div className="space-y-3">
-      <Field label="搜索成员">
+      <Field label={tr('topics.searchMembers')}>
         <Input
           value={input}
           maxLength={200}
@@ -90,8 +94,8 @@ function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: 
             <IconButton
               name="search"
               size={16}
-              title="搜索"
-              aria-label="搜索"
+              title={tr('common.searchAction')}
+              aria-label={tr('common.searchAction')}
               disabled={disabled}
               onClick={search}
               className="composite-control border-0 sm:h-11 sm:w-11 enabled:hover:bg-teal/10 enabled:hover:text-teal-d focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-4 focus-visible:outline-teal-d"
@@ -111,7 +115,7 @@ function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: 
         <div className="border border-line bg-input [&_button>span]:px-2.5 [&_button>span]:text-body-small [&_button>span]:tracking-normal">
           {state.status === 'loading' && (
             <p role="status" className="px-3 py-3 text-body-small text-ink2">
-              正在加载成员…
+              {tr('topics.loadingMembers')}
             </p>
           )}
           {state.status === 'error' && (
@@ -120,12 +124,12 @@ function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: 
                 {state.message}
               </p>
               <Button variant="ghost" size="sm" className="min-h-11" onClick={retry}>
-                重试
+                {tr('common.retry')}
               </Button>
             </div>
           )}
           {data && !eligible.length && (
-            <p className="px-3 py-3 text-body-small text-mute">此页暂无可选成员。</p>
+            <p className="px-3 py-3 text-body-small text-mute">{tr('topics.noEligibleMembers')}</p>
           )}
           {!!eligible.length && (
             <div
@@ -153,7 +157,7 @@ function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: 
           {(page > 1 || data?.hasNext) && (
             <nav
               className="flex items-center justify-between gap-1 border-t border-line px-1"
-              aria-label="成员目录分页"
+              aria-label={tr('topics.memberPagination')}
             >
               <Button
                 variant="ghost"
@@ -162,10 +166,10 @@ function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: 
                 disabled={page === 1}
                 onClick={() => switchPage(page - 1)}
               >
-                上一页
+                {tr('common.previous')}
               </Button>
               <span aria-live="polite" className="text-caption text-mute">
-                第 {page} 页
+                {tr('topics.pageNumber', { value: page })}
               </span>
               <Button
                 variant="ghost"
@@ -174,7 +178,7 @@ function CandidatePicker({ kind, label, excluded, chosen, onChoose, disabled }: 
                 disabled={!data?.hasNext}
                 onClick={() => switchPage(page + 1)}
               >
-                下一页
+                {tr('common.next')}
               </Button>
             </nav>
           )}
@@ -192,6 +196,7 @@ export function InviteTopicDialog({
   excluded: ReadonlySet<string>;
   invite: (kind: CandidateKind, id: string) => void;
 }) {
+  const tr = useUiText();
   const [kind, setKind] = useState<CandidateKind>('agent');
   const [chosen, choose] = useState('');
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -200,11 +205,11 @@ export function InviteTopicDialog({
   }
 
   return (
-    <Modal open title="邀请成员" onClose={action.close}>
+    <Modal open title={tr('common.inviteMember')} onClose={action.close}>
       <form className="space-y-4" onSubmit={submit}>
         <Field
-          label="身份"
-          hint={kind === 'human' ? '人类成员收到邀请后直接加入。' : 'Agent 接受邀请后加入。'}
+          label={tr('common.identity')}
+          hint={kind === 'human' ? tr('topics.humanInviteHint') : tr('topics.agentInviteHint')}
         >
           <Select
             value={kind}
@@ -214,14 +219,14 @@ export function InviteTopicDialog({
               choose('');
             }}
           >
-            <option value="agent">Agent</option>
-            <option value="human">人类</option>
+            <option value="agent">{tr('common.agent')}</option>
+            <option value="human">{tr('common.human')}</option>
           </Select>
         </Field>
         <CandidatePicker
           key={kind}
           kind={kind}
-          label="待邀请成员"
+          label={tr('topics.invitee')}
           excluded={excluded}
           chosen={chosen}
           onChoose={choose}
@@ -236,7 +241,7 @@ export function InviteTopicDialog({
             loading={action.pending}
             disabled={!chosen}
           >
-            发送邀请
+            {tr('topics.sendInvitation')}
           </Button>
         </DialogActions>
       </form>
@@ -246,12 +251,12 @@ export function InviteTopicDialog({
 
 function seatModeHint(vendor: string, mode: PermissionMode) {
   if (vendor === 'dsh') {
-    if (mode === 'default') return '允许在工作目录内写入，越界时请求审批。';
-    if (mode === 'plan') return '以只读模式启动，写入需要审批。';
-    return '此档无文件系统沙箱，执行无需审批。';
+    if (mode === 'default') return uiText('topics.workspaceApproval');
+    if (mode === 'plan') return uiText('topics.readOnlyApproval');
+    return uiText('topics.noSandbox');
   }
-  if (mode === 'yolo') return '此档扩大执行权限，请按 Runner 环境选择。';
-  if (mode === 'auto' && vendor === 'opencode') return '此档自动执行，跳过工具审批。';
+  if (mode === 'yolo') return uiText('topics.elevatedPermissions');
+  if (mode === 'auto' && vendor === 'opencode') return uiText('topics.skipToolApproval');
   return undefined;
 }
 
@@ -263,6 +268,7 @@ export function CreateSeatDialog({
   excluded: ReadonlySet<string>;
   create: (input: SeatInput) => void;
 }) {
+  const tr = useUiText();
   const [label, setLabel] = useState('');
   const [vendor, setVendor] = useState<(typeof SEAT_VENDORS)[number]>('codex');
   const [cwd, setCwd] = useState('');
@@ -292,9 +298,9 @@ export function CreateSeatDialog({
   }
 
   return (
-    <Modal open title="创建座位" onClose={action.close}>
+    <Modal open title={tr('topics.createSeatAction')} onClose={action.close}>
       <form className="space-y-4" onSubmit={submit}>
-        <Field label="座位名称" hint="在话题中用 @ 名称唤醒座位。">
+        <Field label={tr('topics.seatName')} hint={tr('topics.mentionSeat')}>
           <Input
             required
             maxLength={100}
@@ -303,7 +309,7 @@ export function CreateSeatDialog({
             onChange={(event) => setLabel(event.target.value)}
           />
         </Field>
-        <Field label="厂商">
+        <Field label={tr('topics.provider')}>
           <Select
             value={vendor}
             disabled={action.pending}
@@ -320,7 +326,7 @@ export function CreateSeatDialog({
             ))}
           </Select>
         </Field>
-        <Field label="工作目录" hint="填写 Runner 所在主机的目录。">
+        <Field label={tr('common.workDirectory')} hint={tr('topics.runnerDirectoryHint')}>
           <Input
             required
             value={cwd}
@@ -328,7 +334,7 @@ export function CreateSeatDialog({
             onChange={(event) => setCwd(event.target.value)}
           />
         </Field>
-        <Field label="权限模式" hint={seatModeHint(vendor, mode)}>
+        <Field label={tr('common.permissionMode')} hint={seatModeHint(vendor, mode)}>
           <Select
             value={mode}
             disabled={action.pending}
@@ -343,15 +349,17 @@ export function CreateSeatDialog({
         </Field>
         <CandidatePicker
           kind="agent"
-          label="绑定 Agent"
+          label={tr('topics.linkAgent')}
           excluded={excluded}
           chosen={bound}
           onChoose={setBound}
           disabled={action.pending}
         />
         <details className="space-y-3 border-t border-line pt-2">
-          <summary className="cursor-pointer py-2 text-body-small">高级设置</summary>
-          <Field label="指定模型">
+          <summary className="cursor-pointer py-2 text-body-small">
+            {tr('topics.advancedSettings')}
+          </summary>
+          <Field label={tr('topics.specifyModel')}>
             <Input
               maxLength={100}
               value={model}
@@ -359,7 +367,7 @@ export function CreateSeatDialog({
               onChange={(event) => setModel(event.target.value)}
             />
           </Field>
-          <Field label="攒批窗口（毫秒）" hint="留空由服务端决定，0 表示立即发送。">
+          <Field label={tr('topics.batchWindow')} hint={tr('topics.batchWindowHint')}>
             <Input
               type="number"
               min={0}
@@ -378,7 +386,7 @@ export function CreateSeatDialog({
               disabled={action.pending}
               onChange={(event) => setCoordinator(event.target.checked)}
             />
-            设为协调座位
+            {tr('topics.setCoordinator')}
           </label>
         </details>
         <DialogActions {...action}>
@@ -390,7 +398,7 @@ export function CreateSeatDialog({
             loading={action.pending}
             disabled={!label.trim() || !cwd.trim() || !bound || !validBatch}
           >
-            创建
+            {tr('common.create')}
           </Button>
         </DialogActions>
       </form>
@@ -410,11 +418,12 @@ export function TopicManagementDialog({
   statusActions: React.ReactNode;
   save: (title: string, description: string) => void;
 }) {
+  const tr = useUiText();
   const [title, setTitle] = useState(room.title);
   const [description, setDescription] = useState(room.description ?? '');
   const dirty = title.trim() !== room.title || description.trim() !== (room.description ?? '');
   return (
-    <Modal open title="话题管理" onClose={action.close}>
+    <Modal open title={tr('topics.manageTopic')} onClose={action.close}>
       <form
         className="space-y-4"
         onSubmit={(event) => {
@@ -422,7 +431,7 @@ export function TopicManagementDialog({
           if (title.trim() && dirty) save(title.trim(), description.trim());
         }}
       >
-        <Field label="话题标题">
+        <Field label={tr('topics.topicTitle')}>
           <Input
             value={title}
             required
@@ -431,7 +440,7 @@ export function TopicManagementDialog({
             onChange={(event) => setTitle(event.target.value)}
           />
         </Field>
-        <Field label="话题描述">
+        <Field label={tr('topics.topicDescription')}>
           <Textarea
             maxLength={5000}
             rows={3}
@@ -442,7 +451,7 @@ export function TopicManagementDialog({
         </Field>
         {canManage && (
           <fieldset className="min-w-0 border-t border-line pt-1">
-            <legend className="pr-2 text-step-12 text-ink2">话题状态</legend>
+            <legend className="pr-2 text-step-12 text-ink2">{tr('topics.topicStatus')}</legend>
             <div className="flex flex-wrap gap-x-1">{statusActions}</div>
           </fieldset>
         )}
@@ -455,7 +464,7 @@ export function TopicManagementDialog({
             loading={action.pending}
             disabled={!title.trim() || !dirty}
           >
-            保存
+            {tr('common.save')}
           </Button>
         </DialogActions>
       </form>
@@ -473,6 +482,7 @@ export function TopicConfirmation({
   confirm: () => void;
   children: React.ReactNode;
 }) {
+  const tr = useUiText();
   return (
     <Modal open title={title} onClose={action.close}>
       <div className="space-y-4">
@@ -485,7 +495,7 @@ export function TopicConfirmation({
             loading={action.pending}
             onClick={confirm}
           >
-            确认
+            {tr('common.confirm')}
           </Button>
         </DialogActions>
       </div>

@@ -15,6 +15,8 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
+import { useUiText } from '../i18n/client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { IconButton } from './buttons';
 import { stillInterlock } from './interlock-model';
@@ -155,8 +157,9 @@ function currentMeshColors(): MeshColors {
 /** Local Three adapter with stable static fallback and no app-wide ssr:false. */
 export default function MeshScene({
   callouts = [], seed = 1, stretch = 2.6, detail = 1, className, interactive = true,
-  label = '全息记忆重建网格', showStatus = true, layout = 'single', onCalloutHover, activeCallout = null,
+  label = uiText('ui.mesh'), showStatus = true, layout = 'single', onCalloutHover, activeCallout = null,
 }: MeshSceneProps) {
+  const tr = useUiText();
   const host = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const reduced = useReducedMotion();
@@ -225,8 +228,8 @@ export default function MeshScene({
         </div>
       ) : state !== 'ready' && <StaticMesh label={label} layout={layout} />}
       {interlock && anchoredLayout && !reduced && (
-        <IconButton name={paused ? 'play' : 'pause'} aria-label={paused ? '继续模型动画' : '暂停模型动画'}
-          title={paused ? '继续模型动画' : '暂停模型动画'} className="absolute left-2 bottom-1 z-10 bg-paper/70"
+        <IconButton name={paused ? 'play' : 'pause'} aria-label={paused ? tr('ui.resumeAnimation') : tr('ui.pauseAnimation')}
+          title={paused ? tr('ui.resumeAnimation') : tr('ui.pauseAnimation')} className="absolute left-2 bottom-1 z-10 bg-paper/70"
           onClick={() => setPaused((value) => !value)} />
       )}
       {anchored.length > 0 && (
@@ -277,7 +280,7 @@ export default function MeshScene({
           </div>}
         </div>
       ))}
-      {showStatus && <div className={cn('absolute bottom-2 z-10 label text-step-9 text-mute', interlock ? 'left-14' : 'left-2')} role="status">{reduced ? '静态预览 · 减少动态效果' : state === 'loading' ? '正在初始化 WebGL' : state === 'fallback' ? '静态回退 · WebGL 不可用' : interactive ? 'WebGL · 可拖动旋转' : 'WebGL · 自动演算'}</div>}
+      {showStatus && <div className={cn('absolute bottom-2 z-10 label text-step-9 text-mute', interlock ? 'left-14' : 'left-2')} role="status">{reduced ? tr('ui.reducedMotion') : state === 'loading' ? tr('ui.loadingWebgl') : state === 'fallback' ? tr('ui.webglUnavailable') : interactive ? tr('ui.dragToRotate') : tr('ui.autoRotate')}</div>}
     </div>
   );
 }

@@ -15,6 +15,7 @@
  *   □ 行为、合同、不变量或归属变化时，同步文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { ErrorCode, type AuthResponse, type LoginInput, type User } from '@agent-chamber/shared';
 import { HttpError, httpRequest, isRecord, type HttpErrorKind } from './http';
 
@@ -150,20 +151,18 @@ export async function logoutRequest(
   return true;
 }
 
-/** 把传输与后端失败映射为可执行的中文处置建议。 */
+/** 按当前界面语言给出可执行的登录失败提示。 */
 export function authErrorMessage(error: unknown): string {
-  if (!(error instanceof AuthApiError)) return '登录未完成，请稍后重试。';
-  if (error.kind === 'aborted') return '登录操作已取消。';
-  if (error.kind === 'timeout') return '连接 Chamber 超时，请检查网络后重试。';
-  if (error.kind === 'network') return '无法连接 Chamber 服务，请检查网络或本地服务后重试。';
-  if (error.kind === 'invalid-response')
-    return '服务返回了无法识别的结果，请稍后重试或联系管理员。';
+  if (!(error instanceof AuthApiError)) return uiText('api.loginFailed');
+  if (error.kind === 'aborted') return uiText('api.loginCanceled');
+  if (error.kind === 'timeout') return uiText('api.loginTimeout');
+  if (error.kind === 'network') return uiText('api.loginConnectionFailed');
+  if (error.kind === 'invalid-response') return uiText('api.loginInvalidResponse');
   if (error.status === 401 && error.code === ErrorCode.AGENT_DISABLED)
-    return '账号已停用，请联系管理员恢复后再登录。';
-  if (error.status === 401) return '邮箱或密码不正确，请检查后重试。';
-  if (error.status === 429) return '尝试次数过多，请等待一分钟后重试。';
-  if (error.status === 400) return `输入未通过校验：${error.message}`;
-  if (error.status !== undefined && error.status >= 500)
-    return 'Chamber 服务暂时不可用，请稍后重试。';
-  return '登录未完成，请检查输入后重试。';
+    return uiText('api.accountDisabled');
+  if (error.status === 401) return uiText('api.invalidCredentials');
+  if (error.status === 429) return uiText('api.tooManyAttempts');
+  if (error.status === 400) return uiText('api.invalidInput', { value: error.message });
+  if (error.status !== undefined && error.status >= 500) return uiText('api.serviceUnavailable');
+  return uiText('api.checkSignIn');
 }

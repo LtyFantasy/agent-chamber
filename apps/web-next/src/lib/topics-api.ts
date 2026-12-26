@@ -15,6 +15,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   TopicKind,
   TopicStatus,
@@ -27,8 +28,8 @@ import {
 import { httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const topicFields = fieldsFor('话题');
-const unreadFields = fieldsFor('未读话题');
+const topicFields = fieldsFor(() => uiText('common.topic'));
+const unreadFields = fieldsFor(() => uiText('topics.unreadTopics'));
 
 type TopicCardFields = Pick<
   Topic,
@@ -50,16 +51,16 @@ export interface TopicListQuery {
 
 function parseTopicCard(value: unknown, index: number): TopicCardRecord {
   const label = `items[${index}]`;
-  const raw = requireRecord(value, '话题列表', label);
+  const raw = requireRecord(value, uiText('topics.topicList'), label);
   const status = raw.status as TopicStatus;
   const kind = (raw.kind ?? TopicKind.NORMAL) as TopicKind;
   const visibility = raw.visibility as Visibility | undefined;
   if (!Object.values(TopicStatus).includes(status))
-    throw topicFields.invalid(`${label}.status 超出已知状态`);
+    throw topicFields.invalid(uiText('topics.unknownStatus', { value: label }));
   if (!Object.values(TopicKind).includes(kind))
-    throw topicFields.invalid(`${label}.kind 超出已知类型`);
+    throw topicFields.invalid(uiText('topics.unknownKind', { value: label }));
   if (visibility !== undefined && !Object.values(Visibility).includes(visibility)) {
-    throw topicFields.invalid(`${label}.visibility 超出已知可见性`);
+    throw topicFields.invalid(uiText('topics.unknownVisibility', { value: label }));
   }
 
   return {
@@ -80,8 +81,8 @@ function parseTopicCard(value: unknown, index: number): TopicCardRecord {
 }
 
 export function parseTopicList(value: unknown): PaginatedResponse<TopicCardRecord> {
-  const raw = requireRecord(value, '话题列表');
-  if (!Array.isArray(raw.items)) throw topicFields.invalid('items 不是数组');
+  const raw = requireRecord(value, uiText('topics.topicList'));
+  if (!Array.isArray(raw.items)) throw topicFields.invalid(uiText('common.invalidItems'));
   return {
     items: raw.items.map(parseTopicCard).filter((topic) => topic.kind !== TopicKind.ROUNDTABLE),
     total: topicFields.count(raw, 'total'),
@@ -94,12 +95,13 @@ export function parseTopicList(value: unknown): PaginatedResponse<TopicCardRecor
 }
 
 export function parseTopicUnread(value: unknown): TopicUnreadCount[] {
-  if (!Array.isArray(value)) throw unreadFields.invalid('载荷不是数组');
+  if (!Array.isArray(value)) throw unreadFields.invalid(uiText('topics.payloadNotArray'));
   return value.map((item, index) => {
     const label = `items[${index}]`;
-    const raw = requireRecord(item, '未读话题', label);
+    const raw = requireRecord(item, uiText('topics.unreadTopics'), label);
     const unreadCount = unreadFields.count(raw, 'unreadCount', `${label}.unreadCount`);
-    if (unreadCount === 0) throw unreadFields.invalid(`${label}.unreadCount 必须大于零`);
+    if (unreadCount === 0)
+      throw unreadFields.invalid(uiText('topics.unreadCountInvalid', { value: label }));
     return {
       topicId: unreadFields.string(raw, 'topicId', `${label}.topicId`),
       topicName: unreadFields.string(raw, 'topicName', `${label}.topicName`),
@@ -156,5 +158,5 @@ export async function createTopic(
     accessToken: token,
     signal,
   });
-  return topicFields.string(requireRecord(result, '新建话题'), 'id');
+  return topicFields.string(requireRecord(result, uiText('topics.newTopic')), 'id');
 }

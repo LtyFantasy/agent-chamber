@@ -227,7 +227,7 @@ html[data-mode='dark'] {
   --login-shake-distance: 3px;
 
   /* Shared Shell geometry. */
-  --spacing-sidebar: 230px;
+  --spacing-sidebar: 208px;
   --spacing-header: 68px;
   --spacing-panel-max: 1500px;
 }

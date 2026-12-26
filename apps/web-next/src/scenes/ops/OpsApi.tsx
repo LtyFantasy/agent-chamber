@@ -17,6 +17,9 @@
  */
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { auditActionLabel, auditEntityLabel } from '../../lib/audit-labels';
+import { useUiText } from '../../i18n/client';
 import { useMemo, useState } from 'react';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { withAuthRetry } from '../../lib/auth-retry';
@@ -36,14 +39,14 @@ import { Button, EmptyState, ErrorState, Field, IconButton, Panel, Select, Skele
 import { formatPercent, formatTime } from './ops-format';
 
 const GROUP_BY_LABEL: Record<OpsUsageGroupBy, string> = {
-  route: 'REST 路由',
-  tool: 'MCP 工具',
-  actor: '调用者',
+  get route() { return uiText('ops.restRoute'); },
+  get tool() { return uiText('ops.mcpTool'); },
+  get actor() { return uiText('ops.caller'); },
 };
 const SORT_LABEL: Record<OpsUsageSortBy, string> = {
-  callCount: '调用次数',
-  avgLatencyMs: '平均耗时',
-  errorRate: '错误率',
+  get callCount() { return uiText('ops.callCount'); },
+  get avgLatencyMs() { return uiText('ops.averageDuration'); },
+  get errorRate() { return uiText('ops.errorRate'); },
 };
 
 /** 用量表头/行网格：桌面 6 列；移动端只保留 key + calls。 */
@@ -72,6 +75,7 @@ export interface OpsApiProps {
 }
 
 export default function OpsApi({ admin, filter, onChange }: OpsApiProps) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   const [exporting, setExporting] = useState(false);
@@ -104,10 +108,9 @@ export default function OpsApi({ admin, filter, onChange }: OpsApiProps) {
 
   if (!admin) {
     return (
-      <Panel title="API Usage" code="ADMIN ONLY">
+      <Panel title={tr('ops.apiUsage')}>
         <p className="text-body-small text-ink2">
-          API 调用日志与 API/MCP 用量聚合都是管理员端点（`@Roles(ADMIN)`）。当前账号没有读取权限，
-          页面不会发起任何请求。活动日志 Tab 仍按你的权限范围可用。
+          {tr('ops.adminApiOnly')}
         </p>
       </Panel>
     );
@@ -121,10 +124,10 @@ export default function OpsApi({ admin, filter, onChange }: OpsApiProps) {
     )
       .then((result) => {
         downloadJson(`api-logs-${new Date().toISOString().slice(0, 10)}.json`, result.data);
-        toast(`已导出 ${result.count} 条 API 日志`, 'success');
+        toast(tr('ops.logsExported', { value: result.count }), 'success');
       })
       .catch((cause: unknown) => {
-        toast(cause instanceof Error ? cause.message : '导出失败', 'error');
+        toast(cause instanceof Error ? cause.message : tr('ops.exportFailed'), 'error');
       })
       .finally(() => setExporting(false));
   };
@@ -133,27 +136,26 @@ export default function OpsApi({ admin, filter, onChange }: OpsApiProps) {
     <div className="space-y-4">
       <div className="grid gap-4 sm:grid-cols-3">
         {[
-          { label: '今日日志', value: logs.state.status === 'ready' ? logs.state.data.todayCount : '—' },
-          { label: '累计日志', value: logs.state.status === 'ready' ? logs.state.data.total : '—' },
-          { label: '唯一执行者', value: logs.state.status === 'ready' ? logs.state.data.uniqueActors : '—' },
+          { label: tr('ops.todayLogs'), value: logs.state.status === 'ready' ? logs.state.data.todayCount : '—' },
+          { label: tr('ops.totalLogs'), value: logs.state.status === 'ready' ? logs.state.data.total : '—' },
+          { label: tr('ops.uniqueActors'), value: logs.state.status === 'ready' ? logs.state.data.uniqueActors : '—' },
         ].map((card) => (
-          <Panel key={card.label} title={card.label} code="STAT">
+          <Panel key={card.label} title={card.label}>
             <div className="mono text-heading-sm text-ink">{card.value}</div>
           </Panel>
         ))}
       </div>
 
       <Panel
-        title="Usage Aggregate"
-        code="API.USAGE"
+        title={tr('ops.aggregate')}
         right={
           <Button variant="ghost" size="sm" icon="retry" onClick={() => { usage.retry(); logs.retry(); }}>
-            刷新
+            {tr('common.refresh')}
           </Button>
         }
       >
         <div className="mb-4 flex flex-wrap items-end gap-3">
-          <Field label="聚合维度" className="w-36">
+          <Field label={tr('ops.groupBy')} className="w-36">
             <Select
               value={filter.groupBy}
               onChange={(event) => onChange({ groupBy: event.target.value as OpsUsageGroupBy })}
@@ -161,15 +163,15 @@ export default function OpsApi({ admin, filter, onChange }: OpsApiProps) {
               {OPS_USAGE_GROUP_BY.map((value) => <option key={value} value={value}>{GROUP_BY_LABEL[value]}</option>)}
             </Select>
           </Field>
-          <Field label="窗口" className="w-28">
+          <Field label={tr('ops.window')} className="w-28">
             <Select
               value={filter.window}
               onChange={(event) => onChange({ window: event.target.value as OpsUsageWindow })}
             >
-              {OPS_USAGE_WINDOWS.map((value) => <option key={value} value={value}>近 {value}</option>)}
+              {OPS_USAGE_WINDOWS.map((value) => <option key={value} value={value}>{tr('ops.lastWindow', { value: Number.parseInt(value, 10) })}</option>)}
             </Select>
           </Field>
-          <Field label="排序" className="w-32">
+          <Field label={tr('common.sort')} className="w-32">
             <Select
               value={filter.sortBy}
               onChange={(event) => onChange({ sortBy: event.target.value as OpsUsageSortBy })}
@@ -177,50 +179,50 @@ export default function OpsApi({ admin, filter, onChange }: OpsApiProps) {
               {OPS_USAGE_SORT.map((value) => <option key={value} value={value}>{SORT_LABEL[value]}</option>)}
             </Select>
           </Field>
-          <Field label="方向" className="w-24">
+          <Field label={tr('ops.sortOrder')} className="w-24">
             <Select value={filter.order} onChange={(event) => onChange({ order: event.target.value as 'asc' | 'desc' })}>
-              <option value="desc">降序</option>
-              <option value="asc">升序</option>
+              <option value="desc">{tr('ops.descending')}</option>
+              <option value="asc">{tr('ops.ascending')}</option>
             </Select>
           </Field>
-          <Field label="条数" className="w-24">
+          <Field label={tr('ops.limit')} className="w-24">
             <Select
               value={String(filter.limit)}
               onChange={(event) => onChange({ limit: Number(event.target.value) as OpsUsageLimit })}
             >
-              {OPS_USAGE_LIMITS.map((value) => <option key={value} value={value}>Top {value}</option>)}
+              {OPS_USAGE_LIMITS.map((value) => <option key={value} value={value}>{tr('ops.top')} {value}</option>)}
             </Select>
           </Field>
         </div>
 
         {usage.state.status === 'loading' ? (
-          <Skeleton lines={6} label="正在读取用量聚合" />
+          <Skeleton lines={6} label={tr('ops.loadingUsageTotals')} />
         ) : usage.state.status === 'error' ? (
-          <ErrorState title="用量聚合不可用" description={usage.state.message} onRetry={usage.retry} />
+          <ErrorState title={tr('ops.usageTotalsUnavailable')} description={usage.state.message} onRetry={usage.retry} />
         ) : usage.state.data.items.length === 0 ? (
           <EmptyState
-            title="窗口内没有调用记录"
-            description="换一个更大的时间窗；统计数据来自 api_usage_stats_hourly 小时桶，空表时覆盖天数也为空。"
+            title={tr('ops.noCalls')}
+            description={tr('ops.usageEmptyHint')}
           />
         ) : (
           <>
             <div className="mb-3 flex flex-wrap items-center gap-2 text-step-11 text-mute-strong">
               <Tag tone="teal">{GROUP_BY_LABEL[usage.state.data.meta.groupBy]}</Tag>
-              <span>窗口 {formatTime(usage.state.data.meta.windowFrom)} → {formatTime(usage.state.data.meta.windowTo)}</span>
-              <span>· 数据覆盖 {usage.state.data.meta.dataCoverageDays === null ? '未知' : `${usage.state.data.meta.dataCoverageDays} 天`}</span>
-              <span>· 工具口径 {usage.state.data.meta.metric ?? '不适用'}</span>
+              <span>{tr('ops.windowRange', { value: formatTime(usage.state.data.meta.windowFrom), value2: formatTime(usage.state.data.meta.windowTo) })}</span>
+              <span>{tr('ops.dataCoverage', { value: usage.state.data.meta.dataCoverageDays === null ? tr('common.unknown') : tr('ops.dayCount', { value: usage.state.data.meta.dataCoverageDays }) })}</span>
+              <span>{tr('ops.toolMetric', { value: usage.state.data.meta.metric ?? tr('ops.notApplicable') })}</span>
             </div>
             <div className={USAGE_HEAD + ' label text-step-9 text-mute-strong'}>
-              <span>Key</span><span className="text-right">调用</span><span className="hidden md:block text-right">执行者</span>
-              <span className="hidden md:block text-right">平均</span><span className="hidden md:block text-right">峰值</span>
-              <span className="hidden md:block text-right">错误率</span>
+              <span>{tr('ops.key')}</span><span className="text-right">{tr('ops.calls')}</span><span className="hidden md:block text-right">{tr('ops.actor')}</span>
+              <span className="hidden md:block text-right">{tr('ops.average')}</span><span className="hidden md:block text-right">{tr('ops.peak')}</span>
+              <span className="hidden md:block text-right">{tr('ops.errorRate')}</span>
             </div>
             <div>
               {usage.state.data.items.map((item, index) => (
                 <div key={`${item.key ?? 'anonymous'}-${index}`} className={USAGE_ROW}>
                   <span className="min-w-0">
-                    <span className="mono block truncate text-step-11 text-ink" title={item.key ?? 'anonymous'}>
-                      {item.key ?? 'anonymous'}
+                    <span className="mono block truncate text-step-11 text-ink" title={item.key ?? tr('ops.anonymous')}>
+                      {item.key ?? tr('ops.anonymous')}
                     </span>
                     {item.actorName && (
                       <span className="block truncate text-step-10 text-mute-strong">{item.actorName}{item.actorType ? ` · ${item.actorType}` : ''}</span>
@@ -235,63 +237,62 @@ export default function OpsApi({ admin, filter, onChange }: OpsApiProps) {
               ))}
             </div>
             <p className="mt-3 text-step-10 text-mute-strong">
-              这是 Top {filter.limit} 键，不是全量；页面不对 items 求和。`errorRate` 含 4xx + 5xx。
+              {tr('ops.topKeysHint', { value: filter.limit })}
             </p>
           </>
         )}
       </Panel>
 
       <Panel
-        title="API Call Log"
-        code="AUDIT.API"
+        title={tr('ops.apiLog')}
         right={
-          <Button variant="ghost" size="sm" icon="download" loading={exporting} loadingLabel="正在导出" onClick={handleExport}>
-            导出 JSON
+          <Button variant="ghost" size="sm" icon="download" loading={exporting} loadingLabel={tr('ops.exporting')} onClick={handleExport}>
+            {tr('ops.exportJson')}
           </Button>
         }
       >
         {logs.state.status === 'loading' ? (
-          <Skeleton lines={6} label="正在读取 API 调用日志" />
+          <Skeleton lines={6} label={tr('ops.loadingApiLogs')} />
         ) : logs.state.status === 'error' ? (
-          <ErrorState title="API 调用日志不可用" description={logs.state.message} onRetry={logs.retry} />
+          <ErrorState title={tr('ops.apiLogsUnavailable')} description={logs.state.message} onRetry={logs.retry} />
         ) : logs.state.data.items.length === 0 ? (
-          <EmptyState title="还没有 API 调用日志" description="统计拦截器落库后，这里会出现调用明细。" />
+          <EmptyState title={tr('ops.noApiLogs')} description={tr('ops.apiLogsHint')} />
         ) : (
           <>
             <div className={LOG_HEAD + ' label text-step-9 text-mute-strong'}>
-              <span>时间</span><span>动作</span><span>实体</span><span>执行者</span><span>IP</span>
+              <span>{tr('ops.time')}</span><span>{tr('common.action')}</span><span>{tr('ops.entity')}</span><span>{tr('ops.actor')}</span><span>IP</span>
             </div>
             <div>
               {logs.state.data.items.map((log) => (
                 <div key={log.id} className={LOG_ROW}>
                   <time className="mono text-step-10 text-mute-strong" dateTime={log.createdAt}>{formatTime(log.createdAt)}</time>
-                  <span className="mono text-step-10 text-teal-d">{log.action}</span>
+                  <span className="mono text-step-10 text-teal-d">{auditActionLabel(log.action)}</span>
                   <span className="flex min-w-0 flex-wrap items-center gap-2">
-                    <Tag tone="line">{log.entityType}</Tag>
+                    <Tag tone="line">{auditEntityLabel(log.entityType)}</Tag>
                     <span className="mono truncate text-step-10 text-mute-strong" title={log.entityId}>{log.entityId}</span>
                   </span>
-                  <span className="truncate text-step-11 text-ink2" title={log.actorId ?? 'system'}>{log.actorId ?? 'system'}</span>
+                  <span className="truncate text-step-11 text-ink2" title={log.actorId ?? tr('ops.system')}>{log.actorId ?? tr('ops.system')}</span>
                   <span className="mono text-step-10 text-ink2">{log.ipAddress ?? '—'}</span>
                 </div>
               ))}
             </div>
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
               <span className="mono text-step-11 text-mute-strong">
-                SHOWING {logs.state.data.items.length} / {logs.state.data.total}
+                {tr('entities.showing')} {logs.state.data.items.length} / {logs.state.data.total}
               </span>
               <div className="flex items-center gap-2">
                 <IconButton
                   name="back"
-                  aria-label="上一页"
+                  aria-label={tr('common.previous')}
                   disabled={!logs.state.data.hasPrev}
                   onClick={() => onChange({ logPage: Math.max(1, filter.logPage - 1) })}
                 />
                 <span className="mono text-step-11 text-ink2" aria-live="polite">
-                  第 {logs.state.data.page} / {Math.max(1, logs.state.data.totalPages)} 页
+                  {tr('common.pageOf', { value: logs.state.data.page, value2: Math.max(1, logs.state.data.totalPages) })}
                 </span>
                 <IconButton
                   name="arrow"
-                  aria-label="下一页"
+                  aria-label={tr('common.next')}
                   disabled={!logs.state.data.hasNext}
                   onClick={() => onChange({ logPage: filter.logPage + 1 })}
                 />

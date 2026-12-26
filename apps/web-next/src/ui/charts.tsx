@@ -1,4 +1,5 @@
 'use client';
+import { uiText } from '../i18n/format';
 import { useId, useRef } from 'react';
 import { cn } from '../utils/cn';
 import { ringFontSize } from './geometry';
@@ -14,7 +15,7 @@ export interface ProgressProps extends PaintProps {
 }
 
 /** Determinate progress with clamped native ARIA values. */
-export function Progress({ value, color = 'var(--color-teal)', className, thin = false, label = '完成进度' }: ProgressProps) {
+export function Progress({ value, color = 'var(--color-teal)', className, thin = false, label = uiText('common.progress') }: ProgressProps) {
   const normalized = Math.max(0, Math.min(100, value));
   return (
     <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={normalized} className={cn('relative bg-track overflow-hidden', thin ? 'h-0.5' : 'h-1', className)}>
@@ -33,15 +34,15 @@ export interface SparklineProps extends PaintProps {
 }
 
 /** SVG sparkline with stable useId gradient and a readable summary. */
-export function Sparkline({ data, w = 120, h = 32, color = 'var(--color-teal)', fill = true, className, label = '趋势图' }: SparklineProps) {
+export function Sparkline({ data, w = 120, h = 32, color = 'var(--color-teal)', fill = true, className, label = uiText('ui.trend') }: SparklineProps) {
   const gradientId = `gradient-${useId().replace(/:/g, '')}`;
   const max = data.length ? Math.max(...data) : 0;
   const min = data.length ? Math.min(...data) : 0;
   const points = data.map((value, index) => [data.length === 1 ? w / 2 : index / (data.length - 1) * w, h - 2 - (value - min) / (max - min || 1) * (h - 4)]);
   const line = points.map((point, index) => `${index ? 'L' : 'M'}${point[0].toFixed(1)} ${point[1].toFixed(1)}`).join(' ');
   return (
-    <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className={className} role="img" aria-label={`${label}：${data.join('、')}`}>
-      <SvgTitle text={`${label}：${data.join('、')}`} />
+    <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className={className} role="img" aria-label={`${label}${uiText('common.colon')}${data.join(uiText('common.comma'))}`}>
+      <SvgTitle text={`${label}${uiText('common.colon')}${data.join(uiText('common.comma'))}`} />
       <defs><linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={color} stopOpacity=".28" /><stop offset="1" stopColor={color} stopOpacity="0" /></linearGradient></defs>
       {fill && line && <path d={`${line} L${w} ${h} L0 ${h}Z`} fill={`url(#${gradientId})`} className="anim-in" />}
       {line && <path d={line} fill="none" stroke={color} strokeWidth="1.2" vectorEffect="non-scaling-stroke" className="draw" pathLength={600} />}
@@ -69,7 +70,7 @@ export interface WaveProps extends PaintProps {
 }
 
 /** Animated SVG wave with a complete static SSR path and visibility/reduced-motion pausing. */
-export function Wave({ color = 'var(--color-teal)', h = 50, amp = 0.35, speed = 1, freq = 3, className, label = '信号波形' }: WaveProps) {
+export function Wave({ color = 'var(--color-teal)', h = 50, amp = 0.35, speed = 1, freq = 3, className, label = uiText('ui.waveform') }: WaveProps) {
   const ref = useRef<SVGPathElement>(null);
   useAnimationFrame((time) => { ref.current?.setAttribute('d', wavePath(h, amp, freq, time / 1000 * speed)); });
   return (
@@ -92,7 +93,7 @@ export interface RingProps extends PaintProps {
 }
 
 /** Ring gauge with CSS-only rotation and centralized center-text geometry. */
-export function Ring({ value, size = 110, stroke = 3, label, sub, color = 'var(--color-teal)', accessibleLabel = '环形进度' }: RingProps) {
+export function Ring({ value, size = 110, stroke = 3, label, sub, color = 'var(--color-teal)', accessibleLabel = uiText('ui.ring') }: RingProps) {
   const normalized = Math.max(0, Math.min(100, value));
   const radius = size / 2 - 10;
   const circumference = 2 * Math.PI * radius;
@@ -119,10 +120,10 @@ export interface BarsProps extends PaintProps {
 }
 
 /** Compact bar chart with a text alternative for every value. */
-export function Bars({ data, h = 80, color = 'var(--color-teal)', highlight, label = '柱状图' }: BarsProps) {
+export function Bars({ data, h = 80, color = 'var(--color-teal)', highlight, label = uiText('ui.barChart') }: BarsProps) {
   const max = data.length ? Math.max(...data) : 1;
   return (
-    <div className="flex items-end gap-1" style={{ height: h }} role="img" aria-label={`${label}：${data.join('、')}`}>
+    <div className="flex items-end gap-1" style={{ height: h }} role="img" aria-label={`${label}${uiText('common.colon')}${data.join(uiText('common.comma'))}`}>
       {data.map((value, index) => <div key={index} className="flex-1 grow-y relative group" style={{ height: `${max ? value / max * 100 : 0}%`, animationDelay: `${index * 25}ms`, background: index === highlight ? color : 'var(--color-track-strong)' }}><div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition" style={{ background: color }} /></div>)}
     </div>
   );

@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/format';
 /**
  * =============================================================================
  * AGENT-CODE-HOOK | 修改本文件前必读
@@ -16,11 +17,11 @@
  */
 
 export const THEMES = [
-  { id: 'animus', name: '青屿', englishName: 'Animus', description: '浅灰画布与标志青', mode: 'light' },
-  { id: 'obsidian', name: '黑曜', englishName: 'Obsidian', description: '深炭画布与荧光青', mode: 'dark' },
-  { id: 'paper', name: '宣纸', englishName: 'Paper', description: '暖白纸面与琥珀点缀', mode: 'light' },
-  { id: 'abyss', name: '深潜', englishName: 'Abyss', description: '墨蓝空间与冰蓝高光', mode: 'dark' },
-  { id: 'iris', name: '紫晶', englishName: 'Iris', description: '冷调浅紫与堇紫点缀', mode: 'light' },
+  { id: 'animus', get name() { return uiText('theme.islet'); }, englishName: 'Lagoon', get description() { return uiText('theme.isletHelp'); }, mode: 'light' },
+  { id: 'obsidian', get name() { return uiText('theme.obsidian'); }, englishName: 'Obsidian', get description() { return uiText('theme.obsidianHelp'); }, mode: 'dark' },
+  { id: 'paper', get name() { return uiText('theme.paper'); }, englishName: 'Paper', get description() { return uiText('theme.paperHelp'); }, mode: 'light' },
+  { id: 'abyss', get name() { return uiText('theme.abyss'); }, englishName: 'Abyss', get description() { return uiText('theme.abyssHelp'); }, mode: 'dark' },
+  { id: 'iris', get name() { return uiText('theme.iris'); }, englishName: 'Iris', get description() { return uiText('theme.irisHelp'); }, mode: 'light' },
 ] as const;
 
 export type ThemeId = (typeof THEMES)[number]['id'];

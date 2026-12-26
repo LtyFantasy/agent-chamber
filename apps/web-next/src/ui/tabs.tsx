@@ -1,4 +1,5 @@
 'use client';
+import { uiText } from '../i18n/format';
 import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { cn } from '../utils/cn';
 
@@ -26,7 +27,7 @@ export interface TabsProps {
  * Only explicitly retained panels stay mounted when inactive. Keep them hidden and outside the tab order.
  * The /ui Tabs example and tests/ui.test.tsx exercise the same contract.
  */
-export function Tabs({ items, value, onChange, label = '内容视图', className }: TabsProps) {
+export function Tabs({ items, value, onChange, label = uiText('ui.viewContent'), className }: TabsProps) {
   const baseId = useId();
   const refs = useRef(new Map<string, HTMLButtonElement>());
   const enabled = items.filter((item) => !item.disabled);
@@ -74,7 +75,7 @@ export interface FilterGroupProps {
 }
 
 /** Filters remain a button group, never a tablist without tabpanels. */
-export function FilterGroup({ items, value, onChange, label = '筛选', className }: FilterGroupProps) {
+export function FilterGroup({ items, value, onChange, label = uiText('common.filters'), className }: FilterGroupProps) {
   return (
     <div role="group" aria-label={label} className={cn('flex flex-wrap gap-2', className)}>
       {items.map((item) => <button key={item.id} type="button" aria-pressed={value === item.id} disabled={item.disabled} onClick={() => onChange(item.id)} className={cn('border px-3 py-1.5 max-sm:min-h-11 mono text-step-10-5 cursor-pointer disabled:opacity-45', value === item.id ? 'border-teal text-teal-d bg-teal/10' : 'border-line text-ink2 hover:border-ink2')}>{item.label}{item.count !== undefined && <span className="ml-2 text-mute-strong">{item.count}</span>}</button>)}

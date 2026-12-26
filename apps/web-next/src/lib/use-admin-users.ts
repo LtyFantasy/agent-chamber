@@ -24,10 +24,11 @@
  * =============================================================================
  */
 'use client';
+import { uiText } from '../i18n/format';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorCode, type AdminEntityKindFilter } from '@agent-chamber/shared';
 import { useAuth } from '../components/auth/AuthProvider';
-import { ADMIN_REQUIRED_MESSAGE, AUTH_EXPIRED_MESSAGE } from './use-platform-data';
+import { authExpiredMessage } from './use-platform-data';
 import { HttpError, isHttpStatus } from './http';
 import { withAuthRetry } from './auth-retry';
 import { fetchAdminEntities, type EntityPage } from './entities-api';
@@ -101,18 +102,18 @@ function queryKeyOf(q: string, kind: AdminEntityKindFilter, page: number): strin
  * 比把 409 一律写成「冲突」更有用，也不会把未知错误伪装成已知原因。
  */
 export function adminUserErrorMessage(error: unknown): string {
-  if (!(error instanceof HttpError)) return '操作未按预期完成，请稍后重试。';
+  if (!(error instanceof HttpError)) return uiText('api.unexpectedFailure');
   if (error.status === 409) {
-    if (error.code === ErrorCode.USER_EMAIL_EXISTS) return '该邮箱已被占用（含已被软删的账号）。';
+    if (error.code === ErrorCode.USER_EMAIL_EXISTS) return uiText('api.emailTaken');
     if (error.code === ErrorCode.RESOURCE_CONFLICT) {
-      return '系统中已存在管理员：当前平台只允许一个管理员账号。';
+      return uiText('api.oneAdmin');
     }
     return error.message;
   }
-  if (error.status === 403) return '仅管理员可以执行该操作。';
-  if (error.status === 404) return '用户不存在或已被删除，请刷新列表。';
+  if (error.status === 403) return uiText('api.adminOnly');
+  if (error.status === 404) return uiText('api.userGone');
   if (error.status === 400 && error.code === ErrorCode.PERMISSION_DENIED) {
-    return '不允许对自己执行该操作（降级/停用/删除当前登录账号）。';
+    return uiText('api.selfChangeBlocked');
   }
   return error.message;
 }
@@ -167,10 +168,11 @@ export function useAdminUsers(query: AdminEntitiesQuery): AdminEntitiesResult {
         if (error instanceof HttpError && error.kind === 'aborted') return;
         setState((previous) => {
           if (isHttpStatus(error, 403))
-            return { status: 'adminRequired', message: ADMIN_REQUIRED_MESSAGE };
+            return { status: 'adminRequired', message: uiText('api.userDirectoryAccess') };
           if (isHttpStatus(error, 401))
-            return { status: 'authExpired', message: AUTH_EXPIRED_MESSAGE };
-          const message = error instanceof HttpError ? error.message : '实体目录请求未按预期完成。';
+            return { status: 'authExpired', message: authExpiredMessage() };
+          const message =
+            error instanceof HttpError ? error.message : uiText('api.directoryFailed');
           if (previous.status === 'ready' && previous.queryKey === key) {
             return { ...previous, refreshing: false, failure: message };
           }

@@ -14,6 +14,7 @@
  *   □ 缺陷修复前核对根因及相应的回归证据
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   TaskStatus,
   type BoardDetail,
@@ -71,9 +72,9 @@ export type BoardTaskFilter = {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const taskStatuses: readonly string[] = Object.values(TaskStatus);
-const boardFields = fieldsFor('看板');
-const taskFields = fieldsFor('看板任务');
-const milestoneFields = fieldsFor('看板里程碑');
+const boardFields = fieldsFor(() => uiText('common.board'));
+const taskFields = fieldsFor(() => uiText('boards.boardTasks'));
+const milestoneFields = fieldsFor(() => uiText('boards.boardMilestones'));
 
 export function parseBoardTaskId(value: string | undefined): string | null {
   return value && uuid.test(value) ? value.toLowerCase() : null;
@@ -102,19 +103,21 @@ export function parseBoardDirectoryPage(value: string | undefined): number {
 }
 
 function parseBoard(value: unknown, boardId: string): BoardWorkspace {
-  const raw = requireRecord(value, '看板');
-  if (raw.id !== boardId) throw boardFields.invalid('看板 ID 与请求不符');
+  const raw = requireRecord(value, uiText('common.board'));
+  if (raw.id !== boardId) throw boardFields.invalid(uiText('boards.boardIdMismatch'));
   const taskCount = boardFields.count(raw, 'taskCount');
   const completedTaskCount = boardFields.count(raw, 'completedTaskCount');
-  if (completedTaskCount > taskCount) throw boardFields.invalid('已完成数超出任务总数');
-  if (!Array.isArray(raw.taskLabels)) throw boardFields.invalid('taskLabels 不是数组');
+  if (completedTaskCount > taskCount)
+    throw boardFields.invalid(uiText('boards.completedExceedsTotal'));
+  if (!Array.isArray(raw.taskLabels)) throw boardFields.invalid(uiText('boards.invalidTaskLabels'));
 
-  if (!Array.isArray(raw.lists)) throw boardFields.invalid('lists 不是数组');
+  if (!Array.isArray(raw.lists)) throw boardFields.invalid(uiText('boards.invalidLists'));
   const lists = raw.lists
     .map((value, index) => {
       const path = `lists[${index}]`;
-      const list = requireRecord(value, '看板', path);
-      if (list.boardId !== boardId) throw boardFields.invalid(`${path}.boardId 与请求不符`);
+      const list = requireRecord(value, uiText('common.board'), path);
+      if (list.boardId !== boardId)
+        throw boardFields.invalid(uiText('boards.itemBoardMismatch', { value: path }));
       return {
         id: boardFields.string(list, 'id', `${path}.id`),
         name: boardFields.string(list, 'name', `${path}.name`),
@@ -126,10 +129,10 @@ function parseBoard(value: unknown, boardId: string): BoardWorkspace {
     .sort((a, b) => a.position - b.position);
 
   const memberValues = raw.members ?? [];
-  if (!Array.isArray(memberValues)) throw boardFields.invalid('members 不是数组');
+  if (!Array.isArray(memberValues)) throw boardFields.invalid(uiText('boards.invalidMembers'));
   const members = memberValues.map((value, index) => {
     const path = `members[${index}]`;
-    const member = requireRecord(value, '看板', path);
+    const member = requireRecord(value, uiText('common.board'), path);
     return {
       id: boardFields.string(member, 'id', `${path}.id`),
       name: boardFields.string(member, 'name', `${path}.name`),
@@ -182,18 +185,19 @@ function parseTaskPage(
   requestedPage: number,
   listId?: string,
 ): BoardTaskPage {
-  const raw = requireRecord(value, '看板任务');
-  if (taskFields.count(raw, 'page') !== requestedPage) throw taskFields.invalid('页码与请求不符');
-  if (!Array.isArray(raw.items)) throw taskFields.invalid('items 不是数组');
+  const raw = requireRecord(value, uiText('boards.boardTasks'));
+  if (taskFields.count(raw, 'page') !== requestedPage)
+    throw taskFields.invalid(uiText('boards.pageMismatch'));
+  if (!Array.isArray(raw.items)) throw taskFields.invalid(uiText('common.invalidItems'));
   return {
     page: requestedPage,
     total: taskFields.count(raw, 'total'),
     hasNext: taskFields.boolean(raw, 'hasNext'),
     items: raw.items.map((value, index) => {
       const path = `items[${index}]`;
-      const task = requireRecord(value, '看板任务', path);
+      const task = requireRecord(value, uiText('boards.boardTasks'), path);
       if (task.boardId !== boardId || (listId && task.listId !== listId)) {
-        throw taskFields.invalid(`${path} 不属于请求的看板或列`);
+        throw taskFields.invalid(uiText('boards.boardOrColumnMismatch', { value: path }));
       }
       return {
         id: taskFields.string(task, 'id', `${path}.id`),
@@ -222,7 +226,7 @@ function parseTaskPage(
 function parseLabels(value: unknown, fields: ReturnType<typeof fieldsFor>, path: string): string[] {
   if (value == null) return [];
   if (!Array.isArray(value) || !value.every((label) => typeof label === 'string')) {
-    throw fields.invalid(`${path} 不是字符串数组`);
+    throw fields.invalid(uiText('boards.invalidStringArray', { value: path }));
   }
   // Existing tasks can contain empty or repeated labels because write DTOs accept any string.
   return [...new Set(value.filter((label) => label.trim()))];
@@ -278,7 +282,7 @@ export async function searchBoardTasks(
 export async function readBoardMilestones(token: string, boardId: string, signal: AbortSignal) {
   const milestones = new Map<string, Pick<Milestone, 'id' | 'name'>>();
   for (let page = 1; ; page += 1) {
-    if (signal.aborted) throw new HttpError('aborted', '请求已取消');
+    if (signal.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
     const query = new URLSearchParams({ boardId, page: String(page), pageSize: '100' });
     const value = await httpRequest({
       method: 'GET',
@@ -286,16 +290,17 @@ export async function readBoardMilestones(token: string, boardId: string, signal
       accessToken: token,
       signal,
     });
-    const raw = requireRecord(value, '看板里程碑');
+    const raw = requireRecord(value, uiText('boards.boardMilestones'));
     if (milestoneFields.count(raw, 'page') !== page)
-      throw milestoneFields.invalid('页码与请求不符');
-    if (!Array.isArray(raw.items)) throw milestoneFields.invalid('items 不是数组');
+      throw milestoneFields.invalid(uiText('boards.pageMismatch'));
+    if (!Array.isArray(raw.items)) throw milestoneFields.invalid(uiText('common.invalidItems'));
     for (const [index, value] of raw.items.entries()) {
       const path = `items[${index}]`;
-      const item = requireRecord(value, '看板里程碑', path);
+      const item = requireRecord(value, uiText('boards.boardMilestones'), path);
       const id = parseBoardTaskId(milestoneFields.string(item, 'id', `${path}.id`));
-      if (!id) throw milestoneFields.invalid(`${path}.id 不是 UUID`);
-      if (item.boardId !== boardId) throw milestoneFields.invalid(`${path}.boardId 与请求不符`);
+      if (!id) throw milestoneFields.invalid(uiText('boards.invalidUuid', { value: path }));
+      if (item.boardId !== boardId)
+        throw milestoneFields.invalid(uiText('boards.itemBoardMismatch', { value: path }));
       const name = milestoneFields.string(item, 'name', `${path}.name`);
       milestones.set(id, { id, name });
     }

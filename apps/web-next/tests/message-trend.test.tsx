@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import type { DashboardMessageTrend, MessageTrendWindow } from '@agent-chamber/shared';
 import { MessageTrendPanel } from '../src/scenes/overview/MessageTrendPanel';
 import { ComparisonChart } from '../src/ui';
+import { LanguageProvider } from '../src/i18n/client';
+import en from '../src/i18n/messages/en.json';
 import { fetchMessageTrend, parseMessageTrend } from '../src/lib/message-trend';
 
 const mockAuth = {
@@ -55,6 +57,26 @@ describe('话题发言趋势', () => {
       { ...valid, offset: 1 },
     ])
       expect(() => parseMessageTrend(invalid, '7d', 0)).toThrow();
+  });
+  it('uses the same localized counts for the chart and screen readers', async () => {
+    const trend = sample();
+    trend.buckets[trend.buckets.length - 1] = {
+      ...trend.buckets[trend.buckets.length - 1],
+      agent: 1,
+      human: 1234,
+    };
+    fetchTrend.mockResolvedValueOnce(trend);
+    render(
+      <LanguageProvider locale="en" messages={en}>
+        <MessageTrendPanel />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByRole('slider')).toHaveAttribute(
+      'aria-valuetext',
+      expect.stringContaining('Agent 1, Human 1,234'),
+    );
+    expect(screen.getByText('Agent 1')).toBeInTheDocument();
+    expect(screen.getByText('Human 1,234')).toBeInTheDocument();
   });
   it('supports keyboard and pointer reading with two distinct series even when values match', () => {
     render(

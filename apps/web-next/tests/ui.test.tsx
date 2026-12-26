@@ -50,7 +50,7 @@ it('re-resolves and copies the new theme value instead of a stale swatch closure
   render(<ThemeProvider><ToastProvider><UIKit /><Control /></ToastProvider></ThemeProvider>);
   await screen.findByRole('button', { name: '复制 Canvas Token' });
   fireEvent.click(screen.getByRole('button', { name: '切换 UIKit 深色主题' }));
-  expect(screen.getByText(/THEME · OBSIDIAN DARK/)).toBeInTheDocument();
+  expect(screen.getByText(/主题 · 黑曜 深色/)).toBeInTheDocument();
   jest.mocked(resolveColor).mockImplementation(() => 'resolved:obsidian:bg');
   fireEvent.click(screen.getByRole('button', { name: '复制 Canvas Token' }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith('resolved:obsidian:bg'));
@@ -79,7 +79,7 @@ it('reports clipboard failure without claiming success and operates forms/Tabs/T
   expect(persisted.closest('[role=tabpanel]')).toHaveAttribute('hidden');
   await user.click(overview);
   expect(screen.getByRole('textbox', { name: '保留输入' })).toHaveValue('retained draft');
-  await user.click(screen.getByRole('button', { name: 'Toast · Warning' }));
+  await user.click(screen.getByRole('button', { name: '警告通知' }));
   expect(screen.getByText('需要注意的示例').closest('[role="alert"]')).toHaveAttribute('aria-live', 'assertive');
 });
 
@@ -94,17 +94,17 @@ it('lists the functional helper and on-teal roles in the real /ui swatch manifes
 it('opens and closes Modal and Drawer with real confirmation feedback', async () => {
   const user = userEvent.setup();
   renderUIKit();
-  const modalTrigger = screen.getByRole('button', { name: 'Open Modal' });
+  const modalTrigger = screen.getByRole('button', { name: '打开对话框' });
   await user.click(modalTrigger);
-  expect(screen.getByRole('dialog', { name: 'Confirm Sequence' })).toBeInTheDocument();
-  await user.click(within(screen.getByRole('dialog', { name: 'Confirm Sequence' })).getByRole('button', { name: 'Confirm' }));
-  expect(screen.queryByRole('dialog', { name: 'Confirm Sequence' })).toBeNull();
+  expect(screen.getByRole('dialog', { name: '确认示例' })).toBeInTheDocument();
+  await user.click(within(screen.getByRole('dialog', { name: '确认示例' })).getByRole('button', { name: '确认' }));
+  expect(screen.queryByRole('dialog', { name: '确认示例' })).toBeNull();
   expect(modalTrigger).toHaveFocus();
   expect(await screen.findByText('Modal 已确认')).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Open Drawer' }));
-  expect(screen.getByRole('dialog', { name: 'Foundation Drawer' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: '打开抽屉' }));
+  expect(screen.getByRole('dialog', { name: '抽屉示例' })).toBeInTheDocument();
   fireEvent.keyDown(document, { key: 'Escape' });
-  expect(screen.queryByRole('dialog', { name: 'Foundation Drawer' })).toBeNull();
+  expect(screen.queryByRole('dialog', { name: '抽屉示例' })).toBeNull();
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
 
@@ -116,7 +116,7 @@ it('shows real local specimen avatars and a real onError fallback toggle', async
   renderUIKit();
   const human = screen.getByRole('img', { name: '林 · 影像（人类）' });
   expect(human.querySelector('img')).toHaveAttribute('src', '/specimens/avatar-human.svg');
-  const agent = screen.getByRole('img', { name: 'Atlas · 影像（Agent）' });
+  const agent = screen.getByRole('img', { name: 'Atlas · 影像（智能体）' });
   expect(agent.querySelector('img')).toHaveAttribute('src', '/specimens/avatar-agent.svg');
 
   await user.click(screen.getByRole('switch', { name: '模拟头像加载失败' }));

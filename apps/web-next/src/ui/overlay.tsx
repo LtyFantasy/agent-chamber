@@ -1,4 +1,5 @@
 'use client';
+import { useUiText } from '../i18n/client';
 import { createPortal } from 'react-dom';
 import { useRef, type ReactNode } from 'react';
 import { useVisualViewport } from '../lib/use-visual-viewport';
@@ -24,6 +25,7 @@ export interface DrawerProps extends OverlayBaseProps {
 
 /** Shared portal, dialog semantics, backdrop and accessible close action. */
 function OverlayFrame({ open, onClose, title, code, children, className, backdrop, placement, kind }: DrawerProps & { kind: 'modal' | 'drawer' }) {
+  const tr = useUiText();
   const overlay = useOverlay(open, onClose);
   const navigation = kind === 'drawer' && placement === 'left-navigation';
   const frame = useRef<HTMLDivElement>(null);
@@ -37,7 +39,7 @@ function OverlayFrame({ open, onClose, title, code, children, className, backdro
           kind === 'modal' ? 'anim-up w-full max-w-xl max-h-[90dvh]' : 'anim-up h-full w-full max-w-md', className)}>
         <div className={cn('flex items-center justify-between gap-4 border-b border-line shrink-0', navigation ? 'pl-4 pr-2 py-1' : 'px-6 py-4')}>
           <div className="flex items-center gap-3 min-w-0"><span className="w-1.5 h-1.5 bg-teal shrink-0" /><h2 id={overlay.titleId} className="label break-words">{title}</h2>{code && <span className="mono text-caption text-mute">{code}</span>}</div>
-          <IconButton name="close" className={navigation ? 'min-h-11 min-w-11 border-transparent' : undefined} aria-label="关闭对话框" onClick={overlay.dismiss} />
+          <IconButton name="close" className={navigation ? 'min-h-11 min-w-11 border-transparent' : undefined} aria-label={tr('ui.closeDialog')} onClick={overlay.dismiss} />
         </div>
         <div className={navigation ? 'flex flex-1 min-h-0 flex-col overflow-y-auto overscroll-contain' : 'p-6 overflow-y-auto overscroll-contain min-h-0'}>{children}</div>
       </div>

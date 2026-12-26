@@ -22,6 +22,8 @@
  */
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import dynamic from 'next/dynamic';
 import { Component, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
 import type { MemoryBrowserDataSource, ThemePalette } from '@hument/memory-browser';
@@ -43,16 +45,17 @@ const HumentBrowser = dynamic(
 );
 
 function StarMapLoading() {
-  return <div className="grid h-full place-items-center"><Loading label="正在装载星图" /></div>;
+  const tr = useUiText();
+  return <div className="grid h-full place-items-center"><Loading label={tr('memory.loadingGraph')} /></div>;
 }
 
 /** rgba 解析结果转成 Hument 需要的空格分隔 RGB 通道（用于 rgb(var(--c-line) / alpha)）。 */
 function rgbChannels(paint: string): string {
   const match = paint.match(/rgba?\(([^)]+)\)/i);
-  if (!match) throw new Error(`主题色不是可解析的 rgb 值：${paint}`);
+  if (!match) throw new Error(uiText('memory.unreadableThemeColor', { value: paint }));
   const [red, green, blue] = match[1].split(',').map((part) => Number(part.trim()));
   if (![red, green, blue].every((channel) => Number.isFinite(channel))) {
-    throw new Error(`主题色通道不可解析：${paint}`);
+    throw new Error(uiText('memory.unreadableColorChannel', { value: paint }));
   }
   return `${Math.round(red)} ${Math.round(green)} ${Math.round(blue)}`;
 }
@@ -60,7 +63,7 @@ function rgbChannels(paint: string): string {
 /** 取颜色色相（0–360），用于把星云云气绑定到当前主题的强调色。 */
 function hueOf(paint: string): number {
   const match = paint.match(/rgba?\(([^)]+)\)/i);
-  if (!match) throw new Error(`主题色不是可解析的 rgb 值：${paint}`);
+  if (!match) throw new Error(uiText('memory.unreadableThemeColor', { value: paint }));
   const [red, green, blue] = match[1].split(',').map((part) => Number(part.trim()) / 255);
   const max = Math.max(red, green, blue);
   const min = Math.min(red, green, blue);
@@ -121,13 +124,13 @@ class StarMapBoundary extends Component<{ children: ReactNode }, BoundaryState> 
   static getDerivedStateFromError(error: Error): BoundaryState { return { error }; }
   componentDidCatch(error: Error, info: ErrorInfo) {
     // 星图是可选视图：把错误留在本视口，页面其余部分继续工作。
-    console.error('Memory star map crashed', error, info.componentStack);
+    console.error(uiText('memory.starMapFailed'), error, info.componentStack);
   }
   render() {
     if (!this.state.error) return this.props.children;
     return <div className="grid h-full place-items-center p-6"><ErrorState
-      title="星图渲染失败"
-      description={this.state.error.message || '星空组件在当前浏览器不可用。'}
+      title={uiText('memory.graphRenderFailed')}
+      description={this.state.error.message || uiText('memory.graphBrowserUnsupported')}
       onRetry={() => this.setState({ error: null })}
     /></div>;
   }
@@ -135,15 +138,17 @@ class StarMapBoundary extends Component<{ children: ReactNode }, BoundaryState> 
 
 /** 无权限/无引擎时给出可执行解释，而不是空白画布。 */
 function StarMapUnavailable({ project }: { project: MemoryProject }) {
+  const tr = useUiText();
   const reason = !project.canReadContent
-    ? '当前账号在该项目只有治理元数据权限，星图需要读取记忆正文与来源。'
+    ? tr('memory.graphAccessRestricted')
     : project.engine === 'none'
-      ? '该项目使用本地账本，没有可投影的记忆引擎。'
-      : `记忆引擎当前不可用${project.engineAvailability.reason ? `：${project.engineAvailability.reason}` : '。'}`;
-  return <EmptyState title="星图不可用" description={reason} />;
+      ? tr('memory.localGraphUnavailable')
+      : tr('memory.engineUnavailableReason', { value: project.engineAvailability.reason ? tr('common.colon') + project.engineAvailability.reason : tr('common.period') });
+  return <EmptyState title={tr('memory.graphUnavailable')} description={reason} />;
 }
 
 export default function MemoryStarMap({ project }: { project: MemoryProject }) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { themeRevision } = useTheme();
   const [palette, setPalette] = useState<ThemePalette | null>(null);
@@ -161,7 +166,7 @@ export default function MemoryStarMap({ project }: { project: MemoryProject }) {
   }
 
   // vendor 组件自己在内部 div 上 attachShadow 并注入样式，外部不需要再套一层 Shadow DOM。
-  return <section aria-label={`${project.name} 记忆星图`} className="relative overflow-hidden border border-line">
+  return <section aria-label={tr('memory.graphTitle', { value: project.name })} className="relative overflow-hidden border border-line">
     <div
       data-testid="memory-star-map-host"
       style={{ height: STAR_MAP_HEIGHT, minHeight: '30rem', background: 'var(--color-observatory-void)' }}

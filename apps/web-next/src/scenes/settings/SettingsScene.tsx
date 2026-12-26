@@ -10,20 +10,21 @@
  *   ① Tab 是替换语义（replace），不往历史栈里堆每次切换；
  *   ② 资料更新后必须同时 `updateUser`（header 即时刷新）与保留本地最新投影，不能让两处显示不同名字；
  *   ③ 读失败不得降级成空表单——ErrorState 显式失败并提供重试；
- *   ④ 语言切换不在本页：web-next 没有 i18n，迁过来是死功能。
+ *   ④ 语言切换沿用全站控件，独立于资料请求，不发送账户写入。
  * [关联代码] src/lib/settings-api.ts、src/lib/agent-connect-api.ts — 数据层；
  *           src/scenes/settings/{SettingsProfile,SettingsSecurity,SettingsNotifications,SettingsConnect}.tsx。
  * =============================================================================
  */
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { navigationSequence } from '../../components/shell-navigation';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { readMyProfile, type MyProfile } from '../../lib/settings-api';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
 import { ErrorState, Loading, SectionTitle, Tabs } from '../../ui';
+import LanguageSelect from '../../components/LanguageSelect';
 import SettingsConnect from './SettingsConnect';
 import SettingsNotifications from './SettingsNotifications';
 import SettingsProfile from './SettingsProfile';
@@ -40,6 +41,7 @@ function parseTab(value: string | null): SettingsTab {
 }
 
 export default function SettingsScene() {
+  const tr = useUiText();
   const router = useRouter();
   const searchParams = useSearchParams();
   const tab = parseTab(searchParams.get('tab'));
@@ -61,21 +63,21 @@ export default function SettingsScene() {
 
   return (
     <div className="space-y-6">
-      <SectionTitle seq={navigationSequence('/settings')} title="Settings 个人设置" sub="IDENTITY · SECURITY · NOTIFICATIONS · CONNECT" />
+      <SectionTitle title={tr('nav.settings')} right={<LanguageSelect expanded />} />
       {!profile && state.status === 'error' ? (
         <ErrorState description={state.message} onRetry={retry} />
       ) : !profile ? (
-        <Loading label="正在读取账号资料" />
+        <Loading label={tr('settings.loadingProfile')} />
       ) : (
         <Tabs
-          label="设置分区"
+          label={tr('settings.sections')}
           value={tab}
           onChange={(id) => go(id as SettingsTab)}
           items={[
-            { id: 'profile', label: '资料', content: <SettingsProfile profile={profile} onUpdated={onProfileUpdated} /> },
-            { id: 'security', label: '安全', content: <SettingsSecurity /> },
-            { id: 'notifications', label: '通知', content: <SettingsNotifications /> },
-            { id: 'connect', label: 'Agent 接入', content: <SettingsConnect /> },
+            { id: 'profile', label: tr('settings.profileTab'), content: <SettingsProfile profile={profile} onUpdated={onProfileUpdated} /> },
+            { id: 'security', label: tr('settings.securityTab'), content: <SettingsSecurity /> },
+            { id: 'notifications', label: tr('common.notifications'), content: <SettingsNotifications /> },
+            { id: 'connect', label: tr('settings.connectTab'), content: <SettingsConnect /> },
           ]}
         />
       )}

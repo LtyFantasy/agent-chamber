@@ -1,27 +1,43 @@
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useState } from 'react';
 import type { RemoteEndpoint, RemoteSession, RemoteSnapshot } from '@agent-chamber/remote-protocol';
 import { Button, Tag } from '../../ui';
 import { receiptLabel, type Commands } from './use-commands';
 
 export const phase = {
-  idle: '空闲',
-  active: '执行中',
-  approval: '待审批',
-  input: '待回答',
-  unknown: '状态未知',
-  unloaded: '未加载',
-  error: '异常',
+  get idle() {
+    return uiText('common.idle');
+  },
+  get active() {
+    return uiText('remote.inProgress');
+  },
+  get approval() {
+    return uiText('common.awaitingApproval');
+  },
+  get input() {
+    return uiText('remote.awaitingAnswer');
+  },
+  get unknown() {
+    return uiText('remote.unknownStatus');
+  },
+  get unloaded() {
+    return uiText('remote.notLoaded');
+  },
+  get error() {
+    return uiText('remote.error');
+  },
 };
 /** The device may be online while the harness only offers a local catalog. */
 export function sessionPhase(s: RemoteSession) {
-  if (s.capabilities.offline) return '设备历史';
+  if (s.capabilities.offline) return uiText('remote.deviceHistory');
   switch (s.capabilities.claude) {
     case 'history':
-      return '只读历史';
+      return uiText('remote.readOnlyHistory');
     case 'waiting':
-      return '等待电脑';
+      return uiText('remote.waitingForComputer');
     case 'catalog':
-      return s.phase === 'unloaded' ? '会话摘要' : phase[s.phase];
+      return s.phase === 'unloaded' ? uiText('remote.sessionSummary') : phase[s.phase];
     default:
       return phase[s.phase];
   }
@@ -51,7 +67,7 @@ export function project(device: RemoteEndpoint, session: RemoteSession) {
   );
 }
 export const time = (date: string) =>
-  new Date(date).toLocaleString('zh-CN', {
+  new Date(date).toLocaleString(uiLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -83,6 +99,7 @@ export function Receipt({
   id: string;
   snapshot?: RemoteSnapshot;
 }) {
+  const tr = useUiText();
   const op = commands.operations[id];
   if (!op) return null;
   const state = op.result.state;
@@ -110,18 +127,18 @@ export function Receipt({
       (last && last.commandId !== op.request.commandId && last.commandId !== op.previousCompactId));
   return (
     <div className="flex flex-wrap gap-2 items-center text-body-small [overflow-wrap:anywhere]">
-      {historical && <Tag tone="line">之前的压缩</Tag>}
+      {historical && <Tag tone="line">{tr('remote.previousCompaction')}</Tag>}
       <span role="status">{label}</span>
       {state === 'unknown' && (
         <Button size="sm" onClick={() => commands.check(id)}>
-          查询回执
+          {tr('remote.checkReceipt')}
         </Button>
       )}
       {state !== 'pending' &&
         !(state === 'accepted' && op.request.action.kind === 'compact') &&
         (op.request.action.kind !== 'open' || op.request.action.resume) && (
           <Button size="sm" variant="ghost" onClick={() => commands.dismiss(id)}>
-            {state === 'unknown' ? '已核对，关闭提示' : '关闭提示'}
+            {state === 'unknown' ? tr('remote.verifiedDismiss') : tr('remote.dismiss')}
           </Button>
         )}
     </div>

@@ -32,6 +32,7 @@
  * =============================================================================
  */
 
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { DOC_TYPE_DIAGRAM, type DocDetail } from '@agent-chamber/shared';
 import { useAuth } from '../../components/auth/AuthProvider';
@@ -43,6 +44,7 @@ import {
   readFullDocContent,
 } from '../../lib/docs-api';
 import { type DocBrowseQuery } from '../../lib/docs-routes';
+import { useUiLocale } from '../../i18n/client';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
 import { Button, Drawer, ErrorState, Skeleton, Tag, useToast } from '../../ui';
 import type { DocNavigationGuard } from './DocEditor';
@@ -103,13 +105,14 @@ function MarkdownBody({
   onHashResolved: (staleSection: boolean) => void;
   guard: DocNavigationGuard;
 }) {
+  const tr = useUiText();
   const body = useRef<HTMLDivElement>(null);
   useDocSections(body, title, doc, content, flags, onOutline, onHashResolved);
   return content.trim() ? (
     <DocMarkdown doc={doc} query={query} bodyRef={body} content={content} guard={guard} />
   ) : (
     <div ref={body} className="text-body-small text-ink2">
-      此文档暂无正文。
+      {tr('docs.emptyDocument')}
     </div>
   );
 }
@@ -117,6 +120,7 @@ function MarkdownBody({
 const noFlags: ReadonlyMap<number, boolean> = new Map();
 
 function CopyMarkdown({ docId }: { docId: string }) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   const [copying, setCopying] = useState(false);
@@ -130,9 +134,9 @@ function CopyMarkdown({ docId }: { docId: string }) {
         readFullDocContent(docId, token, new AbortController().signal),
       );
       await navigator.clipboard.writeText(full.content);
-      toast('已复制完整 Markdown 原文。', 'success');
+      toast(tr('docs.markdownCopied'), 'success');
     } catch {
-      toast('复制 Markdown 失败，请检查读取权限与剪贴板权限后重试。', 'error');
+      toast(tr('docs.markdownCopyFailed'), 'error');
     } finally {
       setCopying(false);
     }
@@ -143,10 +147,10 @@ function CopyMarkdown({ docId }: { docId: string }) {
       size="sm"
       icon="copy"
       loading={copying}
-      loadingLabel="正在复制"
+      loadingLabel={tr('common.copyPending')}
       onClick={() => void copy()}
     >
-      复制 Markdown
+      {tr('docs.copyMarkdown')}
     </Button>
   );
 }
@@ -186,11 +190,16 @@ export function DocReader({
   revision: number;
   guard: DocNavigationGuard;
 }) {
+  const tr = useUiText();
   const diagram = doc.docType === DOC_TYPE_DIAGRAM;
+  const locale = useUiLocale();
+  const diagramLanguage = diagram && locale === 'zh-CN' ? 'zh-CN' : 'en';
   const read = useCallback(
     (token: string, signal: AbortSignal) =>
-      diagram ? readDiagramSnapshot(doc, token, signal) : readDocContent(doc, token, signal),
-    [doc, diagram],
+      diagram
+        ? readDiagramSnapshot(doc, token, signal, diagramLanguage)
+        : readDocContent(doc, token, signal),
+    [doc, diagram, diagramLanguage],
   );
   const { state, retry } = useAuthenticatedRead(read, revision);
   const repeated = useMemo(() => (diagram ? [] : getRepeatedHeadingPositions(doc)), [diagram, doc]);
@@ -227,7 +236,9 @@ export function DocReader({
         <header className="mb-4 space-y-2 border-b border-line pb-4 sm:mb-5 sm:space-y-3 sm:pb-6">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             {doc.docType && (
-              <Tag tone={diagram ? 'teal' : 'line'}>{diagram ? '图文档' : doc.docType}</Tag>
+              <Tag tone={diagram ? 'teal' : 'line'}>
+                {diagram ? tr('docs.diagram') : doc.docType}
+              </Tag>
             )}
             <span className="mono break-all text-caption text-ink2">{doc.path}</span>
           </div>
@@ -240,7 +251,7 @@ export function DocReader({
           </h2>
           {staleSection && (
             <p role="status" className="border-l border-teal pl-3 text-body-small text-ink2">
-              该段落可能已更新，已打开文档
+              {tr('docs.sectionChanged')}
             </p>
           )}
           {doc.summary && <p className="break-words text-body text-ink2">{doc.summary}</p>}
@@ -248,40 +259,36 @@ export function DocReader({
             {!diagram && <CopyMarkdown docId={doc.id} />}
             {canWrite && (doc.source ?? 'native') === 'native' && !diagram && (
               <Button size="sm" icon="file" onClick={onEdit}>
-                编辑
+                {tr('common.edit')}
               </Button>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-caption text-ink2">
             {doc.updatedAt && (
               <span>
-                更新于 <DocDate value={doc.updatedAt} time />
+                {tr('common.updatedAt')} <DocDate value={doc.updatedAt} time />
               </span>
             )}
-            {doc.source && doc.source !== 'native' && <Tag>只读镜像</Tag>}
+            {doc.source && doc.source !== 'native' && <Tag>{tr('docs.readOnlyMirrorBadge')}</Tag>}
             {doc.tags?.map((tag) => (
               <Tag key={tag} className="max-w-full whitespace-normal break-all">
                 {tag}
               </Tag>
             ))}
           </div>
-          {diagram && (
-            <p className="text-caption text-ink2">
-              图文档由 Diagram 工具维护，工作台仅提供快照阅读。
-            </p>
-          )}
+          {diagram && <p className="text-caption text-ink2">{tr('docs.diagramSnapshotOnly')}</p>}
           {!diagram && (doc.source ?? 'native') !== 'native' && (
             <p className="text-caption text-ink2">
-              来源 {doc.source} 的镜像文档只读；可复制 Markdown，但不能在此覆盖。
+              {tr('docs.mirrorCopyOnly', { value: doc.source })}
             </p>
           )}
         </header>
         {state.status === 'loading' && (
-          <Skeleton label={diagram ? '正在读取图文档' : '正在读取正文'} />
+          <Skeleton label={diagram ? tr('docs.loadingDiagram') : tr('docs.loadingContent')} />
         )}
         {state.status === 'error' && (
           <ErrorState
-            title={diagram ? '图文档读取失败' : '正文读取失败'}
+            title={diagram ? tr('docs.diagramFailed') : tr('docs.contentFailed')}
             description={state.message}
             onRetry={retry}
           />
@@ -304,7 +311,7 @@ export function DocReader({
       </article>
       {showInformation && (
         <aside
-          aria-label="文档信息"
+          aria-label={tr('docs.documentInfo')}
           className="sticky top-4 max-h-[calc(100dvh-var(--spacing-header)-2rem)] min-w-0 self-start overflow-y-auto"
         >
           <DocInformation doc={doc} query={query} positions={positions} revision={revision} />
@@ -313,7 +320,7 @@ export function DocReader({
       <Drawer
         open={!showInformation && informationOpen}
         onClose={closeInformation}
-        title="文档信息"
+        title={tr('docs.documentInfo')}
         backdrop="context"
       >
         <DocInformation

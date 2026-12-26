@@ -1,5 +1,7 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Fragment, useCallback, useRef, useState } from 'react';
@@ -34,11 +36,29 @@ interface RoomProps {
   initialMessageId?: string;
 }
 type RoomUser = NonNullable<ReturnType<typeof useAuth>['user']>;
-const ROOM_MISSING = '话题不存在或无法访问。';
+const roomMissing = () => uiText('topics.unavailable');
 /** 各宽度共用同一组触发器，抽屉打开期间跨断点也能归还焦点。 */
 const ROOM_DRAWERS = [
-  { id: 'channels', icon: 'list', label: '频道', action: '切换频道' },
-  { id: 'members', icon: 'users', label: '成员', action: '查看成员' },
+  {
+    id: 'channels',
+    icon: 'list',
+    get label() {
+      return uiText('topics.channel');
+    },
+    get action() {
+      return uiText('topics.switchChannel');
+    },
+  },
+  {
+    id: 'members',
+    icon: 'users',
+    get label() {
+      return uiText('common.membersLabel');
+    },
+    get action() {
+      return uiText('topics.viewMembers');
+    },
+  },
 ] as const;
 
 function useChannelRail(revision: number) {
@@ -64,6 +84,7 @@ function ChannelRail({
   rail: ReturnType<typeof useChannelRail>;
   onNavigate?: () => void;
 }) {
+  const tr = useUiText();
   const { channels, unread } = rail;
   const rows = channels.state.status === 'ready' ? channels.state.data.items : [];
   const counts = new Map(
@@ -94,7 +115,7 @@ function ChannelRail({
         {count !== undefined && (
           <span
             className="shrink-0 font-mono text-caption text-teal-d"
-            aria-label={count + ' 条未读'}
+            aria-label={tr('topics.unreadCount', { value: count })}
           >
             {count}
           </span>
@@ -103,13 +124,15 @@ function ChannelRail({
     );
   }
   return (
-    <nav aria-label="参与的频道" className="space-y-1">
+    <nav aria-label={tr('topics.joinedChannels')} className="space-y-1">
       {channel(room.id, room.title)}
       {rows.filter((row) => row.id !== room.id).map((row) => channel(row.id, row.title))}
-      {channels.state.status === 'loading' && <Loading variant="shimmer" label="读取频道" />}
+      {channels.state.status === 'loading' && (
+        <Loading variant="shimmer" label={tr('topics.loadChannels')} />
+      )}
       {channels.state.status === 'error' && (
         <Button size="sm" onClick={channels.retry}>
-          重试频道列表
+          {tr('topics.retryChannels')}
         </Button>
       )}
       {channels.state.status === 'ready' && channels.state.data.hasNext && (
@@ -117,7 +140,7 @@ function ChannelRail({
           href={topicDirectoryHref({ view: 'mine', q: '', page: 1 })}
           className="inline-block px-2 py-2 text-caption text-teal-d hover:underline"
         >
-          查看全部参与频道
+          {tr('topics.viewJoinedChannels')}
         </Link>
       )}
     </nav>
@@ -135,6 +158,7 @@ function RoomSession({
   initialMessageId?: string;
   user: RoomUser;
 }) {
+  const tr = useUiText();
   const [room, setRoom] = useState(initialRoom);
   const router = useRouter();
   const [drawer, setDrawer] = useState<(typeof ROOM_DRAWERS)[number]['id'] | null>(null);
@@ -200,7 +224,7 @@ function RoomSession({
       lastMarked.current = id;
       setUnreadRevision((rev) => rev + 1);
     } catch (error) {
-      setMarkFailure(roomError(error, '标记已读失败，可再试一次。'));
+      setMarkFailure(roomError(error, tr('topics.markReadFailed')));
     } finally {
       markPending.current = false;
     }
@@ -216,7 +240,7 @@ function RoomSession({
       await refreshRoom();
       setUnreadRevision((rev) => rev + 1);
     } catch (error) {
-      setJoinFailure(roomError(error, '加入频道失败，可再试一次。'));
+      setJoinFailure(roomError(error, tr('topics.joinChannelFailed')));
     } finally {
       joinPending.current = false;
       setJoining(false);
@@ -243,20 +267,27 @@ function RoomSession({
     return (
       <section className="space-y-4">
         <div className="flex items-center gap-3">
-          <PageBack href={topicDirectoryHref(directoryQuery)} label="返回频道目录" />
-          <h1 className="font-display text-title text-ink">话题会话</h1>
+          <PageBack
+            href={topicDirectoryHref(directoryQuery)}
+            label={tr('topics.backToDirectory')}
+          />
+          <h1 className="font-display text-title text-ink">{tr('topics.topicChat')}</h1>
         </div>
-        <ErrorState title="无法打开话题" description={ROOM_MISSING} onRetry={feed.retryFailed} />
+        <ErrorState
+          title={tr('topics.cannotOpenTopic')}
+          description={roomMissing()}
+          onRetry={feed.retryFailed}
+        />
       </section>
     );
 
   return (
     <section
-      aria-label="话题会话"
+      aria-label={tr('topics.topicChat')}
       className="flex h-[calc(100dvh-var(--spacing-header)-3rem)] min-h-80 min-w-0 flex-col gap-3 sm:h-[calc(100dvh-var(--spacing-header)-4rem)] sm:gap-4"
     >
       <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 sm:gap-3">
-        <PageBack href={topicDirectoryHref(directoryQuery)} label="返回频道目录" />
+        <PageBack href={topicDirectoryHref(directoryQuery)} label={tr('topics.backToDirectory')} />
         <div className="min-w-0 flex-1">
           <h1
             title={room.title}
@@ -298,7 +329,7 @@ function RoomSession({
       </div>
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-1">
         <Panel
-          aria-label="消息与发言"
+          aria-label={tr('topics.messagesAndComposer')}
           className="relative min-h-0 min-w-0"
           bodyClass="flex h-full min-h-0 min-w-0 flex-col p-0"
         >
@@ -308,19 +339,22 @@ function RoomSession({
                 <Button
                   size="sm"
                   variant="ghost"
-                  aria-label="查看未读"
+                  aria-label={tr('topics.viewUnread')}
                   icon="arrow"
                   disabled={!!feed.activity}
                   onClick={revealUnread}
                 >
-                  {summary.count} 条未读{summary.mentionsOnly ? ' · 提及我' : ''}
+                  {tr('topics.unreadWithMention', {
+                    value: summary.count,
+                    value2: summary.mentionsOnly ? tr('topics.mentionedMe') : '',
+                  })}
                 </Button>
               ) : unreadState.state.status === 'error' ? (
                 <Button size="sm" variant="ghost" onClick={unreadState.retry}>
-                  重试未读摘要
+                  {tr('topics.retryUnreadSummary')}
                 </Button>
               ) : (
-                <span className="text-caption text-mute">消息记录</span>
+                <span className="text-caption text-mute">{tr('topics.messageHistory')}</span>
               )}
               <Button
                 size="sm"
@@ -329,7 +363,7 @@ function RoomSession({
                 className="[&>span]:text-step-12 [&>span]:tracking-normal"
                 onClick={() => void mark(visibleMessageId(feed.viewport.current))}
               >
-                标记可见为已读
+                {tr('topics.markVisibleRead')}
               </Button>
               {markFailure && (
                 <p role="alert" className="basis-full text-caption text-rose">
@@ -343,7 +377,7 @@ function RoomSession({
             tabIndex={0}
             role="log"
             aria-live="off"
-            aria-label="消息记录"
+            aria-label={tr('topics.messageHistory')}
             onScroll={feed.clearPendingAtBottom}
             className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 [overflow-anchor:none] sm:px-5"
           >
@@ -357,23 +391,23 @@ function RoomSession({
                   disabled={!!feed.activity && feed.activity !== 'history'}
                   onClick={() => void feed.load('history')}
                 >
-                  加载更早消息
+                  {tr('topics.loadEarlier')}
                 </Button>
               </div>
             )}
             {!feed.window && !feed.error && !feed.anchorMissing && (
               <div className="grid h-full place-items-center">
-                <Loading label="读取消息" />
+                <Loading label={tr('topics.loadMessages')} />
               </div>
             )}
             {feed.anchorMissing && (
               <div className="pt-3">
                 <EmptyState
-                  title="消息不存在或已删除"
-                  description="这条消息不在当前话题中，或已经被删除。可以打开最新消息继续阅读。"
+                  title={tr('topics.messageMissing')}
+                  description={tr('topics.messageMissingHint')}
                   action={
                     <Button size="sm" icon="arrow" onClick={openLatest}>
-                      打开最新消息
+                      {tr('topics.openLatest')}
                     </Button>
                   }
                 />
@@ -382,14 +416,17 @@ function RoomSession({
             {feed.error && (
               <div className="pt-3">
                 <ErrorState
-                  title="消息读取失败"
+                  title={tr('topics.messageLoadFailed')}
                   description={feed.error}
                   onRetry={feed.retryFailed}
                 />
               </div>
             )}
             {feed.window && !messages.length && (
-              <EmptyState title="还没有消息" description="可以在这里发起讨论。" />
+              <EmptyState
+                title={tr('topics.noMessages')}
+                description={tr('topics.startDiscussion')}
+              />
             )}
             {messages.map((message, index) => {
               const previous = messages[index - 1];
@@ -432,7 +469,7 @@ function RoomSession({
                   onClick={() => void feed.load('newer')}
                   loading={feed.activity === 'newer'}
                 >
-                  加载后续消息
+                  {tr('topics.loadLater')}
                 </Button>
               </div>
             )}
@@ -441,13 +478,18 @@ function RoomSession({
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line bg-paper/90 px-3 py-1">
               <span role="status" className="text-caption text-teal-d">
                 {feed.connectionLost
-                  ? '消息更新暂不可用'
+                  ? tr('topics.updatesUnavailable')
                   : feed.window?.pending
-                    ? feed.window.pending + ' 条新消息'
-                    : '还有较新的消息'}
+                    ? tr('topics.newMessageCount', { value: feed.window.pending })
+                    : tr('topics.moreRecentMessages')}
               </span>
-              <Button size="sm" variant="ghost" aria-label="跳到最新" onClick={openLatest}>
-                跳到最新
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={tr('topics.jumpLatest')}
+                onClick={openLatest}
+              >
+                {tr('topics.jumpLatest')}
               </Button>
             </div>
           )}
@@ -462,9 +504,9 @@ function RoomSession({
             <div className="shrink-0 border-t border-line bg-paper/90 p-3 text-body-small text-mute">
               {needsJoin && writable ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>接受邀请后可以发送消息。</span>
+                  <span>{tr('topics.acceptToSend')}</span>
                   <Button size="sm" variant="primary" loading={joining} onClick={() => void join()}>
-                    加入频道
+                    {tr('topics.joinChannel')}
                   </Button>
                   {joinFailure && (
                     <p role="alert" className="basis-full text-rose">
@@ -473,7 +515,7 @@ function RoomSession({
                   )}
                 </div>
               ) : (
-                '当前频道仅供阅读。'
+                tr('topics.readOnlyChannel')
               )}
             </div>
           )}
@@ -488,7 +530,11 @@ function RoomSession({
           refreshMessages={() => void feed.poll()}
         />
       </div>
-      <Drawer open={drawer === 'channels'} onClose={() => setDrawer(null)} title="频道列表">
+      <Drawer
+        open={drawer === 'channels'}
+        onClose={() => setDrawer(null)}
+        title={tr('topics.channelList')}
+      >
         <ChannelRail
           room={room}
           query={directoryQuery}
@@ -508,12 +554,13 @@ function RoomSession({
  * 搜索深链只定位，不自动已读；消息级 404/200 缺目标提供「打开最新消息」，并清除 URL message 后重建 latest。
  */
 export default function TopicRoom({ topicId, directoryQuery, initialMessageId }: RoomProps) {
+  const tr = useUiText();
   const { status, user } = useAuth();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readRoom(topicId, token, signal),
     [topicId],
   );
-  const room = useAuthenticatedRead(read, 0, ROOM_MISSING);
+  const room = useAuthenticatedRead(read, 0, roomMissing());
   if (status === 'authenticated' && user && room.state.status === 'ready') {
     return (
       <RoomSession
@@ -528,14 +575,18 @@ export default function TopicRoom({ topicId, directoryQuery, initialMessageId }:
   return (
     <section className="space-y-4">
       <div className="flex items-center gap-3">
-        <PageBack href={topicDirectoryHref(directoryQuery)} label="返回频道目录" />
-        <h1 className="font-display text-title text-ink">话题会话</h1>
+        <PageBack href={topicDirectoryHref(directoryQuery)} label={tr('topics.backToDirectory')} />
+        <h1 className="font-display text-title text-ink">{tr('topics.topicChat')}</h1>
       </div>
       {room.state.status === 'error' ? (
-        <ErrorState title="无法打开话题" description={room.state.message} onRetry={room.retry} />
+        <ErrorState
+          title={tr('topics.cannotOpenTopic')}
+          description={room.state.message}
+          onRetry={room.retry}
+        />
       ) : (
         <Panel>
-          <Loading label="读取话题" />
+          <Loading label={tr('topics.loadTopic')} />
         </Panel>
       )}
     </section>

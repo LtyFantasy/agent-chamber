@@ -16,9 +16,9 @@
  */
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { navigationSequence } from '../../components/shell-navigation';
 import { useAuth } from '../../components/auth/AuthProvider';
 import {
   activityState, apiState, opsHref, parseOpsSearchParams,
@@ -30,6 +30,7 @@ import OpsApi from './OpsApi';
 import OpsStatus from './OpsStatus';
 
 export default function OpsScene() {
+  const tr = useUiText();
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
@@ -44,20 +45,20 @@ export default function OpsScene() {
 
   return (
     <div className="space-y-6">
-      <SectionTitle seq={navigationSequence('/ops')} title="Monitor 运维监控" sub="OPERATIONS" />
+      <SectionTitle title={tr('nav.monitoring')} />
       <Tabs
-        label="运维视图"
+        label={tr('ops.monitoringView')}
         value={state.tab}
         onChange={(id) => navigate({ ...state, tab: id as OpsTab }, 'push')}
         items={[
           {
             id: 'status',
-            label: '运行状态',
+            label: tr('ops.systemStatus'),
             content: <OpsStatus admin={admin} />,
           },
           {
             id: 'activity',
-            label: '活动日志',
+            label: tr('nav.activityLog'),
             content: (
               <OpsActivity
                 filter={state.activity}
@@ -68,7 +69,7 @@ export default function OpsScene() {
           },
           {
             id: 'api',
-            label: 'API 用量',
+            label: tr('ops.apiUsage'),
             content: (
               <OpsApi
                 admin={admin}

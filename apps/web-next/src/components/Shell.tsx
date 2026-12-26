@@ -21,6 +21,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { useUiText } from '../i18n/client';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -44,6 +45,7 @@ import {
   ShellSearchInputContext,
   type ShellSearchNavigateDetail,
 } from './shell-search-context';
+import LanguageSelect from './LanguageSelect';
 import ThemeSwitcher from './ThemeSwitcher';
 import { NAV_ITEMS } from './shell-navigation';
 
@@ -66,6 +68,7 @@ function Navigation({
   badgeEnabled: boolean;
   collapsed?: boolean;
 }) {
+  const tr = useUiText();
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
   const flyout = useRef<HTMLDivElement>(null);
 
@@ -105,10 +108,10 @@ function Navigation({
 
   return (
     <nav
-      aria-label="主导航"
+      aria-label={tr('components.mainNavigation')}
       className={cn('flex shrink-0 flex-col gap-0.5 lg:grow', onNavigate && 'stagger')}
     >
-      {NAV_ITEMS.map((item, index) => {
+      {NAV_ITEMS.map((item) => {
         const active = activeItem(pathname, item.href);
         const show = collapsed && anchor?.dataset.destination === item.href;
         const reviews = badgeEnabled && item.href === '/experiences';
@@ -139,8 +142,8 @@ function Navigation({
               aria-current={active ? 'page' : undefined}
               onClick={onNavigate}
               className={cn(
-                'group relative flex items-center gap-4 max-sm:min-h-11 lg:min-h-11 lg:flex-1 text-left cursor-pointer transition-colors',
-                collapsed ? 'justify-center' : 'pl-4 pr-2 py-2.5 lg:py-1.5',
+                'group relative flex items-center gap-3 min-h-11 lg:flex-1 text-left cursor-pointer transition-colors',
+                collapsed ? 'justify-center' : 'pl-3 pr-1 py-2 lg:py-1.5',
                 active ? 'text-ink' : 'text-ink2 hover:text-ink',
               )}
             >
@@ -167,20 +170,15 @@ function Navigation({
                   className="absolute left-1/2 top-1/2 ml-2 -mt-3 hidden size-1.5 rounded-full bg-amber group-has-[[data-review-count]]/entry:block"
                 />
               )}
-              <span className={collapsed ? 'sr-only' : 'relative flex flex-col leading-tight'}>
-                <span className="font-display uppercase tracking-nav text-step-11-5">
-                  {item.label}
-                </span>
-                <span className="text-caption text-ink2 tracking-wider mt-0.5">{item.cn}</span>
+              <span
+                className={
+                  collapsed
+                    ? 'sr-only'
+                    : 'relative min-w-0 text-body-small font-medium leading-snug'
+                }
+              >
+                {tr(item.labelKey)}
               </span>
-              {!collapsed && (
-                <span
-                  aria-hidden="true"
-                  className="relative ml-auto mono text-step-9 text-mute opacity-0 group-hover:opacity-100 transition"
-                >
-                  {String(index + 1).padStart(2, '0')}
-                </span>
-              )}
             </Link>
             {/* The gap is part of the hover target. Keep the badge mounted across width changes. */}
             {(show || reviews) && (
@@ -199,7 +197,7 @@ function Navigation({
                 >
                   {show && (
                     <span aria-hidden="true" className="pr-2 py-1.5 text-body-small text-ink">
-                      {item.cn}
+                      {tr(item.labelKey)}
                     </span>
                   )}
                   {reviews && <ExperienceReviewBadge inline={collapsed} />}
@@ -215,6 +213,7 @@ function Navigation({
 
 /** Animus Shell shows the verified human session and the current navigation position; each page owns its own data and migration state. */
 export default function Shell({ children }: { children: ReactNode }) {
+  const tr = useUiText();
   const pathname = usePathname() ?? '/';
   const router = useRouter();
   const { user, logout } = useAuth();
@@ -235,7 +234,7 @@ export default function Shell({ children }: { children: ReactNode }) {
     try {
       localStorage.setItem(NAVIGATION_KEY, collapsed ? '0' : '1');
     } catch {
-      toast('浏览器无法保存导航偏好，本次切换仍然有效。', 'warning');
+      toast(tr('components.navigationNotSaved'), 'warning');
     }
   };
   const sidebar = useRef<HTMLElement>(null);
@@ -319,7 +318,11 @@ export default function Shell({ children }: { children: ReactNode }) {
   }, [pathname, searchInputRevision]);
   const current = NAV_ITEMS.find((item) => activeItem(pathname, item.href));
   // The component catalog has a direct URL but no position in the workspace menu.
-  const pageName = current?.cn ?? (pathname === '/ui' ? '组件预览' : '未知页面（404）');
+  const pageName = current
+    ? tr(current.labelKey)
+    : pathname === '/ui'
+      ? tr('common.componentPreview')
+      : tr('components.unknownPage');
   // 聊天正文与图片保留原色。
   const remote = activeItem(pathname, '/remote');
 
@@ -327,8 +330,7 @@ export default function Shell({ children }: { children: ReactNode }) {
     if (loggingOut) return;
     setLoggingOut(true);
     const result = await logout();
-    if (!result.remoteRevoked)
-      toast(result.message ?? '本机会话已退出，但远端撤销未确认。', 'warning');
+    if (!result.remoteRevoked) toast(result.message ?? tr('components.localLogoutOnly'), 'warning');
     router.replace(LOGIN_PATH);
   };
 
@@ -356,7 +358,7 @@ export default function Shell({ children }: { children: ReactNode }) {
           </svg>
           <button
             type="button"
-            aria-label="打开主导航"
+            aria-label={tr('components.openNavigation')}
             aria-expanded={drawerOpen}
             aria-controls="mobile-navigation"
             onClick={() => setDrawerOpen(true)}
@@ -367,24 +369,25 @@ export default function Shell({ children }: { children: ReactNode }) {
           <Link
             href="/"
             className="relative flex items-center gap-3 max-[380px]:gap-1 text-ink min-w-0"
-            aria-label="Agent Chamber 总览"
+            aria-label={tr('components.brandOverview')}
           >
             <Logo size={38} animated />
             <span className="w-px h-5 bg-ink/40 hidden sm:block" />
-            <span className="font-display tracking-brand text-step-15 font-normal max-sm:tracking-wider max-sm:text-step-12">
+            <span className="font-display tracking-brand text-step-15 font-normal max-sm:tracking-wider max-sm:text-step-12 max-[430px]:sr-only">
               AGENT CHAMBER
             </span>
           </Link>
           <div className="ml-auto relative flex shrink-0 items-center gap-2 max-[380px]:gap-0 sm:gap-3">
             <Link
               href="/search"
-              aria-label="前往全局搜索"
+              aria-label={tr('components.openSearch')}
               aria-keyshortcuts="Control+K Meta+K"
-              title="全局搜索（Ctrl/Cmd+K）"
+              title={tr('components.searchShortcut')}
               className={iconButtonClassName('hidden sm:grid')}
             >
               <Icon name="search" size={15} />
             </Link>
+            <LanguageSelect />
             <ThemeSwitcher />
             {user && (
               <span className="hidden md:flex items-center gap-2 border-l border-line pl-3">
@@ -397,11 +400,12 @@ export default function Shell({ children }: { children: ReactNode }) {
               size="sm"
               className="whitespace-nowrap max-[380px]:[&>span]:px-2"
               loading={loggingOut}
-              loadingLabel="正在退出"
+              loadingLabel={tr('components.signingOut')}
+              data-chamber-logout=""
               onClick={onLogout}
-              aria-label="退出登录"
+              aria-label={tr('common.signOutLabel')}
             >
-              退出
+              {tr('components.signOut')}
             </Button>
           </div>
         </header>
@@ -420,21 +424,12 @@ export default function Shell({ children }: { children: ReactNode }) {
             <aside
               ref={sidebar}
               id="desktop-navigation"
-              aria-label="工作台侧栏"
+              aria-label={tr('components.workspaceSidebar')}
               className={cn(
                 'flex min-h-0 w-full flex-1 flex-col overflow-y-auto overscroll-y-contain scroll-py-2 pt-5 pb-2 [@media(max-height:48rem)]:pt-2',
-                collapsed ? 'px-3' : 'pl-6 pr-4',
+                collapsed ? 'px-3' : 'pl-4 pr-3',
               )}
             >
-              <div
-                aria-hidden="true"
-                className={cn(
-                  'label text-step-9 text-mute-strong mb-3 shrink-0 [@media(max-height:48rem)]:mb-1.5',
-                  collapsed ? 'text-center' : 'pl-4',
-                )}
-              >
-                {collapsed ? 'Nav' : 'Navigation'}
-              </div>
               <Navigation
                 pathname={pathname}
                 badgeEnabled={desktopNavigation}
@@ -442,14 +437,22 @@ export default function Shell({ children }: { children: ReactNode }) {
               />
             </aside>
             <div
-              className={cn('shrink-0 border-t border-line py-2', collapsed ? 'mx-3' : 'ml-6 mr-4')}
+              className={cn('shrink-0 border-t border-line py-2', collapsed ? 'mx-3' : 'ml-4 mr-3')}
             >
               <button
                 type="button"
                 aria-expanded={!collapsed}
                 aria-controls="desktop-navigation"
-                aria-label={collapsed ? '展开主导航' : '收起主导航'}
-                title={collapsed ? '展开主导航' : '收起主导航'}
+                aria-label={
+                  collapsed
+                    ? tr('components.expandNavigation')
+                    : tr('components.collapseNavigation')
+                }
+                title={
+                  collapsed
+                    ? tr('components.expandNavigation')
+                    : tr('components.collapseNavigation')
+                }
                 onClick={toggleNavigation}
                 className={cn(
                   'flex w-full min-h-11 items-center gap-4 text-caption tracking-wider text-ink2 transition-colors hover:bg-teal/5 hover:text-teal-d cursor-pointer',
@@ -457,7 +460,7 @@ export default function Shell({ children }: { children: ReactNode }) {
                 )}
               >
                 <Icon name={collapsed ? 'arrow' : 'back'} size={19} />
-                {!collapsed && '收起主导航'}
+                {!collapsed && tr('components.collapseNavigation')}
               </button>
             </div>
           </div>
@@ -469,7 +472,7 @@ export default function Shell({ children }: { children: ReactNode }) {
             )}
           >
             <div aria-live="polite" className="sr-only">
-              当前页面：{pageName}
+              {tr('components.currentPage', { value: pageName })}
             </div>
             <div className="px-4 sm:px-6 xl:px-10 py-6 sm:py-8 min-h-full max-w-panel mx-auto has-[[data-remote-detail]]:p-0">
               {children}
@@ -479,8 +482,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         <Drawer
           open={drawerOpen}
           onClose={() => setDrawerOpen(false)}
-          title="主导航"
-          code="NAVIGATION"
+          title={tr('components.mainNavigation')}
         >
           <div id="mobile-navigation">
             <Navigation

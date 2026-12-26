@@ -6,6 +6,7 @@
  * 只挂载展开的目录。每层有自己的请求与分页，自动追页只跟随当前路径。
  * 展开不改路由、不触发离开守卫。换文仍使用工作区捕获的普通链接。
  */
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import type { DocSpaceDetail, DocTreeDoc, DocTreeResponse } from '@agent-chamber/shared';
@@ -104,6 +105,7 @@ function FileLink({
 }
 
 function TreeLevel(props: LevelProps) {
+  const tr = useUiText();
   const { space, prefix, depth, query, target, activeDoc, expanded, toggle, locate, onNavigate } =
     props;
   // 旧链接的两个偏移量仅属于指定层。加载更多时保留已有行，折叠即中止该层读取。
@@ -167,7 +169,7 @@ function TreeLevel(props: LevelProps) {
             setFromStart(true);
           }}
         >
-          从头查看
+          {tr('docs.fromBeginning')}
         </Button>
       )}
       <ul>
@@ -212,22 +214,22 @@ function TreeLevel(props: LevelProps) {
         ))}
       </ul>
       {state.status === 'loading' && (
-        <Skeleton label="正在读取目录" lines={previous.length ? 1 : 2} />
+        <Skeleton label={tr('docs.loadingTree')} lines={previous.length ? 1 : 2} />
       )}
       {state.status === 'error' && (
         <div role="alert" className="space-y-1 p-2 text-caption text-rose">
           <p>{state.message}</p>
           <Button size="sm" onClick={retry}>
-            重试
+            {tr('common.retry')}
           </Button>
         </div>
       )}
       {page && !folders.size && !docs.size && (
-        <p className="p-2 text-body-small text-ink2">此目录没有文档。</p>
+        <p className="p-2 text-body-small text-ink2">{tr('docs.emptyFolder')}</p>
       )}
       {page && !autoLoad && (page.folders.hasMore || page.docs.hasMore) && (
         <Button size="sm" className="w-full" onClick={() => setPrevious(pages)}>
-          加载更多
+          {tr('common.loadMore')}
         </Button>
       )}
     </div>
@@ -235,6 +237,7 @@ function TreeLevel(props: LevelProps) {
 }
 
 export function DocTree(props: TreeProps) {
+  const tr = useUiText();
   const { space, query, activeDoc, revision, onNavigate } = props;
   const storageKey = 'docs:expanded-folders:' + space.id;
   const [expanded, setExpanded] = useState(() => readExpanded(storageKey));
@@ -276,8 +279,8 @@ export function DocTree(props: TreeProps) {
   return (
     <>
       {activeDoc && !located && (
-        <section aria-label="当前文档" className="border-b border-line pb-2">
-          <h3 className="label px-2">当前文档</h3>
+        <section aria-label={tr('docs.currentDocument')} className="border-b border-line pb-2">
+          <h3 className="label px-2">{tr('docs.currentDocument')}</h3>
           <FileLink
             doc={activeDoc}
             current

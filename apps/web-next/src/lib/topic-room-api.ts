@@ -7,6 +7,7 @@
  * [持久踩坑] DELETE-TAIL-CURSOR(删除尾消息游标): 消息窗口末条被删后，after 游标必须换到相邻有效消息。
  *             安全方向：删除成功后由 use-topic-feed.drop 本地移除并重选锚点；详见该文件 Hook。
  */
+import { uiText } from '../i18n/format';
 import {
   ErrorCode,
   ParticipantStatus,
@@ -22,9 +23,9 @@ import {
 import { HttpError, httpReadBlob, httpRequest, isRecord } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const roomFields = fieldsFor('话题详情');
-const messageFields = fieldsFor('话题消息');
-const fileFields = fieldsFor('话题附件');
+const roomFields = fieldsFor(() => uiText('topics.details'));
+const messageFields = fieldsFor(() => uiText('topics.messages'));
+const fileFields = fieldsFor(() => uiText('topics.attachments'));
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const roomPath = (id: string) => '/topics/' + encodeURIComponent(id);
@@ -37,12 +38,13 @@ type RoomMessage = Omit<Message, 'createdAt'> & { createdAt: string };
 export type { RoomDetail, RoomMessage };
 
 function parseParticipant(value: unknown): TopicParticipant {
-  const raw = requireRecord(value, '话题参与者');
+  const raw = requireRecord(value, uiText('topics.participants'));
   const type = raw.participantType;
-  if (type !== 'human' && type !== 'agent') throw roomFields.invalid('参与者身份无法识别');
+  if (type !== 'human' && type !== 'agent')
+    throw roomFields.invalid(uiText('topics.invalidParticipantIdentity'));
   const status = raw.status as ParticipantStatus;
   if (!Object.values(ParticipantStatus).includes(status))
-    throw roomFields.invalid('参与者状态无法识别');
+    throw roomFields.invalid(uiText('topics.invalidParticipantStatus'));
   return {
     participantId: roomFields.string(raw, 'participantId'),
     name: roomFields.string(raw, 'name'),
@@ -60,19 +62,19 @@ export async function readRoom(
   token: string,
   signal: AbortSignal,
 ): Promise<RoomDetail> {
-  if (!uuidPattern.test(topicId)) throw new HttpError('http', '话题不存在或无法访问。', 404);
+  if (!uuidPattern.test(topicId)) throw new HttpError('http', uiText('topics.unavailable'), 404);
   const result = await httpRequest({
     method: 'GET',
     path: roomPath(topicId),
     accessToken: token,
     signal,
   });
-  const raw = requireRecord(result, '话题详情');
+  const raw = requireRecord(result, uiText('topics.details'));
   const status = raw.status as TopicStatus;
   const kind = (raw.kind ?? TopicKind.NORMAL) as TopicKind;
   // 旧部署也可能返回已关闭的圆桌，必须在挂载消息窗口与治理面板之前拒绝。
   if (kind === TopicKind.ROUNDTABLE)
-    throw new HttpError('http', '话题不存在或无法访问。', 404, ErrorCode.TOPIC_NOT_FOUND);
+    throw new HttpError('http', uiText('topics.unavailable'), 404, ErrorCode.TOPIC_NOT_FOUND);
   const visibility =
     raw.visibility ?? (isRecord(raw.settings) ? raw.settings.visibility : undefined);
   if (
@@ -81,7 +83,7 @@ export async function readRoom(
     !Object.values(TopicKind).includes(kind) ||
     !Array.isArray(raw.participants)
   )
-    throw roomFields.invalid('详情与当前话题不匹配');
+    throw roomFields.invalid(uiText('topics.detailsMismatch'));
   // 扩展字段由其消费方校验。这里只校验消息场景自身使用的详情字段。
   return {
     ...(result as TopicDetail),
@@ -96,7 +98,7 @@ export async function readRoom(
 }
 
 function parseAttachment(value: unknown): MessageAttachment {
-  const raw = requireRecord(value, '话题附件');
+  const raw = requireRecord(value, uiText('topics.attachments'));
   return {
     id: fileFields.string(raw, 'id'),
     originalName: fileFields.string(raw, 'originalName'),
@@ -111,7 +113,7 @@ function parseAttachment(value: unknown): MessageAttachment {
 }
 
 function parseMessage(value: unknown, topicId: string): RoomMessage {
-  const raw = requireRecord(value, '话题消息');
+  const raw = requireRecord(value, uiText('topics.messages'));
   const senderType = raw.senderType;
   const createdAt = messageFields.nullableIso(raw, 'createdAt');
   if (
@@ -121,7 +123,7 @@ function parseMessage(value: unknown, topicId: string): RoomMessage {
     !Array.isArray(raw.attachments) ||
     (senderType !== 'human' && senderType !== 'agent' && senderType !== 'system')
   ) {
-    throw messageFields.invalid('消息与当前话题不匹配或缺少呈现字段');
+    throw messageFields.invalid(uiText('topics.invalidMessage'));
   }
   return {
     id: messageFields.string(raw, 'id'),
@@ -164,9 +166,9 @@ export async function readMessages(
       accessToken: token,
       signal,
     }),
-    '话题消息',
+    uiText('topics.messages'),
   );
-  if (!Array.isArray(raw.messages)) throw messageFields.invalid('消息列表不存在');
+  if (!Array.isArray(raw.messages)) throw messageFields.invalid(uiText('topics.missingMessages'));
   return {
     messages: raw.messages.map((value) => parseMessage(value, topicId)),
     hasMore: messageFields.boolean(raw, 'hasMore'),
@@ -181,10 +183,10 @@ export async function readRoomUnread(topicId: string, token: string, signal: Abo
       accessToken: token,
       signal,
     }),
-    '未读消息',
+    uiText('topics.unreadMessages'),
   );
   if (raw.topicId !== topicId || !Array.isArray(raw.messages))
-    throw messageFields.invalid('未读摘要与当前话题不匹配');
+    throw messageFields.invalid(uiText('topics.unreadMismatch'));
   const first = raw.messages[0];
   return {
     count: messageFields.count(raw, 'unreadCount'),
@@ -246,7 +248,12 @@ export async function deleteRoomMessage(
   signal: AbortSignal,
 ): Promise<{ messageId: string; deleted: true }> {
   if (!uuidPattern.test(topicId) || !uuidPattern.test(messageId)) {
-    throw new HttpError('http', '消息不存在或无法删除。', 404, ErrorCode.MESSAGE_NOT_FOUND);
+    throw new HttpError(
+      'http',
+      uiText('topics.cannotDeleteMessage'),
+      404,
+      ErrorCode.MESSAGE_NOT_FOUND,
+    );
   }
   const raw = requireRecord(
     await httpRequest({
@@ -255,10 +262,10 @@ export async function deleteRoomMessage(
       accessToken: token,
       signal,
     }),
-    '删除消息',
+    uiText('topics.deleteMessage'),
   );
   if (raw.messageId !== messageId || raw.deleted !== true)
-    throw messageFields.invalid('删除回执与请求不匹配');
+    throw messageFields.invalid(uiText('common.deleteMismatch'));
   return { messageId, deleted: true };
 }
 
@@ -284,7 +291,7 @@ export async function uploadRoomFile(
       signal,
       timeoutMs: 60_000,
     }),
-    '上传附件',
+    uiText('topics.uploadAttachment'),
   );
   return { id: fileFields.string(raw, 'id'), originalName: fileFields.string(raw, 'originalName') };
 }
@@ -296,9 +303,15 @@ export async function readRoomFile(
   signal: AbortSignal,
   preview: boolean,
 ): Promise<Blob> {
-  if (!uuidPattern.test(attachment.id)) throw fileFields.invalid('无效的附件 ID');
+  if (!uuidPattern.test(attachment.id))
+    throw fileFields.invalid(uiText('topics.invalidAttachmentId'));
   if (attachment.expired)
-    throw new HttpError('http', '附件已过期。', 410, ErrorCode.ATTACHMENT_EXPIRED);
+    throw new HttpError(
+      'http',
+      uiText('topics.attachmentExpired'),
+      410,
+      ErrorCode.ATTACHMENT_EXPIRED,
+    );
   const path = '/attachments/' + attachment.id;
   if (preview && attachment.thumbnailContentUrl) {
     try {

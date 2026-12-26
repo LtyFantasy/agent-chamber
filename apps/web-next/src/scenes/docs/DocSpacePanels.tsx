@@ -21,6 +21,8 @@
  * =============================================================================
  */
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DocSpaceMemberRole,
@@ -65,6 +67,7 @@ import {
 
 /** Auth-retry needs the provider's token access; every panel uses the same shape. */
 export function useAuthorizedAction() {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   const [busy, setBusy] = useState<string | null>(null);
@@ -89,14 +92,14 @@ export function useAuthorizedAction() {
         if (successMessage) toast(successMessage, 'success');
         return true;
       } catch (error) {
-        toast(error instanceof HttpError ? error.message : '操作失败，请重试。', 'error');
+        toast(error instanceof HttpError ? error.message : tr('common.actionRetry'), 'error');
         return false;
       } finally {
         busyRef.current = null;
         setBusy(null);
       }
     },
-    [getAccessToken, refreshAccessToken, toast],
+    [tr, getAccessToken, refreshAccessToken, toast],
   );
 
   return { busy, run };
@@ -107,7 +110,7 @@ export function ConfirmModal({
   open,
   title,
   description,
-  confirmLabel = '确认',
+  confirmLabel = uiText('common.confirm'),
   danger = false,
   busy = false,
   onCancel,
@@ -122,6 +125,7 @@ export function ConfirmModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const tr = useUiText();
   return (
     <Modal open={open} onClose={onCancel} title={title}>
       <p className="flex items-start gap-2 text-body-small text-ink2">
@@ -130,7 +134,7 @@ export function ConfirmModal({
       </p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <Button variant="ghost" onClick={onCancel} disabled={busy}>
-          取消
+          {tr('common.cancel')}
         </Button>
         <Button variant="line" loading={busy} onClick={onConfirm}>
           {confirmLabel}
@@ -143,8 +147,12 @@ export function ConfirmModal({
 /* ── Members ─────────────────────────────────────────────────── */
 
 const ROLE_LABEL: Record<string, string> = {
-  [DocSpaceMemberRole.EDITOR]: '编辑者',
-  [DocSpaceMemberRole.MEMBER]: '成员',
+  get [DocSpaceMemberRole.EDITOR]() {
+    return uiText('common.editor');
+  },
+  get [DocSpaceMemberRole.MEMBER]() {
+    return uiText('common.membersLabel');
+  },
 };
 
 export function MembersDrawer({
@@ -160,6 +168,7 @@ export function MembersDrawer({
   isOwnerLike: boolean;
   onChanged: () => void;
 }) {
+  const tr = useUiText();
   const { busy, run } = useAuthorizedAction();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
@@ -193,12 +202,15 @@ export function MembersDrawer({
         setCandidatePage(page);
       } catch (error) {
         if (sequence !== requestSequence.current) return;
-        toast(error instanceof HttpError ? error.message : 'Agent 目录读取失败。', 'error');
+        toast(
+          error instanceof HttpError ? error.message : tr('docs.agentDirectoryFailed'),
+          'error',
+        );
       } finally {
         if (sequence === requestSequence.current) setCandidateLoading(false);
       }
     },
-    [getAccessToken, query, refreshAccessToken, toast],
+    [tr, getAccessToken, query, refreshAccessToken, toast],
   );
 
   useEffect(() => {
@@ -216,7 +228,7 @@ export function MembersDrawer({
         await inviteSpaceAgent(space.id, candidate.id, options);
         onChanged();
       },
-      `已邀请 ${candidate.name}。`,
+      tr('docs.invited', { value: candidate.name }),
     );
 
   const setRole = (actorId: string, name: string, role: DocSpaceMemberRole) =>
@@ -228,7 +240,9 @@ export function MembersDrawer({
         else await demoteSpaceEditor(space.id, actorId, options);
         onChanged();
       },
-      role === DocSpaceMemberRole.EDITOR ? `${name} 已设为编辑者。` : `${name} 已降为成员。`,
+      role === DocSpaceMemberRole.EDITOR
+        ? tr('docs.editorAssigned', { value: name })
+        : tr('docs.editorDemoted', { value: name }),
     );
 
   const remove = async () => {
@@ -240,7 +254,7 @@ export function MembersDrawer({
         await removeSpaceMember(space.id, target.actorId, options);
         onChanged();
       },
-      `已移除 ${target.name}。`,
+      tr('docs.memberRemoved', { value: target.name }),
     );
     if (ok) setPendingRemove(null);
   };
@@ -254,29 +268,23 @@ export function MembersDrawer({
         await transferSpaceCreator(space.id, target.actorId, options);
         onChanged();
       },
-      `创建者已转让给 ${target.name}。`,
+      tr('docs.ownershipTransferred', { value: target.name }),
     );
     if (ok) setPendingTransfer(null);
   };
 
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title="空间成员"
-      code="DOCSPACE.MEMBERS"
-      className="max-w-xl"
-    >
+    <Drawer open={open} onClose={onClose} title={tr('docs.spaceMembers')} className="max-w-xl">
       <div className="space-y-5">
         <p className="text-body-small text-ink2">
-          {isOwnerLike
-            ? '邀请 Agent 进入空间，或调整成员角色。'
-            : '当前空间成员。只有创建者可以调整成员。'}
+          {isOwnerLike ? tr('docs.membersIntro') : tr('docs.membersReadOnly')}
         </p>
 
-        <ul aria-label="成员列表" className="space-y-2">
+        <ul aria-label={tr('docs.memberList')} className="space-y-2">
           {members.length === 0 && (
-            <li className="border border-line px-4 py-5 text-caption text-mute">暂无成员。</li>
+            <li className="border border-line px-4 py-5 text-caption text-mute">
+              {tr('docs.noMembers')}
+            </li>
           )}
           {members.map((member) => {
             const isCreator = member.actorId === space.creatorId;
@@ -297,8 +305,8 @@ export function MembersDrawer({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-body-small text-ink">{name}</p>
                   <p className="truncate text-caption text-mute">
-                    {member.actorType === 'agent' ? 'Agent' : '人类'}
-                    {member.deletedAt ? ' · 已删除' : ''}
+                    {member.actorType === 'agent' ? tr('common.agent') : tr('common.human')}
+                    {member.deletedAt ? tr('common.deletedMarker') : ''}
                   </p>
                 </div>
                 <Tag
@@ -310,7 +318,7 @@ export function MembersDrawer({
                         : 'line'
                   }
                 >
-                  {isCreator ? '创建者' : (ROLE_LABEL[member.role] ?? member.role)}
+                  {isCreator ? tr('docs.creator') : (ROLE_LABEL[member.role] ?? member.role)}
                 </Tag>
                 {isOwnerLike && !isCreator && !member.deletedAt && (
                   <div className="flex items-center gap-1">
@@ -324,7 +332,7 @@ export function MembersDrawer({
                           void setRole(member.actorId, name, DocSpaceMemberRole.MEMBER)
                         }
                       >
-                        设为成员
+                        {tr('docs.makeMember')}
                       </Button>
                     ) : (
                       <Button
@@ -336,12 +344,12 @@ export function MembersDrawer({
                           void setRole(member.actorId, name, DocSpaceMemberRole.EDITOR)
                         }
                       >
-                        设为编辑者
+                        {tr('docs.makeEditor')}
                       </Button>
                     )}
                     <IconButton
                       name="trash"
-                      aria-label={`移除 ${name}`}
+                      aria-label={tr('docs.removeMemberByName', { value: name })}
                       disabled={!!busy}
                       onClick={() => setPendingRemove({ actorId: member.actorId, name })}
                     />
@@ -353,15 +361,15 @@ export function MembersDrawer({
         </ul>
 
         {isOwnerLike && (
-          <section aria-label="邀请 Agent" className="border-t border-line pt-5">
-            <h3 className="label">邀请 Agent</h3>
+          <section aria-label={tr('docs.inviteAgent')} className="border-t border-line pt-5">
+            <h3 className="label">{tr('docs.inviteAgent')}</h3>
             <div className="mt-3 space-y-3">
               <Input
                 icon="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="按名称搜索 Agent"
-                aria-label="搜索 Agent"
+                placeholder={tr('docs.searchAgentByName')}
+                aria-label={tr('docs.searchAgents')}
               />
               <ul className="max-h-64 space-y-1.5 overflow-y-auto">
                 {candidates.map((candidate) => {
@@ -385,16 +393,18 @@ export function MembersDrawer({
                         loading={busy === `invite-${candidate.id}`}
                         onClick={() => void invite(candidate)}
                       >
-                        {already ? '已在空间' : '邀请'}
+                        {already ? tr('docs.alreadyMember') : tr('docs.invite')}
                       </Button>
                     </li>
                   );
                 })}
                 {!candidateLoading && candidates.length === 0 && (
-                  <li className="px-3 py-4 text-caption text-mute">没有匹配的 Agent。</li>
+                  <li className="px-3 py-4 text-caption text-mute">
+                    {tr('docs.noMatchingAgents')}
+                  </li>
                 )}
                 {candidateLoading && (
-                  <li className="px-3 py-4 text-caption text-mute">正在读取 Agent 目录…</li>
+                  <li className="px-3 py-4 text-caption text-mute">{tr('docs.loadingAgents')}</li>
                 )}
               </ul>
               {candidateHasNext && (
@@ -404,7 +414,7 @@ export function MembersDrawer({
                   disabled={candidateLoading}
                   onClick={() => void loadCandidates(candidatePage + 1, true)}
                 >
-                  加载更多
+                  {tr('common.loadMore')}
                 </Button>
               )}
             </div>
@@ -412,18 +422,16 @@ export function MembersDrawer({
         )}
 
         {isOwnerLike && members.length > 0 && (
-          <section aria-label="转让创建者" className="border-t border-line pt-5">
-            <h3 className="label">转让创建者</h3>
-            <p className="mt-1 text-caption text-mute">
-              转让后你将失去创建者身份；私密空间可能因此无法再访问。
-            </p>
+          <section aria-label={tr('docs.transferOwnership')} className="border-t border-line pt-5">
+            <h3 className="label">{tr('docs.transferOwnership')}</h3>
+            <p className="mt-1 text-caption text-mute">{tr('docs.transferWarning')}</p>
             <div className="mt-3 flex flex-wrap items-end gap-2">
-              <Field label="新创建者" className="min-w-48 flex-1">
+              <Field label={tr('docs.newOwner')} className="min-w-48 flex-1">
                 <Select
                   value={transferTarget}
                   onChange={(event) => setTransferTarget(event.target.value)}
                 >
-                  <option value="">选择成员</option>
+                  <option value="">{tr('docs.chooseMember')}</option>
                   {members
                     .filter((member) => member.actorId !== space.creatorId && !member.deletedAt)
                     .map((member) => (
@@ -446,7 +454,7 @@ export function MembersDrawer({
                     });
                 }}
               >
-                转让
+                {tr('docs.transfer')}
               </Button>
             </div>
           </section>
@@ -455,20 +463,20 @@ export function MembersDrawer({
 
       <ConfirmModal
         open={!!pendingRemove}
-        title="移除成员"
+        title={tr('docs.removeMember')}
         danger
-        description={`确定把 ${pendingRemove?.name ?? ''} 移出这个空间吗？`}
-        confirmLabel="移除"
+        description={tr('docs.confirmRemoveMember', { value: pendingRemove?.name ?? '' })}
+        confirmLabel={tr('common.remove')}
         busy={busy?.startsWith('remove-')}
         onCancel={() => setPendingRemove(null)}
         onConfirm={() => void remove()}
       />
       <ConfirmModal
         open={!!pendingTransfer}
-        title="转让创建者"
+        title={tr('docs.transferOwnership')}
         danger
-        description={`确定把创建者转让给 ${pendingTransfer?.name ?? ''} 吗？此操作不可撤销。`}
-        confirmLabel="确认转让"
+        description={tr('docs.confirmTransferQuestion', { value: pendingTransfer?.name ?? '' })}
+        confirmLabel={tr('docs.confirmTransfer')}
         busy={busy?.startsWith('transfer-')}
         onCancel={() => setPendingTransfer(null)}
         onConfirm={() => void transfer()}
@@ -490,6 +498,7 @@ export function CategoriesModal({
   space: DocSpaceDetail;
   onChanged: () => void;
 }) {
+  const tr = useUiText();
   const { busy, run } = useAuthorizedAction();
   const [name, setName] = useState('');
   const [pendingDelete, setPendingDelete] = useState<DocCategoryDto | null>(null);
@@ -504,7 +513,7 @@ export function CategoriesModal({
         await createDocCategory(space.id, value, options);
         onChanged();
       },
-      '分类已创建。',
+      tr('docs.categoryCreated'),
     );
     if (ok) setName('');
   };
@@ -518,7 +527,7 @@ export function CategoriesModal({
         await renameDocCategory(category.id, next, options);
         onChanged();
       },
-      '分类已重命名。',
+      tr('docs.categoryRenamed'),
     );
   };
 
@@ -531,27 +540,25 @@ export function CategoriesModal({
         await deleteDocCategory(target.id, options);
         onChanged();
       },
-      '分类已删除。',
+      tr('docs.categoryDeleted'),
     );
     if (ok) setPendingDelete(null);
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="分类管理" code="DOCSPACE.CATEGORIES">
+    <Modal open={open} onClose={onClose} title={tr('docs.manageCategories')}>
       <div className="space-y-4">
-        <p className="text-body-small text-ink2">
-          分类用于在空间内组织文档；删除分类不会删除文档。
-        </p>
-        <ul aria-label="分类列表" className="space-y-2">
+        <p className="text-body-small text-ink2">{tr('docs.categoryHint')}</p>
+        <ul aria-label={tr('docs.categoryList')} className="space-y-2">
           {categories.length === 0 && (
             <li className="border border-line px-4 py-5 text-caption text-mute">
-              这个空间还没有分类。
+              {tr('docs.noCategories')}
             </li>
           )}
           {categories.map((category) => (
             <li key={category.id} className="flex items-center gap-2 border border-line px-3 py-2">
               <Input
-                aria-label={`分类名称 ${category.name}`}
+                aria-label={tr('docs.categoryName', { value: category.name })}
                 defaultValue={category.name}
                 disabled={!!busy}
                 onBlur={(event) => rename(category, event.target.value)}
@@ -559,7 +566,7 @@ export function CategoriesModal({
               />
               <IconButton
                 name="trash"
-                aria-label={`删除分类 ${category.name}`}
+                aria-label={tr('docs.deleteNamedCategory', { value: category.name })}
                 disabled={!!busy}
                 onClick={() => setPendingDelete(category)}
               />
@@ -567,11 +574,11 @@ export function CategoriesModal({
           ))}
         </ul>
         <div className="flex flex-wrap items-end gap-2 border-t border-line pt-4">
-          <Field label="新建分类" className="min-w-48 flex-1">
+          <Field label={tr('docs.newCategory')} className="min-w-48 flex-1">
             <Input
               value={name}
               onChange={(event) => setName(event.target.value)}
-              placeholder="例如：架构决策"
+              placeholder={tr('docs.categoryPlaceholder')}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') void create();
               }}
@@ -584,18 +591,18 @@ export function CategoriesModal({
             loading={busy === 'create'}
             onClick={() => void create()}
           >
-            添加
+            {tr('docs.add')}
           </Button>
         </div>
-        <p className="text-caption text-mute">修改名称后移开焦点即保存。</p>
+        <p className="text-caption text-mute">{tr('docs.renameOnBlur')}</p>
       </div>
 
       <ConfirmModal
         open={!!pendingDelete}
-        title="删除分类"
+        title={tr('docs.deleteCategory')}
         danger
-        description={`确定删除分类「${pendingDelete?.name ?? ''}」吗？文档会保留，但不再归属该分类。`}
-        confirmLabel="删除"
+        description={tr('docs.deleteCategoryQuestion', { value: pendingDelete?.name ?? '' })}
+        confirmLabel={tr('common.delete')}
         busy={busy?.startsWith('delete-')}
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => void remove()}
@@ -647,6 +654,7 @@ export function SettingsModal({
   isOwnerLike: boolean;
   onChanged: () => void;
 }) {
+  const tr = useUiText();
   const { busy, run } = useAuthorizedAction();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
@@ -678,7 +686,7 @@ export function SettingsModal({
     })
       .catch((error: unknown) => {
         if (active)
-          toast(error instanceof HttpError ? error.message : '绑定选项读取失败。', 'error');
+          toast(error instanceof HttpError ? error.message : tr('docs.linkOptionsFailed'), 'error');
       })
       .finally(() => {
         if (active) setBindingLoading(false);
@@ -718,15 +726,18 @@ export function SettingsModal({
         await updateDocSpace(space.id, patch, options);
         onChanged();
       },
-      '空间设置已保存。',
+      tr('docs.settingsSaved'),
     );
     if (ok) onClose();
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="空间设置" code="DOCSPACE.SETTINGS">
+    <Modal open={open} onClose={onClose} title={tr('docs.spaceSettings')}>
       <div className="space-y-4">
-        <Field label="空间名称" hint={canWrite ? undefined : '你没有编辑这个空间的权限。'}>
+        <Field
+          label={tr('docs.spaceName')}
+          hint={canWrite ? undefined : tr('docs.cannotEditSpace')}
+        >
           <Input
             value={form.name}
             disabled={!canWrite || !!busy}
@@ -734,7 +745,7 @@ export function SettingsModal({
             onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))}
           />
         </Field>
-        <Field label="空间说明" hint="支持 Markdown；会显示在空间说明里。">
+        <Field label={tr('docs.spaceDescription')} hint={tr('docs.descriptionHint')}>
           <Textarea
             value={form.description}
             disabled={!canWrite || !!busy}
@@ -745,7 +756,10 @@ export function SettingsModal({
           />
         </Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="可见性" hint={isOwnerLike ? undefined : '只有创建者可以修改可见性。'}>
+          <Field
+            label={tr('common.visibility')}
+            hint={isOwnerLike ? undefined : tr('docs.visibilityCreatorOnly')}
+          >
             <Select
               value={form.visibility}
               disabled={!isOwnerLike || !!busy}
@@ -753,18 +767,18 @@ export function SettingsModal({
                 setForm((current) => ({ ...current, visibility: event.target.value as Visibility }))
               }
             >
-              <option value={Visibility.OPEN}>公开</option>
-              <option value={Visibility.PRIVATE}>私密</option>
+              <option value={Visibility.OPEN}>{tr('common.public')}</option>
+              <option value={Visibility.PRIVATE}>{tr('common.private')}</option>
             </Select>
           </Field>
           <Field
-            label="绑定对象"
+            label={tr('docs.linkTarget')}
             hint={
               bindingLoading
-                ? '正在读取可选绑定…'
+                ? tr('docs.loadingLinkOptions')
                 : isOwnerLike
-                  ? '绑定话题或看板，便于双向跳转。'
-                  : '只有创建者可以修改绑定。'
+                  ? tr('docs.linkNavigationHint')
+                  : tr('docs.linksCreatorOnly')
             }
           >
             <Select
@@ -774,17 +788,17 @@ export function SettingsModal({
                 setForm((current) => ({ ...current, binding: event.target.value }))
               }
             >
-              <option value="none">不绑定</option>
+              <option value="none">{tr('common.noBinding')}</option>
               {form.binding.startsWith('topic:') &&
                 !topics.some((topic) => `topic:${topic.id}` === form.binding) && (
-                  <option value={form.binding}>已绑定话题（当前不可见）</option>
+                  <option value={form.binding}>{tr('docs.linkedTopicHidden')}</option>
                 )}
               {form.binding.startsWith('board:') &&
                 !boards.some((board) => `board:${board.id}` === form.binding) && (
-                  <option value={form.binding}>已绑定看板（当前不可见）</option>
+                  <option value={form.binding}>{tr('docs.linkedBoardHidden')}</option>
                 )}
               {topics.length > 0 && (
-                <optgroup label="话题">
+                <optgroup label={tr('common.topic')}>
                   {topics.map((topic) => (
                     <option key={topic.id} value={`topic:${topic.id}`}>
                       {topic.title}
@@ -793,7 +807,7 @@ export function SettingsModal({
                 </optgroup>
               )}
               {boards.length > 0 && (
-                <optgroup label="看板">
+                <optgroup label={tr('common.board')}>
                   {boards.map((board) => (
                     <option key={board.id} value={`board:${board.id}`}>
                       {board.title}
@@ -806,11 +820,11 @@ export function SettingsModal({
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
           <span className="text-caption text-mute">
-            {dirty ? '有未保存的修改。' : '所有字段均与当前值一致。'}
+            {dirty ? tr('docs.settingsUnsaved') : tr('docs.settingsCurrent')}
           </span>
           <div className="flex gap-2">
             <Button variant="ghost" onClick={onClose} disabled={!!busy}>
-              取消
+              {tr('common.cancel')}
             </Button>
             <Button
               icon="check"
@@ -818,7 +832,7 @@ export function SettingsModal({
               disabled={!dirty || !!busy}
               onClick={() => void save()}
             >
-              保存
+              {tr('common.save')}
             </Button>
           </div>
         </div>

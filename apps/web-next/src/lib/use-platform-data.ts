@@ -21,6 +21,7 @@
  * =============================================================================
  */
 'use client';
+import { uiText } from '../i18n/format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AgentActivity, AgentLeaderboardItem, DashboardStats } from '@agent-chamber/shared';
 import { useAuth } from '../components/auth/AuthProvider';
@@ -56,8 +57,8 @@ export type PlatformFailureKind =
  * 403 与 401 的显式文案。两者都不是「静默空页」：403 是 editor 的常见路径，401 是会话已死。
  * 放在这里而不是场景层，是为了让「显式」这件事有唯一定义，且可被测试断言。
  */
-export const ADMIN_REQUIRED_MESSAGE = '当前账号不是管理员（admin），仪表盘数据仅对管理员开放。';
-export const AUTH_EXPIRED_MESSAGE = '登录状态已失效，请重新登录后再查看仪表盘。';
+export const adminRequiredMessage = () => uiText('api.adminRequired');
+export const authExpiredMessage = () => uiText('api.dashboardSignIn');
 
 export interface EndpointFailure {
   endpoint: PlatformEndpoint;
@@ -126,7 +127,7 @@ function toFailure(endpoint: PlatformEndpoint, reason: unknown): EndpointFailure
   if (reason instanceof HttpError) {
     return { endpoint, kind: reason.kind, status: reason.status, message: reason.message };
   }
-  return { endpoint, kind: 'unknown', message: '仪表盘请求未按预期完成。' };
+  return { endpoint, kind: 'unknown', message: uiText('api.dashboardError') };
 }
 
 /** 收集本轮所有失败端点，顺序与 PLATFORM_ENDPOINTS 一致（可被测试逐条对账）。 */
@@ -200,7 +201,7 @@ export function usePlatformData(): PlatformDataResult {
     }
     const token = getAccessToken();
     if (!token) {
-      setState({ status: 'error', message: '已认证会话缺少访问令牌，无法读取仪表盘。' });
+      setState({ status: 'error', message: uiText('api.dashboardMissingToken') });
       return;
     }
     const controller = new AbortController();
@@ -219,7 +220,7 @@ export function usePlatformData(): PlatformDataResult {
         const firstFailures = collectFailures(first);
         // 403 优先：它证明凭证有效（服务端已完成鉴权），refresh 不可能改变角色。
         if (firstFailures.some(isForbidden)) {
-          commit({ status: 'adminRequired', message: ADMIN_REQUIRED_MESSAGE });
+          commit({ status: 'adminRequired', message: adminRequiredMessage() });
           return;
         }
         const unauthorized = firstFailures.filter(isUnauthorized);
@@ -232,7 +233,7 @@ export function usePlatformData(): PlatformDataResult {
         const nextToken = await refreshAccessToken(controller.signal);
         if (generation.current !== current || controller.signal.aborted) return;
         if (!nextToken) {
-          commit({ status: 'authExpired', message: AUTH_EXPIRED_MESSAGE });
+          commit({ status: 'authExpired', message: authExpiredMessage() });
           return;
         }
         // 恰好的单次重试：用新 token 重读四个端点。重读全量而不是只补失败的那几个，
@@ -241,11 +242,11 @@ export function usePlatformData(): PlatformDataResult {
         if (generation.current !== current || controller.signal.aborted) return;
         const secondFailures = collectFailures(second);
         if (secondFailures.some(isForbidden)) {
-          commit({ status: 'adminRequired', message: ADMIN_REQUIRED_MESSAGE });
+          commit({ status: 'adminRequired', message: adminRequiredMessage() });
           return;
         }
         if (secondFailures.some(isUnauthorized)) {
-          commit({ status: 'authExpired', message: AUTH_EXPIRED_MESSAGE });
+          commit({ status: 'authExpired', message: authExpiredMessage() });
           return;
         }
         const snapshot = toSnapshot(second);
@@ -255,7 +256,7 @@ export function usePlatformData(): PlatformDataResult {
         if (error instanceof HttpError && error.kind === 'aborted') return;
         commit({
           status: 'error',
-          message: error instanceof HttpError ? error.message : '仪表盘取数未完成，请稍后重试。',
+          message: error instanceof HttpError ? error.message : uiText('api.dashboardRetry'),
         });
       }
     })();

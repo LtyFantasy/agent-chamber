@@ -1,3 +1,4 @@
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import type { ExperienceSummary } from '@agent-chamber/shared';
 import { experienceDetailHref, type ExperienceDirectoryQuery } from '../../lib/experience-routes';
@@ -17,6 +18,7 @@ export interface ExperienceCardProps {
 
 /** One opening link per card; matched signals stay visible even when the full signal list is compacted. */
 export function ExperienceCard({ entry, directoryQuery }: ExperienceCardProps) {
+  const tr = useUiText();
   const visibleSignals = entry.signals.slice(0, 3);
   const remainingSignals = entry.signals.length - visibleSignals.length;
   const hasFeedback =
@@ -35,7 +37,7 @@ export function ExperienceCard({ entry, directoryQuery }: ExperienceCardProps) {
           <Tag tone={experienceQualityTone(entry.quality)}>
             {EXPERIENCE_QUALITY_LABELS[entry.quality]}
           </Tag>
-          {entry.expired && <Tag tone="amber">已过期</Tag>}
+          {entry.expired && <Tag tone="amber">{tr('common.expiredStatus')}</Tag>}
         </span>
       </span>
       <span className="mt-3 line-clamp-2 text-body-small text-ink2 [overflow-wrap:anywhere]">
@@ -58,7 +60,7 @@ export function ExperienceCard({ entry, directoryQuery }: ExperienceCardProps) {
           className="mt-2 block text-caption text-mute-strong [overflow-wrap:anywhere]"
           data-testid="experience-match-explanation"
         >
-          命中信号 {entry.signalsMatched.join('、')}
+          {tr('experiences.matchedSignals', { value: entry.signalsMatched.join(' · ') })}
         </span>
       ) : null}
       <span className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line pt-3 text-caption text-ink2">
@@ -72,18 +74,21 @@ export function ExperienceCard({ entry, directoryQuery }: ExperienceCardProps) {
           }}
         />
         <time dateTime={String(entry.createdAt)} className="ml-auto shrink-0">
-          录入于 {formatExperienceDate(entry.createdAt)}
+          {tr('experiences.recordedAt', { value: formatExperienceDate(entry.createdAt) })}
         </time>
         <span className="text-teal-d">
           {hasFeedback ? (
             <>
-              有效 {entry.helpedCount} / 无效 {entry.notHelpfulCount}
+              {tr('experiences.feedbackCounts', {
+                value: entry.helpedCount,
+                value2: entry.notHelpfulCount,
+              })}
               {entry.distinctHelpedCount !== entry.helpedCount && (
-                <> · 去重有效 {entry.distinctHelpedCount}</>
+                <> {tr('experiences.distinctHelpful', { value: entry.distinctHelpedCount })}</>
               )}
             </>
           ) : (
-            '暂无反馈'
+            tr('experiences.noFeedback')
           )}
         </span>
       </span>

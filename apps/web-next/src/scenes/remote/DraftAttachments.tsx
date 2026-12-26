@@ -1,3 +1,4 @@
+import { useUiText } from '../../i18n/client';
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   MAX_ATTACHMENTS,
@@ -33,11 +34,15 @@ export function useDraftAttachments(
   commands: Commands,
   scope?: string,
 ) {
+  const tr = useUiText();
   const files = commands.staged[s.id] ?? [];
   const media = s.capabilities.media;
   const upload = useRef<AbortController | null>(null);
-  const [progress, setProgress] = useState('');
-  const [error, setError] = useState('');
+  // A locale switch must not abort uploads or retain the previous language in the composer.
+  const [uploading, setUploading] = useState<{ index: number; total: number; name: string } | null>(
+    null,
+  );
+  const [issue, setIssue] = useState<Parameters<typeof tr> | null>(null);
   const supported = (file: File) => (isPicture(file.type) ? media?.images : media?.files);
   const compatible = files.every((f) =>
     f.uploaded ? supportsAttachments(s.capabilities, [f.uploaded]) : supported(f.file),
@@ -47,8 +52,8 @@ export function useDraftAttachments(
       if (upload.current) {
         upload.current.abort();
         upload.current = null;
-        setProgress('');
-        setError('轮次或连接已变化，消息未发送。请核对原会话后重试。');
+        setUploading(null);
+        setIssue(['remote.sessionChangedBeforeSend']);
       }
     },
     [scope],
@@ -56,18 +61,19 @@ export function useDraftAttachments(
 
   const add = (selected: FileList) => {
     if (!selected.length || upload.current) return;
-    if (!scope) return setError('暂时无法添加附件，请核对会话状态。');
+    if (!scope) return setIssue(['remote.cannotAttach']);
     const incoming = Array.from(selected);
     if (files.length + incoming.length > MAX_ATTACHMENTS)
-      return setError('每条消息最多添加 ' + MAX_ATTACHMENTS + ' 个附件。');
+      return setIssue(['remote.attachmentCountLimit', { value: MAX_ATTACHMENTS }]);
     for (const file of incoming) {
       if (!file.size || file.size > MAX_ATTACHMENT_BYTES)
-        return setError(
-          file.name + ' 为空或超过 ' + fileSize(MAX_ATTACHMENT_BYTES) + '，本批未添加。',
-        );
-      if (!supported(file)) return setError('设备不支持此类附件，本批未添加。');
+        return setIssue([
+          'remote.attachmentSizeError',
+          { value: file.name, value2: fileSize(MAX_ATTACHMENT_BYTES) },
+        ]);
+      if (!supported(file)) return setIssue(['remote.attachmentTypeError']);
     }
-    setError('');
+    setIssue(null);
     commands.setFiles(s.id, [...files, ...incoming.map((file) => ({ key: newCommandId(), file }))]);
   };
   const remove = (key: string) => {
@@ -76,14 +82,14 @@ export function useDraftAttachments(
       s.id,
       files.filter((item) => item.key !== key),
     );
-    setError('');
+    setIssue(null);
   };
   const send = async (submit: (attachments: RemoteAttachment[]) => void) => {
     if (!scope || upload.current || !compatible) return;
     const controller = new AbortController();
     const { signal } = controller;
     upload.current = controller;
-    setError('');
+    setIssue(null);
     const staged = [...files];
     const attachments: RemoteAttachment[] = [];
     try {
@@ -92,9 +98,7 @@ export function useDraftAttachments(
           attachments.push(item.uploaded);
           continue;
         }
-        setProgress(
-          '正在上传至 Chamber · ' + (index + 1) + ' / ' + files.length + ' · ' + item.file.name,
-        );
+        setUploading({ index: index + 1, total: files.length, name: item.file.name });
         const uploaded = await api.upload(s.id, item.file, signal);
         if (signal.aborted) return;
         staged[index] = { ...item, uploaded };
@@ -104,19 +108,26 @@ export function useDraftAttachments(
       if (supportsAttachments(s.capabilities, attachments)) submit(attachments);
     } catch (e) {
       if (!signal.aborted)
-        setError(
+        setIssue([
           e instanceof HttpError && e.status === 413
-            ? '附件超过服务端大小限制，请移除后重试。'
-            : '附件上传失败，消息未发送。重新发送会复用已上传的附件。',
-        );
+            ? 'remote.attachmentServerLimit'
+            : 'remote.uploadFailed',
+        ]);
     } finally {
       if (upload.current === controller) {
         upload.current = null;
-        setProgress('');
+        setUploading(null);
       }
     }
   };
-  return { files, send, add, remove, progress, error, compatible };
+  const progress = uploading
+    ? tr('remote.uploadProgress', {
+        value: uploading.index,
+        value2: uploading.total,
+        value3: uploading.name,
+      })
+    : '';
+  return { files, send, add, remove, progress, error: issue ? tr(...issue) : '', compatible };
 }
 
 export function AttachmentPicker({
@@ -132,6 +143,7 @@ export function AttachmentPicker({
   files: boolean;
   disabled: boolean;
 }) {
+  const tr = useUiText();
   const input = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
   const [choosing, setChoosing] = useState(false);
@@ -146,7 +158,7 @@ export function AttachmentPicker({
         hidden
         multiple
         ref={input}
-        aria-label="选择附件"
+        aria-label={tr('remote.selectAttachments')}
         disabled={disabled}
         accept={files ? undefined : REMOTE_IMAGE_MIMES.join(',')}
         onChange={(e) => select(e.currentTarget)}
@@ -155,8 +167,8 @@ export function AttachmentPicker({
         name={mobile ? 'plus' : 'paperclip'}
         size={mobile ? 22 : 19}
         className="min-w-11 min-h-11 rounded-full border-transparent hover:border-transparent hover:bg-ink/5"
-        aria-label="添加附件"
-        title="添加附件，也可粘贴或拖放"
+        aria-label={tr('common.addAttachment')}
+        title={tr('remote.addOrDropAttachments')}
         onClick={() => (mobile && images && files ? setChoosing(true) : input.current?.click())}
         disabled={disabled}
       />
@@ -166,13 +178,13 @@ export function AttachmentPicker({
             type="file"
             hidden
             ref={camera}
-            aria-label="选择相片"
+            aria-label={tr('remote.selectPhotos')}
             accept="image/*"
             disabled={disabled}
             onChange={(e) => select(e.currentTarget)}
           />
           {mobile && choosing && files && (
-            <Modal open title="添加附件" onClose={() => setChoosing(false)}>
+            <Modal open title={tr('common.addAttachment')} onClose={() => setChoosing(false)}>
               <div className="grid grid-cols-2 gap-2">
                 <Button
                   size="sm"
@@ -183,7 +195,7 @@ export function AttachmentPicker({
                     camera.current?.click();
                   }}
                 >
-                  相册或拍照
+                  {tr('remote.albumOrCamera')}
                 </Button>
                 <Button
                   size="sm"
@@ -194,7 +206,7 @@ export function AttachmentPicker({
                     input.current?.click();
                   }}
                 >
-                  选择文件
+                  {tr('remote.selectFiles')}
                 </Button>
               </div>
             </Modal>
@@ -212,6 +224,7 @@ export function DraftAttachments({
   draft: ReturnType<typeof useDraftAttachments>;
   locked: boolean;
 }) {
+  const tr = useUiText();
   return (
     <>
       {draft.files.map(({ file, key, uploaded }) => (
@@ -223,11 +236,11 @@ export function DraftAttachments({
             {file.name}
           </span>
           <span className="text-mute-strong">
-            {fileSize(file.size)} · {uploaded ? '已上传' : '待上传'}
+            {fileSize(file.size)} · {uploaded ? tr('remote.uploaded') : tr('remote.pendingUpload')}
           </span>
           <IconButton
             name="close"
-            aria-label={'移除 · ' + file.name}
+            aria-label={tr('remote.removeAttachment', { value: file.name })}
             disabled={locked}
             onClick={() => draft.remove(key)}
           />
@@ -240,7 +253,7 @@ export function DraftAttachments({
       )}
       {(draft.error || !draft.compatible) && (
         <p role="alert" className="text-label [overflow-wrap:anywhere]">
-          {draft.error || '当前设备不支持这些附件，请先移除。'}
+          {draft.error || tr('remote.removeUnsupported')}
         </p>
       )}
     </>

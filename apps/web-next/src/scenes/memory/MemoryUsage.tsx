@@ -1,5 +1,7 @@
 'use client';
 
+import { localFormatter, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { ErrorCode } from '@agent-chamber/shared';
 import { HttpError } from '../../lib/http';
@@ -31,24 +33,27 @@ const DAY_MS = 86_400_000;
 const RANGES = [7, 28, 90] as const;
 type Range = (typeof RANGES)[number] | 'custom';
 const PAGE_SIZES = [50, 100, 200];
-const numbers = new Intl.NumberFormat('zh-CN');
-const utc = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'UTC',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
+const numbers = localFormatter((locale) => new Intl.NumberFormat(locale));
+const utc = localFormatter(
+  (locale) =>
+    new Intl.DateTimeFormat(locale, {
+      timeZone: 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }),
+);
 
 function amount(value: number | null): string {
-  return value === null ? '未知' : numbers.format(value);
+  return value === null ? uiText('common.unknown') : numbers().format(value);
 }
 
 function time(value: string): string {
   const ms = Date.parse(value);
-  return Number.isFinite(ms) ? utc.format(ms) : value;
+  return Number.isFinite(ms) ? utc().format(ms) : value;
 }
 
 function windowFor(days: number) {
@@ -59,11 +64,11 @@ function windowFor(days: number) {
 function modelBasis(value: string): string {
   switch (value) {
     case 'requested':
-      return '请求模型';
+      return uiText('memory.requestedModel');
     case 'resolved':
-      return '实际选用模型';
+      return uiText('memory.selectedModel');
     case 'unknown':
-      return '依据未知';
+      return uiText('memory.unknownBasis');
     default:
       return value;
   }
@@ -72,24 +77,25 @@ function modelBasis(value: string): string {
 function unavailable(reason?: string | null): string {
   switch (reason) {
     case 'engine_version_unsupported':
-      return '当前 Hument 版本不支持用量读取。请联系管理员升级引擎。';
+      return uiText('memory.usageUnsupported');
     case 'engine_data_incompatible':
-      return '当前 Hument 数据版本无法读取用量。请联系管理员检查引擎数据。';
+      return uiText('memory.usageDataUnsupported');
     case 'engine_identity_invalid':
     case 'project_engine_unbound':
-      return '请联系管理员检查当前项目的 Hument 绑定。';
+      return uiText('memory.checkHumentBinding');
     case 'not_configured':
-      return '当前环境尚未配置 Hument 引擎。';
+      return uiText('memory.humentNotConfigured');
     case 'engine_unreachable':
-      return '暂时无法连接 Hument 引擎，请稍后重试。';
+      return uiText('memory.humentOffline');
     case 'engine_timeout':
-      return 'Hument 引擎响应超时，请稍后重试。';
+      return uiText('memory.humentTimeout');
     default:
-      return '当前无法从 Hument 引擎读取用量。';
+      return uiText('memory.humentUsageFailed');
   }
 }
 
 function UsageFailure({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+  const tr = useUiText();
   const status = error instanceof HttpError ? error.status : undefined;
   const code = error instanceof HttpError ? error.code : undefined;
   const meta = error instanceof HttpError ? error.metadata : undefined;
@@ -102,18 +108,17 @@ function UsageFailure({ error, onRetry }: { error: unknown; onRetry: () => void 
   if (status === 403 || status === 404)
     return (
       <ErrorState
-        title="无法读取项目用量"
-        description="请确认项目仍可访问，并且你能读取它的全部绑定资源。"
+        title={tr('memory.projectUsageUnavailable')}
+        description={tr('memory.checkProjectAccess')}
       />
     );
   if (status === 401)
-    return <ErrorState title="会话已失效" description="请重新登录后查看项目用量。" />;
+    return (
+      <ErrorState title={tr('memory.sessionExpired')} description={tr('memory.signInForUsage')} />
+    );
   if (status === 409 && code === ErrorCode.MEMORY_USAGE_CONFLICT)
     return (
-      <ErrorState
-        title="Hument 绑定被多个项目共用"
-        description="请联系管理员检查绑定归属。共享身份的用量无法准确归到这一个项目。"
-      />
+      <ErrorState title={tr('memory.sharedBinding')} description={tr('memory.sharedBindingHint')} />
     );
   if (status === 503 && code === ErrorCode.MEMORY_UNAVAILABLE) {
     const retryable = ['engine_unreachable', 'engine_timeout', 'engine_error'].includes(
@@ -121,7 +126,7 @@ function UsageFailure({ error, onRetry }: { error: unknown; onRetry: () => void 
     );
     return (
       <ErrorState
-        title="Hument 用量暂不可用"
+        title={tr('memory.humentUsageUnavailable')}
         description={unavailable(meta?.reason)}
         onRetry={retryable ? onRetry : undefined}
       />
@@ -130,53 +135,67 @@ function UsageFailure({ error, onRetry }: { error: unknown; onRetry: () => void 
   if (status === 429)
     return (
       <ErrorState
-        title="用量查询过于频繁"
+        title={tr('memory.usageRateLimited')}
         description={
-          waiting ? `请等待 ${meta?.retryAfterSeconds ?? 60} 秒后重试。` : '现在可以重试本次查询。'
+          waiting
+            ? tr('memory.retryInSeconds', { value: meta?.retryAfterSeconds ?? 60 })
+            : tr('memory.retryNow')
         }
         onRetry={waiting ? undefined : onRetry}
       />
     );
   return (
     <ErrorState
-      title="用量读取失败"
-      description={status === 400 ? '请检查时间范围与筛选条件。' : '暂时无法读取当前查询的用量。'}
+      title={tr('memory.usageFailed')}
+      description={
+        status === 400 ? tr('memory.checkUsageFilters') : tr('memory.usageQueryUnavailable')
+      }
       onRetry={status === 400 ? undefined : onRetry}
     />
   );
 }
 
 function UsageSummary({ data }: { data: MemoryUsageSummary }) {
+  const tr = useUiText();
   const { totals, groups, coverage } = data;
   const metrics = [
     {
-      title: '逻辑调用',
+      title: tr('memory.logicalCalls'),
       value: amount(totals.logicalCalls),
       note:
         totals.physicalCalls === null
-          ? `物理调用已记录 ${amount(totals.knownPhysicalCalls)} · ${amount(totals.unknownPhysicalUnits)} 个单位未知`
-          : `物理调用 ${amount(totals.physicalCalls)}`,
+          ? tr('memory.physicalCoverage', {
+              value: amount(totals.knownPhysicalCalls),
+              value2: amount(totals.unknownPhysicalUnits),
+            })
+          : tr('memory.physicalCalls', { value: amount(totals.physicalCalls) }),
     },
     {
-      title: 'Token 总量',
+      title: tr('memory.totalTokens'),
       value: amount(totals.totalTokens),
       note: totals.unknownTokenRows
-        ? `已记录 ${amount(totals.knownTokens)} · ${amount(totals.unknownTokenRows)} 条未知`
+        ? tr('memory.recordedUnknown', {
+            value: amount(totals.knownTokens),
+            value2: amount(totals.unknownTokenRows),
+          })
         : undefined,
     },
-    { title: '实际成本 · micros', value: amount(totals.actualCost) },
+    { title: tr('memory.actualCost'), value: amount(totals.actualCost) },
     {
-      title: '估计成本 · micros',
+      title: tr('memory.estimatedCost'),
       value: amount(totals.estimatedCost),
       note: totals.unknownCostRows
-        ? `已估计 ${amount(totals.knownEstimatedCost)} · ${amount(totals.unknownCostRows)} 条未知`
+        ? tr('memory.estimatedUnknown', {
+            value: amount(totals.knownEstimatedCost),
+            value2: amount(totals.unknownCostRows),
+          })
         : undefined,
     },
   ];
   return (
     <>
       <dl
-        aria-label="用量汇总"
+        aria-label={tr('memory.usageSummary')}
         data-testid="memory-usage-totals"
         className="grid grid-cols-2 border-y border-line lg:grid-cols-4"
       >
@@ -192,58 +211,67 @@ function UsageSummary({ data }: { data: MemoryUsageSummary }) {
         ))}
       </dl>
       <div className="space-y-1 text-caption text-ink2">
-        <p>统计范围为当前 Hument 绑定已记录的模型调用。成本以 micros 显示，币种未标注。</p>
+        <p>{tr('memory.usageScope')}</p>
         <p className="mono break-words text-mute-strong">
-          {time(data.filter.since)} — {time(data.filter.until)} UTC · 更新于 {time(data.asOf)} UTC
+          {tr('memory.usageTimeRange', {
+            value: time(data.filter.since),
+            value2: time(data.filter.until),
+            value3: time(data.asOf),
+          })}
         </p>
         {coverage.excludedUntimedRows > 0 && (
           <p className="text-amber">
-            另有 {amount(coverage.excludedUntimedRows)} 条证据缺少开始时间，未计入此时间段。
+            {tr('memory.untimedRows', { value: amount(coverage.excludedUntimedRows) })}
           </p>
         )}
         <details>
           <summary className="w-fit cursor-pointer py-1 text-teal-d hover:underline">
-            采集覆盖 · {coverage.status}
+            {tr('memory.coverage', { value: coverage.status })}
           </summary>
           {coverage.sources.length ? (
             <ul className="space-y-1 pl-4">
               {coverage.sources.map((source, index) => (
                 <li key={index} className="break-words">
                   {source.name} · {source.status}
-                  {source.reasons.length > 0 && ` · ${source.reasons.join('、')}`}
+                  {source.reasons.length > 0 && ` · ${source.reasons.join(' · ')}`}
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="pl-4">当前响应未提供来源明细。</p>
+            <p className="pl-4">{tr('memory.noSourceDetails')}</p>
           )}
         </details>
       </div>
       {groups.length > 0 && (
         <Panel
-          title="模型与操作"
+          title={tr('memory.modelsAndOperations')}
           bodyClass="pb-2"
           right={
-            <span className="mono text-caption text-mute-strong">{amount(groups.length)} 组</span>
+            <span className="mono text-caption text-mute-strong">
+              {tr('memory.groupCount', { value: amount(groups.length) })}
+            </span>
           }
         >
-          <table aria-label="模型与操作" className="w-full table-fixed text-left text-body-small">
+          <table
+            aria-label={tr('memory.modelsAndOperations')}
+            className="w-full table-fixed text-left text-body-small"
+          >
             <thead className="border-b border-line text-caption text-mute-strong">
               <tr>
                 <th scope="col" className="py-2 pr-3">
-                  模型
+                  {tr('common.model')}
                 </th>
                 <th scope="col" className="hidden w-1/4 py-2 pr-3 md:table-cell">
-                  操作
+                  {tr('memory.operation')}
                 </th>
                 <th scope="col" className="w-20 py-2 text-right md:w-24 md:pr-3">
-                  逻辑调用
+                  {tr('memory.logicalCalls')}
                 </th>
                 <th scope="col" className="hidden w-24 py-2 pr-3 text-right md:table-cell">
                   Token
                 </th>
                 <th scope="col" className="hidden w-32 py-2 text-right md:table-cell">
-                  估计成本 · micros
+                  {tr('memory.estimatedCost')}
                 </th>
               </tr>
             </thead>
@@ -251,7 +279,9 @@ function UsageSummary({ data }: { data: MemoryUsageSummary }) {
               {groups.map((group, index) => (
                 <tr key={index} className="border-b border-line last:border-b-0">
                   <th scope="row" className="py-2.5 pr-3 text-left font-normal">
-                    <span className="block break-all text-ink">{group.model || '未知模型'}</span>
+                    <span className="block break-all text-ink">
+                      {group.model || tr('memory.unknownModel')}
+                    </span>
                     <span className="block break-words text-caption text-mute-strong">
                       {modelBasis(group.modelBasis)}
                     </span>
@@ -259,8 +289,10 @@ function UsageSummary({ data }: { data: MemoryUsageSummary }) {
                       {group.operation} · {group.providerOperation}
                     </span>
                     <span className="mt-1 block text-caption text-ink2 md:hidden">
-                      Token {amount(group.totals.totalTokens)} · 估计成本{' '}
-                      {amount(group.totals.estimatedCost)} micros
+                      {tr('memory.tokensAndCost', {
+                        value: amount(group.totals.totalTokens),
+                        value2: amount(group.totals.estimatedCost),
+                      })}
                     </span>
                   </th>
                   <td className="hidden py-2.5 pr-3 md:table-cell">
@@ -289,41 +321,42 @@ function UsageSummary({ data }: { data: MemoryUsageSummary }) {
 }
 
 function TraceDetails({ row }: { row: MemoryUsageRow }) {
+  const tr = useUiText();
   const fields = [
-    ['记录 ID', row.id],
-    ['来源', row.source],
-    ['证据类型', row.kind],
-    ['关联实体', row.entityId],
-    ['操作', row.operation],
-    ['Provider 操作', row.providerOperation],
-    ['Provider', row.provider],
-    ['请求模型', row.requestedModel],
-    ['实际选用模型', row.resolvedModel],
-    ['模型依据', modelBasis(row.modelBasis)],
-    ['状态', row.state],
-    ['HTTP 状态', row.httpStatus],
-    ['开始时间（UTC）', row.startedAt],
-    ['结束时间（UTC）', row.finishedAt],
-    ['耗时（ms）', row.elapsedMs],
-    ['输入 Token', row.inputTokens],
-    ['输出 Token', row.outputTokens],
-    ['总 Token', row.totalTokens],
-    ['Token 依据', row.tokenBasis],
-    ['用量来源', row.usageSource],
-    ['实际成本（micros）', row.actualCost],
-    ['估计成本（micros）', row.estimatedCost],
-    ['成本状态', row.costStatus],
-    ['成本来源', row.costSource],
-    ['请求字节', row.requestBytes],
-    ['响应字节', row.responseBytes],
-    ['响应完整', row.responseComplete ? '是' : '否'],
-    ['逻辑调用 ID', row.logicalCallId],
-    ['生成 ID', row.generationId],
-    ['批次 ID', row.batchId],
-    ['请求 ID', row.callId],
-    ['尝试 ID', row.attemptId],
-    ['请求摘要', row.requestDigest],
-    ['响应摘要', row.responseDigest],
+    [tr('memory.recordId'), row.id],
+    [tr('common.source'), row.source],
+    [tr('memory.evidenceType'), row.kind],
+    [tr('memory.relatedEntity'), row.entityId],
+    [tr('memory.operation'), row.operation],
+    [tr('memory.providerOperation'), row.providerOperation],
+    [tr('ops.provider'), row.provider],
+    [tr('memory.requestedModel'), row.requestedModel],
+    [tr('memory.selectedModel'), row.resolvedModel],
+    [tr('memory.modelBasis'), modelBasis(row.modelBasis)],
+    [tr('common.status'), row.state],
+    [tr('memory.httpStatus'), row.httpStatus],
+    [tr('memory.startTime'), row.startedAt],
+    [tr('memory.endTime'), row.finishedAt],
+    [tr('memory.durationMs'), row.elapsedMs],
+    [tr('memory.inputTokens'), row.inputTokens],
+    [tr('memory.outputTokens'), row.outputTokens],
+    [tr('memory.tokenTotal'), row.totalTokens],
+    [tr('memory.tokenBasis'), row.tokenBasis],
+    [tr('memory.usageSource'), row.usageSource],
+    [tr('memory.actualMicros'), row.actualCost],
+    [tr('memory.estimatedMicros'), row.estimatedCost],
+    [tr('memory.costStatus'), row.costStatus],
+    [tr('memory.costSource'), row.costSource],
+    [tr('memory.requestBytes'), row.requestBytes],
+    [tr('memory.responseBytes'), row.responseBytes],
+    [tr('memory.responseComplete'), row.responseComplete ? tr('memory.yes') : tr('memory.no')],
+    [tr('memory.logicalCallId'), row.logicalCallId],
+    [tr('memory.generationId'), row.generationId],
+    [tr('memory.batchId'), row.batchId],
+    [tr('memory.requestId'), row.callId],
+    [tr('memory.attemptId'), row.attemptId],
+    [tr('memory.requestDigest'), row.requestDigest],
+    [tr('memory.responseDigest'), row.responseDigest],
   ] as const;
   return (
     <dl className="grid gap-x-5 gap-y-3 sm:grid-cols-2">
@@ -342,6 +375,7 @@ function TraceDetails({ row }: { row: MemoryUsageRow }) {
 }
 
 function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUsageFilter }) {
+  const tr = useUiText();
   const [limit, setLimit] = useState(100);
   const [cursors, setCursors] = useState<string[]>([]);
   const [selected, setSelected] = useState<MemoryUsageRow | null>(null);
@@ -369,17 +403,20 @@ function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUs
     <div className="space-y-3">
       {reset && (
         <p role="status" className="text-caption text-amber">
-          明细快照已更新，已回到首页。
+          {tr('memory.snapshotUpdated')}
         </p>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-caption text-ink2">
           {trace.state.status === 'ready'
-            ? `共 ${amount(trace.state.data.totalRows)} 条证据 · 第 ${amount(cursors.length + 1)} 页`
-            : '调用证据'}
+            ? tr('memory.evidencePage', {
+                value: amount(trace.state.data.totalRows),
+                value2: amount(cursors.length + 1),
+              })
+            : tr('memory.callEvidence')}
         </p>
         <Select
-          aria-label="明细每页条数"
+          aria-label={tr('memory.detailPageSize')}
           className="w-auto"
           value={limit}
           onChange={(event) => {
@@ -390,32 +427,39 @@ function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUs
         >
           {PAGE_SIZES.map((size) => (
             <option key={size} value={size}>
-              每页 {size} 条
+              {tr('memory.perPage', { value: size })}
             </option>
           ))}
         </Select>
       </div>
-      {(trace.state.status === 'loading' || expired) && <Loading label="正在读取调用明细" />}
+      {(trace.state.status === 'loading' || expired) && (
+        <Loading label={tr('memory.loadingCallDetails')} />
+      )}
       {trace.state.status === 'error' && !expired && (
         <UsageFailure error={trace.state.error} onRetry={trace.retry} />
       )}
       {trace.state.status === 'ready' && (
         <>
           {trace.state.data.rows.length ? (
-            <ul aria-label="调用证据" className="divide-y divide-line border-y border-line">
+            <ul
+              aria-label={tr('memory.callEvidence')}
+              className="divide-y divide-line border-y border-line"
+            >
               {trace.state.data.rows.map((row) => (
                 <li
                   key={row.id}
                   className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 py-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,9rem)_minmax(0,8rem)_auto]"
                 >
                   <div className="min-w-0">
-                    <p className="break-all text-body-small text-ink">{row.model || '未知模型'}</p>
+                    <p className="break-all text-body-small text-ink">
+                      {row.model || tr('memory.unknownModel')}
+                    </p>
                     <p className="break-all text-caption text-mute-strong">
                       {row.operation} · {row.providerOperation}
                     </p>
                   </div>
                   <p className="mono col-start-1 row-start-2 text-caption text-ink2 md:col-start-2 md:row-start-1">
-                    {row.startedAt ? time(row.startedAt) : '开始时间未知'}
+                    {row.startedAt ? time(row.startedAt) : tr('memory.unknownStartTime')}
                   </p>
                   <p className="mono col-start-1 text-caption text-ink2 md:col-start-3 md:row-start-1">
                     {amount(row.totalTokens)} Token
@@ -426,16 +470,16 @@ function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUs
                     size="sm"
                     variant="ghost"
                     aria-haspopup="dialog"
-                    aria-label={`查看调用明细 ${row.id}`}
+                    aria-label={tr('memory.viewCallDetails', { value: row.id })}
                     onClick={() => setSelected(row)}
                   >
-                    详情
+                    {tr('memory.details')}
                   </Button>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="text-body-small text-ink2">当前时间范围内没有匹配的调用证据。</p>
+            <p className="text-body-small text-ink2">{tr('memory.noCalls')}</p>
           )}
           <div className="flex justify-end gap-2">
             {cursors.length > 0 && (
@@ -446,7 +490,7 @@ function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUs
                   setCursors(cursors.slice(0, -1));
                 }}
               >
-                上一页
+                {tr('common.previous')}
               </Button>
             )}
             {trace.state.data.nextCursor && (
@@ -460,7 +504,7 @@ function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUs
                   }
                 }}
               >
-                下一页
+                {tr('common.next')}
               </Button>
             )}
           </div>
@@ -469,7 +513,7 @@ function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUs
       <Drawer
         open={!!selected}
         onClose={() => setSelected(null)}
-        title="模型调用明细"
+        title={tr('memory.modelCallDetails')}
         className="max-w-xl"
       >
         {selected && <TraceDetails row={selected} />}
@@ -479,10 +523,11 @@ function UsageTrace({ projectId, filter }: { projectId: string; filter: MemoryUs
 }
 
 function ProjectUsage({ projectId }: { projectId: string }) {
+  const tr = useUiText();
   const [range, setRange] = useState<Range>(7);
   const [filter, setFilter] = useState<MemoryUsageFilter>(() => windowFor(7));
   const [advanced, setAdvanced] = useState(false);
-  const [filterError, setFilterError] = useState('');
+  const [filterError, setFilterError] = useState(false);
   const [traceOpen, setTraceOpen] = useState(false);
   const read = useCallback(
     (token: string, signal: AbortSignal) =>
@@ -497,7 +542,7 @@ function ProjectUsage({ projectId }: { projectId: string }) {
   function apply(next: MemoryUsageFilter, nextRange: Range) {
     setRange(nextRange);
     setFilter(next);
-    setFilterError('');
+    setFilterError(false);
   }
 
   function applyForm(event: FormEvent<HTMLFormElement>) {
@@ -513,7 +558,7 @@ function ProjectUsage({ projectId }: { projectId: string }) {
       until === to ? filter.until : Number.isFinite(end) ? new Date(end).toISOString() : '';
     const span = Date.parse(nextUntil) - Date.parse(nextSince);
     if (!(span > 0 && span <= 90 * DAY_MS)) {
-      setFilterError('结束时间需晚于开始时间，范围最长 90 天。');
+      setFilterError(true);
       return;
     }
     apply(
@@ -536,12 +581,12 @@ function ProjectUsage({ projectId }: { projectId: string }) {
     !data.totals.logicalCalls &&
     !data.totals.knownTokens;
   return (
-    <section aria-label="Hument 模型用量" className="space-y-3">
+    <section aria-label={tr('memory.modelUsage')} className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-display text-title text-ink">Hument 模型用量</h2>
+        <h2 className="font-display text-title text-ink">{tr('memory.modelUsage')}</h2>
         <div className="flex flex-wrap items-center gap-2">
           <FilterGroup
-            label="用量时间范围"
+            label={tr('memory.usageTimeFilter')}
             value={String(range)}
             onChange={(value) => {
               if (value === 'custom') {
@@ -552,8 +597,11 @@ function ProjectUsage({ projectId }: { projectId: string }) {
               if (days && days !== range) apply({ ...filter, ...windowFor(days) }, days);
             }}
             items={[
-              ...RANGES.map((days) => ({ id: String(days), label: `近 ${days} 天` })),
-              { id: 'custom', label: '自定义' },
+              ...RANGES.map((days) => ({
+                id: String(days),
+                label: tr('memory.lastDays', { value: days }),
+              })),
+              { id: 'custom', label: tr('common.custom') },
             ]}
           />
           <Button
@@ -563,10 +611,12 @@ function ProjectUsage({ projectId }: { projectId: string }) {
             aria-controls="memory-usage-filters"
             onClick={() => {
               setAdvanced(!advanced);
-              setFilterError('');
+              setFilterError(false);
             }}
           >
-            筛选{activeFilters.length > 0 && ` · ${activeFilters.length}`}
+            {tr('memory.filters', {
+              value: activeFilters.length > 0 && ` · ${activeFilters.length}`,
+            })}
           </Button>
           <Button
             size="sm"
@@ -576,7 +626,7 @@ function ProjectUsage({ projectId }: { projectId: string }) {
               apply(range === 'custom' ? { ...filter } : { ...filter, ...windowFor(range) }, range)
             }
           >
-            刷新
+            {tr('common.refresh')}
           </Button>
         </div>
       </div>
@@ -588,62 +638,68 @@ function ProjectUsage({ projectId }: { projectId: string }) {
           className="space-y-3 border-y border-line py-3"
         >
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-5">
-            <Field label="开始时间（UTC）">
+            <Field label={tr('memory.startTime')}>
               <Input required type="datetime-local" name="since" defaultValue={from} />
             </Field>
-            <Field label="结束时间（UTC）">
+            <Field label={tr('memory.endTime')}>
               <Input required type="datetime-local" name="until" defaultValue={to} />
             </Field>
-            <Field label="模型">
+            <Field label={tr('common.model')}>
               <Input
                 name="model"
                 maxLength={200}
                 defaultValue={filter.model}
-                placeholder="精确模型名"
+                placeholder={tr('memory.exactModel')}
               />
             </Field>
-            <Field label="操作">
+            <Field label={tr('memory.operation')}>
               <Input
                 name="operation"
                 maxLength={128}
                 defaultValue={filter.operation}
-                placeholder="例如 formation"
+                placeholder={tr('memory.formationExample')}
               />
             </Field>
-            <Field label="Provider 操作">
+            <Field label={tr('memory.providerOperation')}>
               <Input
                 name="providerOperation"
                 maxLength={128}
                 defaultValue={filter.providerOperation}
-                placeholder="例如 embedding"
+                placeholder={tr('memory.embeddingExample')}
               />
             </Field>
           </div>
           {filterError && (
             <p role="alert" className="text-caption text-rose">
-              {filterError}
+              {tr('memory.invalidTimeRange')}
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" type="submit" variant="primary">
-              应用
+              {tr('memory.apply')}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => apply(windowFor(7), 7)}>
-              恢复默认
+              {tr('common.restoreDefaults')}
             </Button>
           </div>
         </form>
       )}
       {activeFilters.length > 0 && (
-        <div aria-label="当前筛选" className="flex flex-wrap gap-2">
-          {filter.model && <Tag tone="line">模型 · {filter.model}</Tag>}
-          {filter.operation && <Tag tone="line">操作 · {filter.operation}</Tag>}
+        <div aria-label={tr('memory.activeFilters')} className="flex flex-wrap gap-2">
+          {filter.model && (
+            <Tag tone="line">{tr('memory.modelFilter', { value: filter.model })}</Tag>
+          )}
+          {filter.operation && (
+            <Tag tone="line">{tr('memory.operationFilter', { value: filter.operation })}</Tag>
+          )}
           {filter.providerOperation && (
-            <Tag tone="line">Provider 操作 · {filter.providerOperation}</Tag>
+            <Tag tone="line">
+              {tr('memory.providerFilter', { value: filter.providerOperation })}
+            </Tag>
           )}
         </div>
       )}
-      {summary.state.status === 'loading' && <Loading label="正在读取用量汇总" />}
+      {summary.state.status === 'loading' && <Loading label={tr('memory.loadingUsage')} />}
       {summary.state.status === 'error' && (
         <UsageFailure error={summary.state.error} onRetry={summary.retry} />
       )}
@@ -654,20 +710,20 @@ function ProjectUsage({ projectId }: { projectId: string }) {
             <EmptyState
               title={
                 data.coverage.excludedUntimedRows
-                  ? '没有可计入的用量记录'
+                  ? tr('memory.noCountableUsage')
                   : activeFilters.length
-                    ? '没有匹配筛选的用量'
-                    : '此时间范围暂无用量记录'
+                    ? tr('memory.noMatchingUsage')
+                    : tr('memory.noUsageInPeriod')
               }
               description={
                 data.coverage.excludedUntimedRows
-                  ? '缺少开始时间的证据无法归入所选时间段。'
-                  : '可调整时间范围和筛选条件后再查看。'
+                  ? tr('memory.missingStartTime')
+                  : tr('memory.adjustFilters')
               }
             />
           ) : (
             <Panel
-              title="调用明细"
+              title={tr('memory.callDetails')}
               right={
                 <Button
                   size="sm"
@@ -676,7 +732,7 @@ function ProjectUsage({ projectId }: { projectId: string }) {
                   aria-controls="memory-usage-trace"
                   onClick={() => setTraceOpen(!traceOpen)}
                 >
-                  {traceOpen ? '收起明细' : '查看明细'}
+                  {traceOpen ? tr('memory.hideDetails') : tr('memory.showDetails')}
                 </Button>
               }
             >
@@ -684,9 +740,7 @@ function ProjectUsage({ projectId }: { projectId: string }) {
                 {traceOpen ? (
                   <UsageTrace projectId={projectId} filter={data.filter} />
                 ) : (
-                  <p className="text-body-small text-ink2">
-                    查看单条调用的模型、Token、成本和请求证据。
-                  </p>
+                  <p className="text-body-small text-ink2">{tr('memory.callDetailsHint')}</p>
                 )}
               </div>
             </Panel>
@@ -698,24 +752,25 @@ function ProjectUsage({ projectId }: { projectId: string }) {
 }
 
 export default function MemoryUsage({ project }: { project: MemoryProject }) {
+  const tr = useUiText();
   if (project.engine !== 'hument')
     return (
       <EmptyState
-        title="当前项目没有 Hument 用量"
-        description="模型用量可在使用 Hument 引擎的项目中查看。"
+        title={tr('memory.noHumentUsage')}
+        description={tr('memory.humentProjectsOnly')}
       />
     );
   if (!project.canReadUsage)
     return (
       <EmptyState
-        title="当前账号无法查看模型用量"
-        description="查看项目用量需要能够读取该项目的全部绑定资源。"
+        title={tr('memory.usageRestricted')}
+        description={tr('memory.usageRequiresAccess')}
       />
     );
   if (!project.engineAvailability.available)
     return (
       <EmptyState
-        title="Hument 用量暂不可用"
+        title={tr('memory.humentUsageUnavailable')}
         description={unavailable(project.engineAvailability.reason)}
       />
     );

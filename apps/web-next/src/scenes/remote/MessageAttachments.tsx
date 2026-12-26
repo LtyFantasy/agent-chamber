@@ -1,3 +1,4 @@
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   OUTPUT_CHUNK_BYTES,
@@ -19,6 +20,7 @@ export interface MediaTarget {
 }
 
 function Thumbnail({ target, id, name }: { target: MediaTarget; id: string; name: string }) {
+  const tr = useUiText();
   const {
     api,
     session: { id: sessionId },
@@ -56,7 +58,7 @@ function Thumbnail({ target, id, name }: { target: MediaTarget; id: string; name
   return (
     <span ref={node} className="grid place-items-center w-48 max-w-full h-32 bg-input">
       {error ? (
-        '缩略图不可用，查看原图'
+        tr('remote.thumbnailUnavailable')
       ) : src ? (
         <img
           src={src}
@@ -65,7 +67,7 @@ function Thumbnail({ target, id, name }: { target: MediaTarget; id: string; name
           onError={() => setError(true)}
         />
       ) : (
-        '查看原图'
+        tr('remote.viewOriginal')
       )}
     </span>
   );
@@ -81,6 +83,7 @@ function save(blob: Blob, name: string) {
 }
 
 function Preview({ blob, name, close }: { blob: Blob; name: string; close: () => void }) {
+  const tr = useUiText();
   const [src, setSrc] = useState('');
   const [text, setText] = useState('');
   useEffect(() => {
@@ -91,13 +94,14 @@ function Preview({ blob, name, close }: { blob: Blob; name: string; close: () =>
     }
     // 文本只渲染为纯文本，不执行 HTML、SVG 或脚本，也不让二进制占满阅读区。
     const reader = new FileReader();
-    const fallback = '此格式不支持在线预览，请下载后查看。';
+    const fallback = tr('remote.previewUnsupported');
     reader.onload = () => {
       const value = String(reader.result);
       setText(
         Array.from(value.slice(0, 1024)).some((ch) => ch.charCodeAt(0) < 9 || ch === '\ufffd')
           ? fallback
-          : (value || '空文件') + (blob.size > 65536 ? '\n… 仅预览前 64 KiB' : ''),
+          : (value || tr('remote.emptyFile')) +
+              (blob.size > 65536 ? tr('remote.previewTruncated') : ''),
       );
     };
     reader.onerror = () => setText(fallback);
@@ -105,7 +109,7 @@ function Preview({ blob, name, close }: { blob: Blob; name: string; close: () =>
     return () => reader.abort();
   }, [blob]);
   return (
-    <Modal open title="附件预览" onClose={close} className="min-w-0">
+    <Modal open title={tr('remote.attachmentPreview')} onClose={close} className="min-w-0">
       <div className="space-y-3">
         <p className="text-body-small [overflow-wrap:anywhere]">
           {name} · {fileSize(blob.size)}
@@ -115,13 +119,13 @@ function Preview({ blob, name, close }: { blob: Blob; name: string; close: () =>
             className="w-full max-h-[58dvh] object-contain"
             alt={name}
             src={src}
-            onError={() => setText('原图无法显示，请下载后查看。')}
+            onError={() => setText(tr('remote.originalUnavailable'))}
           />
         ) : (
           <pre className="mono text-code whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
         )}
         <Button size="sm" icon="download" onClick={() => save(blob, name)}>
-          下载此副本
+          {tr('remote.downloadCopy')}
         </Button>
       </div>
     </Modal>
@@ -137,14 +141,15 @@ interface CardProps {
 
 /** 按点击读取。工具行与独立附件共用同一条命令、字节偏移和取消路径。 */
 export function useAttachment(target: MediaTarget, messageId: string, file?: RemoteAttachment) {
+  const tr = useUiText();
   const { api, session: s } = target;
   const output = file?.kind === 'output';
   const live = output || file?.kind === 'reference';
   const reason =
     file?.status === 'unavailable'
-      ? '附件未同步、已过期或不可用。'
+      ? tr('remote.attachmentUnavailable')
       : file?.status === 'pending'
-        ? '正在同步附件…'
+        ? tr('remote.syncingAttachment')
         : live
           ? target.reason
           : '';
@@ -197,8 +202,8 @@ export function useAttachment(target: MediaTarget, messageId: string, file?: Rem
         if (result.state !== 'applied' || (result.sessionId && result.sessionId !== s.id)) {
           setFailure(
             result.state === 'rejected'
-              ? '设备无法读取文件，请确认文件仍存在且可访问。'
-              : '读取结果待确认，请核对设备连接。',
+              ? tr('remote.deviceCannotRead')
+              : tr('remote.readUnconfirmed'),
           );
           return;
         }
@@ -211,7 +216,7 @@ export function useAttachment(target: MediaTarget, messageId: string, file?: Rem
         const bytes = offset + blob.size;
         const more = file.size === undefined ? blob.size === OUTPUT_CHUNK_BYTES : bytes < file.size;
         if ((more && !blob.size) || blob.size > OUTPUT_CHUNK_BYTES) {
-          setFailure('输出分段不可用，请重新展开。');
+          setFailure(tr('remote.outputChunkUnavailable'));
           return;
         }
         // 字节偏移不可用字符串长度代替。流式解码保留段尾尚未收齐的 UTF-8 字节。
@@ -228,8 +233,8 @@ export function useAttachment(target: MediaTarget, messageId: string, file?: Rem
       if (!signal.aborted)
         setFailure(
           e instanceof HttpError && [404, 410].includes(e.status ?? 0)
-            ? '文件已移除、过期或无法访问。'
-            : '文件读取失败，请检查连接后重试。',
+            ? tr('remote.fileUnavailable')
+            : tr('remote.fileReadFailed'),
         );
     } finally {
       if (!signal.aborted) {
@@ -242,12 +247,13 @@ export function useAttachment(target: MediaTarget, messageId: string, file?: Rem
 }
 
 function AttachmentCard({ file, messageId, target }: CardProps) {
+  const tr = useUiText();
   const image = file.kind === 'image';
   const output = file.kind === 'output';
   const live = output || file.kind === 'reference';
   const state = useAttachment(target, messageId, file);
   const { job, reason, partial, read, preview, setPreview } = state;
-  const title = file.name + (file.line ? ' · 第 ' + file.line + ' 行' : '');
+  const title = file.name + (file.line ? tr('remote.lineNumber', { value: file.line }) : '');
   return (
     <figure className="my-2 border border-line bg-paper px-3 py-2 text-label space-y-2 min-w-0 max-w-full">
       {image && !reason && (
@@ -256,7 +262,7 @@ function AttachmentCard({ file, messageId, target }: CardProps) {
           variant="ghost"
           className="max-w-full [&>span]:p-0 [&>span>span]:min-w-0"
           disabled={!!job}
-          aria-label={'查看原图 · ' + file.name}
+          aria-label={tr('remote.viewOriginalNamed', { value: file.name })}
           onClick={() => void read('preview')}
         >
           <Thumbnail target={target} id={file.id} name={file.name} />
@@ -271,7 +277,11 @@ function AttachmentCard({ file, messageId, target }: CardProps) {
         <div className="min-w-0 flex-1 basis-32 [overflow-wrap:anywhere]">
           <p className="text-ink">{title}</p>
           <p className="text-mute-strong">
-            {output ? '工具输出' : live ? '电脑文件 · 点击时读取' : '会话副本'}
+            {output
+              ? tr('remote.toolOutput')
+              : live
+                ? tr('remote.computerFile')
+                : tr('remote.sessionCopy')}
             {file.size !== undefined && ' · ' + fileSize(file.size)}
           </p>
         </div>
@@ -281,26 +291,26 @@ function AttachmentCard({ file, messageId, target }: CardProps) {
               <Button
                 size="sm"
                 variant="ghost"
-                aria-label={'预览 · ' + file.name}
+                aria-label={tr('remote.previewFile', { value: file.name })}
                 disabled={!!job}
                 onClick={() => void read('preview')}
               >
-                预览
+                {tr('common.preview')}
               </Button>
             )}
             <Button
               size="sm"
-              aria-label={'下载 · ' + file.name}
+              aria-label={tr('remote.downloadFile', { value: file.name })}
               disabled={!!job}
               onClick={() => void read('download')}
             >
-              下载
+              {tr('common.download')}
             </Button>
           </>
         )}
         {!reason && output && !partial && (
           <Button size="sm" disabled={!!job} onClick={() => void read('output')}>
-            展开输出
+            {tr('remote.expandOutput')}
           </Button>
         )}
       </figcaption>
@@ -317,6 +327,7 @@ export function AttachmentResult({
   state: ReturnType<typeof useAttachment>;
   inline?: boolean;
 }) {
+  const tr = useUiText();
   const { partial, read, reset, reason, failure, job } = state;
   return (
     <>
@@ -324,22 +335,22 @@ export function AttachmentResult({
         <>
           <pre
             role="region"
-            aria-label="分段工具输出"
+            aria-label={tr('remote.chunkedOutput')}
             tabIndex={0}
             className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] mono text-code"
           >
             {partial.text}
           </pre>
           <div className="flex items-center gap-2 flex-wrap">
-            <span>已读取 {fileSize(partial.bytes)}</span>
+            <span>{tr('remote.readAmount', { value: fileSize(partial.bytes) })}</span>
             {partial.more && (
               <Button size="sm" disabled={!!job || !!reason} onClick={() => void read('output')}>
-                加载下一段
+                {tr('remote.nextSegment')}
               </Button>
             )}
             {!inline && (
               <Button size="sm" variant="ghost" disabled={!!job} onClick={reset}>
-                收起输出
+                {tr('remote.collapseOutput')}
               </Button>
             )}
           </div>
@@ -350,11 +361,11 @@ export function AttachmentResult({
       ) : failure ? (
         <p role="alert">{failure}</p>
       ) : job ? (
-        <p role="status">正在读取…</p>
+        <p role="status">{tr('remote.reading')}</p>
       ) : null}
       {inline && !partial && !reason && !job && (
         <Button size="sm" variant="ghost" onClick={() => void read('output')}>
-          {failure ? '重试读取' : '读取输出'}
+          {failure ? tr('remote.retryRead') : tr('remote.readOutput')}
         </Button>
       )}
     </>

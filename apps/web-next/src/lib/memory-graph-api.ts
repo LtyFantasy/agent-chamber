@@ -20,6 +20,7 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import type { MemoryViewResolution } from '@agent-chamber/shared';
 import type {
   BrowserGroupDetail,
@@ -52,10 +53,10 @@ const RESOLUTIONS = ['R0', 'R1', 'R2', 'R3', 'R4'] as const;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function invalid(detail: string): never {
-  throw new HttpError('invalid-response', `Memory 星图接口返回的载荷不可信：${detail}`);
+  throw new HttpError('invalid-response', uiText('memory.invalidGraphPayload', { value: detail }));
 }
 function record(value: unknown, path: string): Record<string, unknown> {
-  if (!isRecord(value)) invalid(`${path} 不是对象`);
+  if (!isRecord(value)) invalid(uiText('common.expectedObject', { value: path }));
   return value;
 }
 function string(
@@ -65,34 +66,37 @@ function string(
   allowEmpty = false,
 ): string {
   const value = raw[key];
-  if (typeof value !== 'string' || (!allowEmpty && !value)) invalid(`${path}.${key} 不是字符串`);
+  if (typeof value !== 'string' || (!allowEmpty && !value))
+    invalid(uiText('common.expectedFieldString', { value: path, value2: key }));
   return value;
 }
 function boolean(raw: Record<string, unknown>, key: string, path: string): boolean {
   const value = raw[key];
-  if (typeof value !== 'boolean') invalid(`${path}.${key} 不是布尔值`);
+  if (typeof value !== 'boolean')
+    invalid(uiText('common.expectedFieldBoolean', { value: path, value2: key }));
   return value;
 }
 function integer(raw: Record<string, unknown>, key: string, path: string, minimum = 0): number {
   const value = raw[key];
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum)
-    invalid(`${path}.${key} 不是合法整数`);
+    invalid(uiText('memory.invalidInteger', { value: path, value2: key }));
   return value;
 }
 function iso(raw: Record<string, unknown>, key: string, path: string): string {
   const value = string(raw, key, path);
-  if (Number.isNaN(Date.parse(value))) invalid(`${path}.${key} 不是合法时间`);
+  if (Number.isNaN(Date.parse(value)))
+    invalid(uiText('memory.invalidTime', { value: path, value2: key }));
   return value;
 }
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], path: string): T {
   if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value))
-    invalid(`${path} 不在允许集合内`);
+    invalid(uiText('memory.notAllowed', { value: path }));
   return value as T;
 }
 function strings(raw: Record<string, unknown>, key: string, path: string): string[] {
   const value = raw[key];
   if (!Array.isArray(value) || value.some((item) => typeof item !== 'string'))
-    invalid(`${path}.${key} 不是字符串数组`);
+    invalid(uiText('memory.invalidStringArray', { value: path, value2: key }));
   return value as string[];
 }
 function encoded(value: string): string {
@@ -101,7 +105,7 @@ function encoded(value: string): string {
 
 function parseProjectionPage(value: unknown, path: string): MemoryProjectionPage {
   const raw = record(value, path);
-  if (raw.total_kind !== 'exact') invalid(`${path}.total_kind 必须为 exact`);
+  if (raw.total_kind !== 'exact') invalid(uiText('memory.expectedExactTotal', { value: path }));
   return {
     total: integer(raw, 'total', path),
     total_kind: 'exact',
@@ -130,7 +134,7 @@ export async function readMemoryGraphPage(
   projectId: string,
   signal: AbortSignal,
 ): Promise<MemoryGraphPage> {
-  if (!UUID.test(projectId)) throw new HttpError('http', 'Memory 项目 ID 不合法', 400);
+  if (!UUID.test(projectId)) throw new HttpError('http', uiText('memory.invalidProjectId'), 400);
   const raw = record(
     await httpRequest({
       method: 'GET',
@@ -141,8 +145,8 @@ export async function readMemoryGraphPage(
     'graph',
   );
   const engine = record(raw.engine, 'graph.engine');
-  if (!Array.isArray(engine.nodes)) invalid('graph.engine.nodes 不是数组');
-  if (!Array.isArray(engine.edges)) invalid('graph.engine.edges 不是数组');
+  if (!Array.isArray(engine.nodes)) invalid(uiText('memory.invalidGraphNodes'));
+  if (!Array.isArray(engine.edges)) invalid(uiText('memory.invalidGraphEdges'));
   const target = isRecord(engine.target) ? engine.target : null;
   const workspaceId = target && typeof target.workspace_id === 'string' ? target.workspace_id : '';
   const nodes = engine.nodes.map((item, index) => {
@@ -175,7 +179,7 @@ export async function readMemoryGraphPage(
       ? undefined
       : (() => {
           if (!Array.isArray(engine.navigation_edges))
-            invalid('graph.engine.navigation_edges 不是数组');
+            invalid(uiText('memory.invalidNavigationEdges'));
           return engine.navigation_edges.map((item, index) => {
             const path = `graph.navigation_edges[${index}]`;
             const link = record(item, path);
@@ -188,13 +192,13 @@ export async function readMemoryGraphPage(
         })();
   let memberships: GraphPage['memberships'];
   if (raw.groupMemberships !== undefined) {
-    if (!Array.isArray(raw.groupMemberships)) invalid('graph.groupMemberships 不是数组');
+    if (!Array.isArray(raw.groupMemberships)) invalid(uiText('memory.invalidGroupMemberships'));
     const nodeIds = new Set(nodes.map((node) => node.memory_id));
     memberships = raw.groupMemberships.map((item, index) => {
       const path = `graph.groupMemberships[${index}]`;
       const membership = record(item, path);
       const memoryId = string(membership, 'memoryId', path);
-      if (!nodeIds.has(memoryId)) invalid(`${path}.memoryId 不在本页节点内`);
+      if (!nodeIds.has(memoryId)) invalid(uiText('memory.nodeOutsidePage', { value: path }));
       return { group_id: string(membership, 'groupId', path), memory_id: memoryId };
     });
   }
@@ -229,8 +233,11 @@ export async function readBrowserGroupDirectory(
   );
   const ids = strings(raw, 'groupIds', 'groupDirectory');
   if (ids.some((id) => !id) || new Set(ids).size !== ids.length)
-    invalid('groupDirectory.groupIds 包含空值或重复值');
-  return ids.map((group_id) => ({ group_id, name: `记忆群 ${group_id.slice(-8)}` }));
+    invalid(uiText('memory.invalidGroupIds'));
+  return ids.map((group_id) => ({
+    group_id,
+    name: uiText('memory.groupName', { value: group_id.slice(-8) }),
+  }));
 }
 
 /** 将平台的授权成员页投影为组件合同，缺少可授权出处的正文与元数据不交付。 */
@@ -251,8 +258,8 @@ export async function readBrowserGroupDetail(
     }),
     'groupDetail',
   );
-  if (string(raw, 'groupId', 'groupDetail') !== groupId) invalid('groupDetail.groupId 与请求不符');
-  if (!Array.isArray(raw.members)) invalid('groupDetail.members 不是数组');
+  if (string(raw, 'groupId', 'groupDetail') !== groupId) invalid(uiText('memory.groupIdMismatch'));
+  if (!Array.isArray(raw.members)) invalid(uiText('memory.invalidGroupMembers'));
   const members = raw.members.map((item, index) => {
     const path = `groupDetail.members[${index}]`;
     const member = record(item, path);
@@ -269,7 +276,7 @@ export async function readBrowserGroupDetail(
     members.length > count ||
     new Set(members.map((item) => item.memory_id)).size !== members.length
   ) {
-    invalid('groupDetail.members 与成员计数不符');
+    invalid(uiText('memory.memberCountMismatch'));
   }
   const next = raw.nextCursor === undefined ? undefined : string(raw, 'nextCursor', 'groupDetail');
   return {
@@ -306,7 +313,7 @@ export async function readBrowserMemoryDetail(
   const engine = record(raw.engine, 'memoryDetail.engine');
   const memory = record(engine.memory, 'memoryDetail.memory');
   if (string(memory, 'memory_id', 'memoryDetail.memory') !== engineMemoryId)
-    invalid('memory_id 与请求不符');
+    invalid(uiText('memory.memoryIdMismatch'));
   for (const key of [
     'kind',
     'scope',
@@ -331,8 +338,7 @@ export async function readBrowserMemoryDetail(
 
   const sections = record(engine.sections, 'memoryDetail.sections');
   const representations = record(sections.representations, 'memoryDetail.representations');
-  if (!Array.isArray(representations.ladder))
-    invalid('memoryDetail.representations.ladder 不是数组');
+  if (!Array.isArray(representations.ladder)) invalid(uiText('memory.invalidRepresentationLadder'));
   const ladder = representations.ladder.map((item, index) => {
     const path = `memoryDetail.ladder[${index}]`;
     const slot = record(item, path);
@@ -341,7 +347,8 @@ export async function readBrowserMemoryDetail(
     boolean(slot, 'active', path);
     integer(slot, 'historical_count', path);
     if (slot.current === null) {
-      if (state === 'current_materialized') invalid(`${path} state 与 current 不一致`);
+      if (state === 'current_materialized')
+        invalid(uiText('memory.stateMismatch', { value: path }));
       return slot;
     }
     const current = record(slot.current, `${path}.current`);
@@ -352,19 +359,19 @@ export async function readBrowserMemoryDetail(
     integer(current, 'original_bytes', `${path}.current`);
     boolean(current, 'body_truncated', `${path}.current`);
     iso(current, 'created_at', `${path}.current`);
-    if (state !== 'current_materialized') invalid(`${path} state 与 current 不一致`);
+    if (state !== 'current_materialized') invalid(uiText('memory.stateMismatch', { value: path }));
     return slot;
   });
-  if (ladder.length !== 5) invalid('表示阶梯必须包含五个槽位');
+  if (ladder.length !== 5) invalid(uiText('memory.ladderSize'));
 
   const anchors = record(sections.anchors, 'memoryDetail.anchors');
-  if (!Array.isArray(anchors.items)) invalid('memoryDetail.anchors.items 不是数组');
+  if (!Array.isArray(anchors.items)) invalid(uiText('memory.invalidAnchors'));
   parseProjectionPage(anchors.page, 'memoryDetail.anchors.page');
   const relations = record(sections.relations, 'memoryDetail.relations');
-  if (!Array.isArray(relations.items)) invalid('memoryDetail.relations.items 不是数组');
+  if (!Array.isArray(relations.items)) invalid(uiText('memory.invalidRelations'));
   // 正式关系段的 authority 是常量；少数引擎版本省略该键，按合同补 'formal'，出现其它值仍拒绝。
   if (relations.authority !== undefined && relations.authority !== 'formal')
-    invalid('memoryDetail.relations.authority 必须为 formal');
+    invalid(uiText('memory.expectedFormalRelations'));
   relations.authority = 'formal';
   parseProjectionPage(relations.page, 'memoryDetail.relations.page');
 

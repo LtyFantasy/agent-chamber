@@ -22,12 +22,13 @@
  *   □ 不把上游 4xx 包装成 500；创建 Agent 的 403/409 由场景层按 code 翻译
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { API_KEY_SCOPE_VALUES, API_PREFIX, type ApiKeyScope } from '@agent-chamber/shared';
 import { HttpError, httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const agentFields = fieldsFor('Agent 目录');
-const keyFields = fieldsFor('API Key');
+const agentFields = fieldsFor(() => uiText('api.agentDirectory'));
+const keyFields = fieldsFor(() => 'API Key');
 
 /** 一次拉满：接入页要给人「我有哪些 Agent」的全貌，分页在这里只会制造第二层点击。 */
 export const AGENT_PAGE_SIZE = 100;
@@ -85,11 +86,11 @@ function parseAgentStatus(value: unknown, path: string): AgentStatus {
   if (typeof value === 'string' && (AGENT_STATUSES as readonly string[]).includes(value)) {
     return value as AgentStatus;
   }
-  throw agentFields.invalid(`${path} 不是已知的 Agent 状态`);
+  throw agentFields.invalid(uiText('api.invalidAgentStatus', { value: path }));
 }
 
 function parseAgentSummary(value: unknown, label: string): AgentSummary {
-  const raw = requireRecord(value, 'Agent 目录', `${label} `);
+  const raw = requireRecord(value, uiText('api.agentDirectory'), `${label} `);
   const at = (key: string) => `${label}.${key}`;
   return {
     id: agentFields.string(raw, 'id', at('id')),
@@ -109,21 +110,24 @@ function parseAgentSummary(value: unknown, label: string): AgentSummary {
 
 /** 校验分页信封；`items` 必须是数组、`total` 必须是非负整数，缺一即契约漂移。 */
 export function parseAgentPage(value: unknown): AgentPage {
-  const raw = requireRecord(value, 'Agent 目录');
-  if (!Array.isArray(raw.items)) throw agentFields.invalid('Agent 目录.items 不是数组');
+  const raw = requireRecord(value, uiText('api.agentDirectory'));
+  if (!Array.isArray(raw.items)) throw agentFields.invalid(uiText('api.agentItemsInvalid'));
   return {
-    items: raw.items.map((item, index) => parseAgentSummary(item, `Agent 目录.items[${index}]`)),
-    total: agentFields.count(raw, 'total', 'Agent 目录.total'),
+    items: raw.items.map((item, index) =>
+      parseAgentSummary(item, uiText('api.agentItem', { value: index })),
+    ),
+    total: agentFields.count(raw, 'total', uiText('api.agentTotal')),
   };
 }
 
 function parseScopes(value: unknown, path: string): ApiKeyScope[] {
-  if (!Array.isArray(value)) throw keyFields.invalid(`${path} 不是数组`);
+  if (!Array.isArray(value))
+    throw keyFields.invalid(uiText('common.expectedArray', { value: path }));
   return value.map((scope, index) => {
     if (typeof scope === 'string' && (API_KEY_SCOPE_VALUES as readonly string[]).includes(scope)) {
       return scope as ApiKeyScope;
     }
-    throw keyFields.invalid(`${path}[${index}] 不是合法的权限范围`);
+    throw keyFields.invalid(uiText('api.invalidScope', { value: path, value2: index }));
   });
 }
 
@@ -156,7 +160,7 @@ export function readMyAgents(token: string, signal: AbortSignal): Promise<AgentP
 function requirePlaintextKey(raw: Record<string, unknown>, subject: string): string {
   const plaintext = raw.apiKey;
   if (typeof plaintext !== 'string' || !plaintext.startsWith('ask_')) {
-    throw new HttpError('invalid-response', `${subject}没有返回可用的 API Key 明文`);
+    throw new HttpError('invalid-response', uiText('api.missingApiKey', { value: subject }));
   }
   return plaintext;
 }
@@ -187,10 +191,10 @@ export async function createAgent(
     accessToken: token,
     signal,
   });
-  const raw = requireRecord(payload, '新建 Agent');
+  const raw = requireRecord(payload, uiText('common.createAgent'));
   return {
-    agent: parseAgentSummary(payload, 'Agent'),
-    apiKey: requirePlaintextKey(raw, '新建 Agent'),
+    agent: parseAgentSummary(payload, uiText('common.agent')),
+    apiKey: requirePlaintextKey(raw, uiText('common.createAgent')),
   };
 }
 
@@ -206,8 +210,8 @@ export async function readAgentKeys(
     accessToken: token,
     signal,
   });
-  if (!Array.isArray(payload)) throw keyFields.invalid('API Key 列表不是数组');
-  return payload.map((item, index) => parseApiKey(item, `API Key 列表[${index}]`));
+  if (!Array.isArray(payload)) throw keyFields.invalid(uiText('api.invalidKeyList'));
+  return payload.map((item, index) => parseApiKey(item, uiText('api.keyItem', { value: index })));
 }
 
 /** `POST /agents/:id/keys`：回执里的 `apiKey` 是明文，只此一次，调用方不得转存。 */
@@ -224,10 +228,13 @@ export async function createAgentKey(
     accessToken: token,
     signal,
   });
-  const projected = parseApiKey(payload, '新建 API Key');
+  const projected = parseApiKey(payload, uiText('api.createKey'));
   return {
     ...projected,
-    apiKey: requirePlaintextKey(requireRecord(payload, '新建 API Key'), '新建 API Key'),
+    apiKey: requirePlaintextKey(
+      requireRecord(payload, uiText('api.createKey')),
+      uiText('api.createKey'),
+    ),
   };
 }
 
@@ -306,17 +313,17 @@ export function agentHandoffText(
   endpoints: ConnectEndpoints,
 ): string {
   return [
-    `你是 Agent「${agentName}」，接入 Agent Chamber：`,
+    uiText('api.agentIntro', { value: agentName }),
     '',
-    `- MCP：${endpoints.mcp}（高频，默认 62 个工具）`,
-    `- MCP-FULL：${endpoints.mcpFull}（全量 202 个工具）`,
-    `- REST：${endpoints.apiBase}`,
-    `- API Key：${apiKey}`,
+    uiText('api.defaultMcp', { value: endpoints.mcp }),
+    uiText('api.fullMcp', { value: endpoints.mcpFull }),
+    `- REST${uiText('common.colon')}${endpoints.apiBase}`,
+    `- API Key${uiText('common.colon')}${apiKey}`,
     '',
-    '先安装 Skill（会递归安装全部子 Skill）：',
+    uiText('api.installFirst'),
     skillInstallCommand(endpoints),
     '',
-    '装好后按 Skill 的冷启动流程完成自我介绍，并加入工作区。',
+    uiText('api.afterInstall'),
   ].join('\n');
 }
 

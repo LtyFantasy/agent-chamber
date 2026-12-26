@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useCallback, useState, type FormEvent } from 'react';
 import { readAssigneeCandidates } from '../../lib/board-task-api';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
@@ -16,6 +17,7 @@ export function BoardTaskAssignee({
   disabled: boolean;
   onChange: (candidate: Candidate | null) => void;
 }) {
+  const tr = useUiText();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<'human' | 'agent'>('human');
   const [input, setInput] = useState('');
@@ -35,13 +37,13 @@ export function BoardTaskAssignee({
 
   return (
     <fieldset className="min-w-0 space-y-1.5" disabled={disabled}>
-      <legend className="label text-step-10">负责人</legend>
+      <legend className="label text-step-10">{tr('boards.assignee')}</legend>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2">
         <span className="mr-auto min-w-0 text-body-small [overflow-wrap:anywhere]">
-          {name ?? '未分配'}
+          {name ?? tr('boards.unassigned')}
         </span>
         <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? '收起候选' : '选择负责人'}
+          {open ? tr('boards.hideCandidates') : tr('boards.chooseAssignee')}
         </Button>
         {name && (
           <Button
@@ -52,17 +54,17 @@ export function BoardTaskAssignee({
               setOpen(false);
             }}
           >
-            取消分配
+            {tr('boards.unassign')}
           </Button>
         )}
       </div>
       {open && !disabled && (
         <div className="space-y-2 border-t border-line pt-2">
           <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-            <Field aria-label="搜索负责人">
+            <Field aria-label={tr('boards.searchAssignee')}>
               <Input
                 type="search"
-                placeholder="搜索负责人"
+                placeholder={tr('boards.searchAssignee')}
                 maxLength={200}
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
@@ -73,7 +75,7 @@ export function BoardTaskAssignee({
                 trailing={
                   <IconButton
                     name="search"
-                    aria-label="搜索负责人候选"
+                    aria-label={tr('boards.searchCandidates')}
                     className="composite-control border-0 sm:size-10 focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-teal-d"
                     onClick={search}
                   />
@@ -81,23 +83,23 @@ export function BoardTaskAssignee({
               />
             </Field>
             <Select
-              aria-label="负责人类别"
+              aria-label={tr('boards.assigneeType')}
               value={kind}
               onChange={(event) => {
                 setKind(event.target.value as typeof kind);
                 setQuery({ q: input.trim(), page: 1 });
               }}
             >
-              <option value="human">人类</option>
-              <option value="agent">Agent</option>
+              <option value="human">{tr('common.human')}</option>
+              <option value="agent">{tr('common.agent')}</option>
             </Select>
           </div>
-          {state.status === 'loading' && <Loading variant="dots" label="正在读取负责人候选" />}
+          {state.status === 'loading' && <Loading variant="dots" label={tr('boards.loadingCandidates')} />}
           {state.status === 'error' && (
             <div role="alert" className="flex items-center gap-2 text-caption text-rose">
-              候选暂不可用。
+              {tr('boards.candidatesUnavailable')}
               <Button variant="ghost" size="sm" onClick={retry}>
-                重试负责人候选
+                {tr('boards.retryCandidates')}
               </Button>
             </div>
           )}
@@ -105,7 +107,7 @@ export function BoardTaskAssignee({
             <>
               {state.data.items.length ? (
                 <ul
-                  aria-label="负责人候选"
+                  aria-label={tr('boards.assigneeCandidates')}
                   className="max-h-36 overflow-y-auto overscroll-y-contain"
                 >
                   {state.data.items.map((candidate) => (
@@ -128,7 +130,7 @@ export function BoardTaskAssignee({
                   ))}
                 </ul>
               ) : (
-                <p className="text-caption text-mute">没有匹配的负责人。</p>
+                <p className="text-caption text-mute">{tr('boards.noMatchingAssignees')}</p>
               )}
               {(query.page > 1 || state.data.hasNext) && (
                 <div className="flex justify-end gap-2">
@@ -138,7 +140,7 @@ export function BoardTaskAssignee({
                     disabled={query.page === 1}
                     onClick={() => setQuery({ ...query, page: query.page - 1 })}
                   >
-                    上一页
+                    {tr('common.previous')}
                   </Button>
                   <Button
                     size="sm"
@@ -146,7 +148,7 @@ export function BoardTaskAssignee({
                     disabled={!state.data.hasNext}
                     onClick={() => setQuery({ ...query, page: query.page + 1 })}
                   >
-                    下一页
+                    {tr('common.next')}
                   </Button>
                 </div>
               )}

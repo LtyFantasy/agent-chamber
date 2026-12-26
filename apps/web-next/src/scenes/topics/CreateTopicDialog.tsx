@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Visibility, type CreateTopicInput } from '@agent-chamber/shared';
 import { useAuth } from '../../components/auth/AuthProvider';
@@ -23,6 +24,7 @@ const TITLE_MAX_LENGTH = 255;
 const DESCRIPTION_MAX_LENGTH = 5000;
 
 export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDialogProps) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -41,11 +43,11 @@ export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDia
     const cleanTitle = title.trim();
     const cleanDescription = description.trim();
     const fieldErrors: typeof errors = {};
-    if (!cleanTitle) fieldErrors.title = '请输入话题标题。';
+    if (!cleanTitle) fieldErrors.title = tr('topics.titleRequired');
     else if (Array.from(cleanTitle).length > TITLE_MAX_LENGTH)
-      fieldErrors.title = `标题最多 ${TITLE_MAX_LENGTH} 个字符。`;
+      fieldErrors.title = tr('topics.titleLimit', { value: TITLE_MAX_LENGTH });
     if (Array.from(cleanDescription).length > DESCRIPTION_MAX_LENGTH)
-      fieldErrors.description = `描述最多 ${DESCRIPTION_MAX_LENGTH} 个字符。`;
+      fieldErrors.description = tr('topics.descriptionLimit', { value: DESCRIPTION_MAX_LENGTH });
     setErrors(fieldErrors);
     setFailure(undefined);
     if (Object.keys(fieldErrors).length) return;
@@ -75,7 +77,7 @@ export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDia
       if (!controller.signal.aborted) onCreated(id);
     } catch (error) {
       if (!controller.signal.aborted) {
-        setFailure(error instanceof HttpError ? error.message : '创建话题失败，请重试。');
+        setFailure(error instanceof HttpError ? error.message : tr('topics.createFailed'));
       }
     } finally {
       request.current = null;
@@ -88,9 +90,9 @@ export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDia
   }
 
   return (
-    <Modal open onClose={close} title="新建 Topic">
+    <Modal open onClose={close} title={tr('topics.createTitle')}>
       <form noValidate onSubmit={submit} className="space-y-4">
-        <Field label="标题" error={errors.title}>
+        <Field label={tr('common.title')} error={errors.title}>
           <Input
             value={title}
             disabled={pending}
@@ -98,7 +100,7 @@ export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDia
             required
           />
         </Field>
-        <Field label="描述" error={errors.description}>
+        <Field label={tr('topics.description')} error={errors.description}>
           <Textarea
             value={description}
             disabled={pending}
@@ -107,11 +109,9 @@ export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDia
           />
         </Field>
         <Field
-          label="可见性"
+          label={tr('common.visibility')}
           hint={
-            visibility === Visibility.PRIVATE
-              ? '仅获准的协作者可以访问。'
-              : '平台成员可以查看并加入。'
+            visibility === Visibility.PRIVATE ? tr('topics.privateHint') : tr('topics.publicHint')
           }
         >
           <Select
@@ -119,8 +119,8 @@ export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDia
             disabled={pending}
             onChange={(event) => setVisibility(event.target.value as Visibility)}
           >
-            <option value={Visibility.OPEN}>公开</option>
-            <option value={Visibility.PRIVATE}>私密</option>
+            <option value={Visibility.OPEN}>{tr('common.public')}</option>
+            <option value={Visibility.PRIVATE}>{tr('common.private')}</option>
           </Select>
         </Field>
         {failure && (
@@ -133,16 +133,16 @@ export default function CreateTopicDialog({ onClose, onCreated }: CreateTopicDia
         )}
         <div className="flex flex-wrap justify-end gap-3 pt-1">
           <Button size="sm" variant="ghost" disabled={pending} onClick={close}>
-            取消
+            {tr('common.cancel')}
           </Button>
           <Button
             size="sm"
             variant="primary"
             type="submit"
             loading={pending}
-            loadingLabel="正在创建"
+            loadingLabel={tr('common.creating')}
           >
-            创建并进入
+            {tr('topics.createAndOpen')}
           </Button>
         </div>
       </form>

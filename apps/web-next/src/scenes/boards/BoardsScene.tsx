@@ -1,5 +1,7 @@
 'use client';
 
+import { localFormatter } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useId } from 'react';
 import Link from 'next/link';
 import { TaskStatus, type BoardDirectorySummary } from '@agent-chamber/shared';
@@ -17,8 +19,10 @@ import {
 } from '../../ui';
 import { cn } from '../../utils/cn';
 
-const boardDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' });
-const boardNumber = new Intl.NumberFormat('zh-CN');
+const boardDate = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
+);
+const boardNumber = localFormatter((locale) => new Intl.NumberFormat(locale));
 const pagerLinkClass =
   'inline-flex min-h-11 items-center gap-2 px-2 text-body-small text-teal-d hover:underline sm:min-h-8';
 
@@ -34,30 +38,39 @@ function formatCompletion(completion: number): string {
 }
 
 function DirectorySummary({ total, summary }: { total: number; summary?: BoardDirectorySummary }) {
+  const tr = useUiText();
   const completion =
     summary && summary.taskCount > 0
       ? (summary.completedTaskCount / summary.taskCount) * 100
       : undefined;
-  const metrics = [{ label: '看板', value: boardNumber.format(total) }];
+  const metrics = [{ id: 'boards', label: tr('common.board'), value: boardNumber().format(total) }];
   if (summary) {
     metrics.push(
-      { label: '全部任务', value: boardNumber.format(summary.taskCount) },
-      { label: '已完成任务', value: boardNumber.format(summary.completedTaskCount) },
-      { label: '完成率', value: completion === undefined ? '—' : formatCompletion(completion) },
+      { id: 'tasks', label: tr('boards.allTasks'), value: boardNumber().format(summary.taskCount) },
+      {
+        id: 'done',
+        label: tr('common.completedTasks'),
+        value: boardNumber().format(summary.completedTaskCount),
+      },
+      {
+        id: 'completion',
+        label: tr('common.completion'),
+        value: completion === undefined ? '—' : formatCompletion(completion),
+      },
     );
   }
 
   return (
     <dl
-      aria-label="看板目录统计"
+      aria-label={tr('boards.boardStatistics')}
       className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4 sm:gap-x-5"
     >
-      {metrics.map(({ label, value }) => (
-        <div key={label} className="min-w-0 border-l border-line2 py-1 pl-4">
+      {metrics.map(({ id, label, value }) => (
+        <div key={id} className="min-w-0 border-l border-line2 py-1 pl-4">
           <dt className="label text-caption text-ink2">{label}</dt>
           <dd className="mt-1 font-display font-light text-heading text-ink">
             {value}
-            {label === '完成率' && completion !== undefined && (
+            {id === 'completion' && completion !== undefined && (
               <div aria-hidden="true" className="mt-2 max-w-32">
                 <Progress value={completion} thin />
               </div>
@@ -70,10 +83,11 @@ function DirectorySummary({ total, summary }: { total: number; summary?: BoardDi
 }
 
 function ColumnDistribution({ columns }: { columns: NonNullable<BoardPreview['lists']> }) {
+  const tr = useUiText();
   const maximum = columns.reduce((largest, column) => Math.max(largest, column.taskCount), 1);
   return (
     <ul
-      aria-label="各列任务数"
+      aria-label={tr('boards.tasksPerColumn')}
       className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(2.75rem,1fr))] gap-x-1.5 gap-y-2"
     >
       {columns.map((column) => (
@@ -98,6 +112,7 @@ function ColumnDistribution({ columns }: { columns: NonNullable<BoardPreview['li
 }
 
 function BoardCard({ board, page }: { board: BoardPreview; page: number }) {
+  const tr = useUiText();
   const completionId = useId();
   const { taskCount, completedTaskCount } = board;
   // The ring measures completed tasks across the Board; the bars below only cover visible columns.
@@ -130,9 +145,9 @@ function BoardCard({ board, page }: { board: BoardPreview; page: number }) {
               <time
                 className="mono text-caption text-ink2"
                 dateTime={board.updatedAt}
-                title="看板更新时间"
+                title={tr('boards.boardUpdatedAt')}
               >
-                {boardDate.format(new Date(board.updatedAt))}
+                {boardDate().format(new Date(board.updatedAt))}
               </time>
             )}
             <h2 className="mt-1 font-display font-light text-title text-ink [overflow-wrap:anywhere] group-hover:text-teal-d">
@@ -147,14 +162,14 @@ function BoardCard({ board, page }: { board: BoardPreview; page: number }) {
           {completion !== undefined && (
             <div className="shrink-0">
               <span id={completionId} className="sr-only">
-                {completedTaskCount} / {taskCount} 项任务已完成
+                {tr('boards.completedTasks', { value: completedTaskCount, value2: taskCount })}
               </span>
               <div aria-hidden="true">
                 <Ring
                   value={completion}
                   label={formatCompletion(completion)}
                   size={88}
-                  sub={taskCount === 0 ? '暂无任务' : '已完成'}
+                  sub={taskCount === 0 ? tr('boards.noTasks') : tr('common.done')}
                 />
               </div>
             </div>
@@ -166,11 +181,11 @@ function BoardCard({ board, page }: { board: BoardPreview; page: number }) {
             {board.memberCount !== undefined && (
               <span className="inline-flex items-center gap-1.5">
                 <Icon name="users" size={14} />
-                {board.memberCount} 位成员
+                {tr('boards.memberCount', { value: board.memberCount })}
               </span>
             )}
             <span className="ml-auto inline-flex items-center gap-2 group-hover:text-teal-d">
-              {taskCount !== undefined && `${taskCount} 项任务`}
+              {taskCount !== undefined && tr('boards.taskCount', { value: taskCount })}
               <Icon name="arrow" size={14} />
             </span>
           </div>
@@ -181,6 +196,7 @@ function BoardCard({ board, page }: { board: BoardPreview; page: number }) {
 }
 
 export default function BoardsScene({ page }: { page: number }) {
+  const tr = useUiText();
   const readPage = useCallback(
     (token: string, signal: AbortSignal) => readBoardDirectory(token, page, signal),
     [page],
@@ -190,20 +206,27 @@ export default function BoardsScene({ page }: { page: number }) {
 
   return (
     <section className="space-y-6">
-      <SectionTitle seq="项目目录" title="Boards 项目看板" />
+      <SectionTitle title={tr('nav.boards')} />
       {state.status === 'loading' && (
         <Panel>
-          <Loading label="正在读取看板目录" />
+          <Loading label={tr('boards.loadingBoards')} />
         </Panel>
       )}
       {state.status === 'error' && (
-        <ErrorState title="看板目录暂不可用" description={state.message} onRetry={retry} />
+        <ErrorState
+          title={tr('boards.boardsUnavailable')}
+          description={state.message}
+          onRetry={retry}
+        />
       )}
       {directory && (
         <>
           <DirectorySummary total={directory.total} summary={directory.summary} />
           {directory.items.length ? (
-            <ul aria-label="看板目录" className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+            <ul
+              aria-label={tr('boards.boardDirectory')}
+              className="grid gap-5 md:grid-cols-2 xl:grid-cols-3"
+            >
               {directory.items.map((board) => (
                 <li className="min-w-0" key={board.id}>
                   <BoardCard board={board} page={directory.page} />
@@ -212,16 +235,16 @@ export default function BoardsScene({ page }: { page: number }) {
             </ul>
           ) : (
             <EmptyState
-              title={directory.total > 0 ? '本页没有看板' : '没有可查看的看板'}
+              title={
+                directory.total > 0 ? tr('boards.emptyBoardPage') : tr('boards.noVisibleBoards')
+              }
               description={
-                directory.total > 0
-                  ? '返回第一页查看当前可用的看板。'
-                  : '可访问的项目看板会在这里显示。'
+                directory.total > 0 ? tr('boards.firstPageHint') : tr('boards.boardsHint')
               }
               action={
                 directory.page > 1 ? (
                   <Link className={pagerLinkClass} href="/boards">
-                    返回第一页
+                    {tr('common.firstPage')}
                   </Link>
                 ) : undefined
               }
@@ -229,11 +252,11 @@ export default function BoardsScene({ page }: { page: number }) {
           )}
           {directory.totalPages > 1 && directory.items.length > 0 && (
             <nav
-              aria-label="看板目录分页"
+              aria-label={tr('boards.boardPagination')}
               className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2"
             >
               <span className="mono text-caption text-ink2" role="status">
-                第 {directory.page} / {directory.totalPages} 页
+                {tr('common.pageOf', { value: directory.page, value2: directory.totalPages })}
               </span>
               <div className="flex flex-wrap gap-2">
                 {directory.hasPrev && (
@@ -243,7 +266,7 @@ export default function BoardsScene({ page }: { page: number }) {
                     prefetch={false}
                   >
                     <Icon name="back" size={14} />
-                    上一页
+                    {tr('common.previous')}
                   </Link>
                 )}
                 {directory.hasNext && (
@@ -252,7 +275,7 @@ export default function BoardsScene({ page }: { page: number }) {
                     href={`/boards${pageSearch(directory.page + 1)}`}
                     prefetch={false}
                   >
-                    下一页
+                    {tr('common.next')}
                     <Icon name="arrow" size={14} />
                   </Link>
                 )}

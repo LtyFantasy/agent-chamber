@@ -6,6 +6,8 @@
  * 任务编辑基线只来自同板详情；概览可隐藏但草稿仍在。保存确认与详情读回分开，冲突只用授权重读恢复。
  * 修改合同或归属时同步文档侧 Hook；回归入口 tests/board-task-editor.test.tsx。
  */
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import {
   useLayoutEffect,
   useRef,
@@ -38,11 +40,11 @@ export type EditExitState = 'clean' | 'dirty' | 'busy';
 type ReadMode = 'rebase' | 'saved' | 'denied';
 type EditPhase = 'editing' | 'saving' | ReadMode | `reading-${ReadMode}` | 'denied-unverified';
 type Milestone = { id: string; name: string };
-const noValue = '（空）';
+const emptyValue = () => uiText('boards.emptyValue');
 
 function assigneeName(task: BoardTaskDetail) {
   if (!task.assigneeId) return null;
-  return `${task.assigneeName ?? task.assigneeId}${task.assigneeDeletedAt ? '（已删除）' : ''}`;
+  return `${task.assigneeName ?? task.assigneeId}${task.assigneeDeletedAt ? uiText('common.deletedSuffix') : ''}`;
 }
 
 function LabelEditor({
@@ -58,6 +60,7 @@ function LabelEditor({
   readOnly: boolean;
   onChange: (labels: string[]) => void;
 }) {
+  const tr = useUiText();
   function add() {
     const label = input.trim();
     if (label && !labels.includes(label)) onChange([...labels, label]);
@@ -66,30 +69,30 @@ function LabelEditor({
   return (
     <div className="min-w-0 space-y-2">
       {labels.length > 0 && (
-        <ul aria-label="已选标签" className="flex flex-wrap gap-2">
+        <ul aria-label={tr('boards.selectedLabels')} className="flex flex-wrap gap-2">
           {labels.map((label, index) => (
             <li
               key={`${index}:${label}`}
               className="flex max-w-full items-center border border-line"
             >
               <span className="min-w-0 px-2 text-caption whitespace-pre-wrap [overflow-wrap:anywhere]">
-                {label || '历史空标签'}
+                {label || tr('boards.legacyEmptyLabel')}
               </span>
               <IconButton
                 name="close"
                 disabled={readOnly}
                 size={12}
                 className="composite-control shrink-0 border-0 sm:size-7"
-                aria-label={`移除标签 ${label || '（空）'}`}
+                aria-label={tr('boards.removeLabel', { value: label || tr('boards.emptyValue') })}
                 onClick={() => onChange(labels.filter((_, position) => position !== index))}
               />
             </li>
           ))}
         </ul>
       )}
-      <Field label="标签">
+      <Field label={tr('boards.labels')}>
         <Input
-          placeholder="输入标签后添加"
+          placeholder={tr('boards.enterLabel')}
           value={input}
           readOnly={readOnly}
           onChange={(event) => onInput(event.target.value)}
@@ -102,7 +105,7 @@ function LabelEditor({
           trailing={
             <IconButton
               name="plus"
-              aria-label="添加标签"
+              aria-label={tr('boards.addLabel')}
               disabled={readOnly}
               className="composite-control border-0 sm:size-10"
               onClick={add}
@@ -135,6 +138,7 @@ export function BoardTaskEditor({
   onRead: (task: BoardTaskDetail | null, outcome: 'saved' | 'read' | 'locked') => void;
   children: ReactNode;
 }) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const [base, setBase] = useState(initial);
   const [draft, setDraft] = useState(() => taskDraft(initial));
@@ -157,14 +161,14 @@ export function BoardTaskEditor({
   const titleError =
     changes.title !== undefined
       ? !draft.title.trim()
-        ? '请输入任务标题。'
+        ? tr('boards.titleRequired')
         : Array.from(draft.title).length > 255
-          ? '任务标题不能超过 255 字。'
+          ? tr('boards.titleTooLong')
           : undefined
       : undefined;
   const descriptionError =
     changes.description !== undefined && Array.from(draft.description).length > 5000
-      ? '任务说明不能超过 5000 字。'
+      ? tr('boards.descriptionTooLong')
       : undefined;
 
   useLayoutEffect(() => {
@@ -203,8 +207,8 @@ export function BoardTaskEditor({
   function requestScope(signal: AbortSignal) {
     let token = getAccessToken();
     const current = () => {
-      if (signal.aborted) throw new HttpError('aborted', '请求已取消。');
-      if (getAccessToken() !== token) throw new HttpError('aborted', '登录状态已变更。');
+      if (signal.aborted) throw new HttpError('aborted', tr('common.canceled'));
+      if (getAccessToken() !== token) throw new HttpError('aborted', tr('boards.sessionChanged'));
       return token;
     };
     return <T,>(request: (value: string) => Promise<T>) =>
@@ -239,7 +243,7 @@ export function BoardTaskEditor({
       if (mode === 'denied') {
         onRead({ ...task, canEdit: false }, 'locked');
         setPhase('denied');
-        setError('当前账号已无权编辑此任务，草稿已保留。');
+        setError(tr('boards.editPermissionLost'));
         return;
       }
       const latest = taskDraft(task);
@@ -251,16 +255,16 @@ export function BoardTaskEditor({
       setLabelInput('');
       setConflicts(next.conflicts);
       setPhase(task.canEdit ? 'editing' : 'denied');
-      if (!task.canEdit) setError('当前账号已无权编辑此任务，草稿已保留。');
+      if (!task.canEdit) setError(tr('boards.editPermissionLost'));
     } catch {
       if (signal.aborted) return;
       setPhase(mode === 'denied' ? 'denied-unverified' : mode);
       setError(
         mode === 'saved'
-          ? '任务已保存，暂时无法读取保存结果。'
+          ? tr('boards.saveResultUnavailable')
           : mode === 'denied'
-            ? '任务已不可编辑，暂时无法读取最新详情。草稿已保留。'
-            : '暂时无法读取最新任务，草稿已保留。',
+            ? tr('boards.latestTaskLocked')
+            : tr('boards.latestTaskUnavailable'),
       );
     } finally {
       running.current = false;
@@ -299,14 +303,10 @@ export function BoardTaskEditor({
         await readLatest('denied', run);
       } else if (status === 400 || status === 422) {
         setPhase('editing');
-        setError(failure instanceof HttpError ? failure.message : '请核对任务字段后重试。');
+        setError(failure instanceof HttpError ? failure.message : tr('boards.checkTaskFields'));
       } else {
         setPhase('rebase');
-        setError(
-          status === 409
-            ? '任务有并发变更或当前条件冲突。请读取最新任务，再核对草稿。'
-            : '暂时无法确认是否保存成功。请读取最新任务，再核对草稿。',
-        );
+        setError(status === 409 ? tr('boards.taskConflict') : tr('boards.saveNotConfirmed'));
       }
       return;
     } finally {
@@ -328,18 +328,18 @@ export function BoardTaskEditor({
     id;
   function valueText(record: TaskDraft, field: EditField) {
     if (field === 'assigneeId')
-      return (record === baseDraft ? assigneeName(base) : currentAssignee) ?? noValue;
-    if (field === 'milestoneId') return milestoneLabel(record.milestoneId) ?? noValue;
+      return (record === baseDraft ? assigneeName(base) : currentAssignee) ?? emptyValue();
+    if (field === 'milestoneId') return milestoneLabel(record.milestoneId) ?? emptyValue();
     if (field === 'status') return taskStatusLabel(record.status);
     if (field === 'priority') return record.priority.toUpperCase();
     if (field === 'labels') return JSON.stringify(record.labels);
-    return record[field] || noValue;
+    return record[field] || emptyValue();
   }
 
   return (
     <form
       className="min-w-0 space-y-5"
-      aria-label="编辑任务"
+      aria-label={tr('boards.editTask')}
       onSubmit={(event) => void save(event)}
     >
       {error && (
@@ -349,9 +349,9 @@ export function BoardTaskEditor({
       )}
       {saved &&
         (error ? (
-          <Button onClick={() => void readLatest('saved')}>重新读取任务</Button>
+          <Button onClick={() => void readLatest('saved')}>{tr('boards.reloadTask')}</Button>
         ) : (
-          <Loading label="任务已保存，正在读取详情" />
+          <Loading label={tr('boards.savedLoadingDetails')} />
         ))}
       {(phase === 'rebase' ||
         phase === 'reading-rebase' ||
@@ -361,30 +361,30 @@ export function BoardTaskEditor({
           onClick={() => void readLatest(phase === 'denied-unverified' ? 'denied' : 'rebase')}
           loading={busy}
         >
-          读取最新任务
+          {tr('boards.loadLatestTask')}
         </Button>
       )}
       {conflicts.length > 0 && (
         <section
-          aria-label="待核对的并发变更"
+          aria-label={tr('boards.concurrentChanges')}
           className="space-y-2 border-l border-amber pl-3 text-body-small"
         >
-          <p>以下字段也已在服务器上修改，请核对后保存。</p>
+          <p>{tr('boards.checkConflictingFields')}</p>
           {conflicts.map((field) => (
             <dl key={field} className="min-w-0 space-y-1">
               <dt className="font-medium">{EDIT_FIELDS[field]}</dt>
               <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                服务器最新值：{valueText(baseDraft, field)}
+                {tr('boards.latestServerValue', { value: valueText(baseDraft, field) })}
               </dd>
               <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                当前草稿：{valueText(completedDraft, field)}
+                {tr('boards.draftValue', { value: valueText(completedDraft, field) })}
               </dd>
             </dl>
           ))}
         </section>
       )}
       <fieldset disabled={busy} className="min-w-0 space-y-4">
-        <Field label="任务说明" error={descriptionError}>
+        <Field label={tr('boards.description')} error={descriptionError}>
           <Textarea
             value={draft.description}
             readOnly={locked}
@@ -392,7 +392,7 @@ export function BoardTaskEditor({
             onChange={(event) => set('description', event.target.value)}
           />
         </Field>
-        <Field label="任务标题" error={titleError}>
+        <Field label={tr('boards.taskTitle')} error={titleError}>
           <Input
             readOnly={locked}
             value={draft.title}
@@ -400,7 +400,7 @@ export function BoardTaskEditor({
           />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="任务状态">
+          <Field label={tr('boards.taskStatus')}>
             <Select
               disabled={locked}
               value={draft.status}
@@ -416,7 +416,7 @@ export function BoardTaskEditor({
               ))}
             </Select>
           </Field>
-          <Field label="优先级">
+          <Field label={tr('boards.priority')}>
             <Select
               disabled={locked}
               value={draft.priority}
@@ -442,13 +442,13 @@ export function BoardTaskEditor({
           }}
         />
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="里程碑">
+          <Field label={tr('boards.milestone')}>
             <Select
               disabled={locked}
               value={draft.milestoneId ?? ''}
               onChange={(event) => set('milestoneId', event.target.value || null)}
             >
-              <option value="">未设置</option>
+              <option value="">{tr('common.unset')}</option>
               {draft.milestoneId &&
                 !milestones.some((milestone) => milestone.id === draft.milestoneId) && (
                   <option value={draft.milestoneId} disabled>
@@ -462,7 +462,7 @@ export function BoardTaskEditor({
               ))}
             </Select>
           </Field>
-          <Field label="截止时间（UTC）">
+          <Field label={tr('boards.dueUtc')}>
             <Input
               type="datetime-local"
               readOnly={locked}
@@ -479,7 +479,7 @@ export function BoardTaskEditor({
                 draft.dueDate && (
                   <IconButton
                     name="close"
-                    aria-label="清空截止时间"
+                    aria-label={tr('boards.clearDueDate')}
                     className="composite-control border-0 sm:size-10"
                     onClick={() => set('dueDate', null)}
                   />
@@ -499,16 +499,16 @@ export function BoardTaskEditor({
       {children}
       <footer className="sticky -bottom-6 z-10 -mx-6 flex justify-end gap-2 border-t border-line bg-paper px-6 py-3">
         <Button variant="ghost" onClick={onCancel} disabled={busy || saved}>
-          取消
+          {tr('common.cancel')}
         </Button>
         <Button
           type="submit"
           variant="primary"
           loading={phase === 'saving'}
-          loadingLabel="正在保存"
+          loadingLabel={tr('common.saving')}
           disabled={!dirty || phase !== 'editing' || !!titleError || !!descriptionError}
         >
-          保存
+          {tr('common.save')}
         </Button>
       </footer>
     </form>

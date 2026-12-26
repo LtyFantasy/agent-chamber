@@ -16,6 +16,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   MEMORY_BINDING_TYPES,
   MEMORY_ENGINES,
@@ -53,10 +54,10 @@ const MEMORY_EPOCH_ORIGIN_SECONDS = 1767225600;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function invalid(detail: string): never {
-  throw new HttpError('invalid-response', `Memory 接口返回的载荷不可信：${detail}`);
+  throw new HttpError('invalid-response', uiText('memory.invalidPayload', { value: detail }));
 }
 function record(value: unknown, path: string): Record<string, unknown> {
-  if (!isRecord(value)) invalid(`${path} 不是对象`);
+  if (!isRecord(value)) invalid(uiText('common.expectedObject', { value: path }));
   return value;
 }
 function string(
@@ -66,40 +67,45 @@ function string(
   allowEmpty = false,
 ): string {
   const value = raw[key];
-  if (typeof value !== 'string' || (!allowEmpty && !value)) invalid(`${path}.${key} 不是字符串`);
+  if (typeof value !== 'string' || (!allowEmpty && !value))
+    invalid(uiText('common.expectedFieldString', { value: path, value2: key }));
   return value;
 }
 function nullableString(raw: Record<string, unknown>, key: string, path: string): string | null {
   const value = raw[key];
   if (value === null) return null;
-  if (typeof value !== 'string') invalid(`${path}.${key} 不是字符串或 null`);
+  if (typeof value !== 'string')
+    invalid(uiText('memory.expectedNullableString', { value: path, value2: key }));
   return value;
 }
 function boolean(raw: Record<string, unknown>, key: string, path: string): boolean {
   const value = raw[key];
-  if (typeof value !== 'boolean') invalid(`${path}.${key} 不是布尔值`);
+  if (typeof value !== 'boolean')
+    invalid(uiText('common.expectedFieldBoolean', { value: path, value2: key }));
   return value;
 }
 function integer(raw: Record<string, unknown>, key: string, path: string, minimum = 0): number {
   const value = raw[key];
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
-    invalid(`${path}.${key} 不是合法整数`);
+    invalid(uiText('memory.invalidInteger', { value: path, value2: key }));
   }
   return value;
 }
 function iso(raw: Record<string, unknown>, key: string, path: string): string {
   const value = string(raw, key, path);
-  if (Number.isNaN(Date.parse(value))) invalid(`${path}.${key} 不是合法时间`);
+  if (Number.isNaN(Date.parse(value)))
+    invalid(uiText('memory.invalidTime', { value: path, value2: key }));
   return value;
 }
 function nullableIso(raw: Record<string, unknown>, key: string, path: string): string | null {
   const value = nullableString(raw, key, path);
-  if (value !== null && Number.isNaN(Date.parse(value))) invalid(`${path}.${key} 不是合法时间`);
+  if (value !== null && Number.isNaN(Date.parse(value)))
+    invalid(uiText('memory.invalidTime', { value: path, value2: key }));
   return value;
 }
 function uuid(raw: Record<string, unknown>, key: string, path: string): string {
   const value = string(raw, key, path);
-  if (!UUID.test(value)) invalid(`${path}.${key} 不是 UUID`);
+  if (!UUID.test(value)) invalid(uiText('memory.invalidUuid', { value: path, value2: key }));
   return value.toLowerCase();
 }
 function nullableUuid(raw: Record<string, unknown>, key: string, path: string): string | null {
@@ -107,8 +113,10 @@ function nullableUuid(raw: Record<string, unknown>, key: string, path: string): 
   return uuid(raw, key, path);
 }
 function oneOf<T extends string>(value: unknown, values: readonly T[], path: string): T {
-  if (typeof value !== 'string') invalid(`${path} 不是字符串`);
-  return values.find((item) => item === value) ?? invalid(`${path} 超出合同值域`);
+  if (typeof value !== 'string') invalid(uiText('common.expectedString', { value: path }));
+  return (
+    values.find((item) => item === value) ?? invalid(uiText('memory.outsideRange', { value: path }))
+  );
 }
 function nullableOneOf<T extends string>(
   value: unknown,
@@ -118,9 +126,10 @@ function nullableOneOf<T extends string>(
   return value === null ? null : oneOf(value, values, path);
 }
 function strings(value: unknown, path: string): string[] {
-  if (!Array.isArray(value)) invalid(`${path} 不是数组`);
+  if (!Array.isArray(value)) invalid(uiText('common.expectedArray', { value: path }));
   return value.map((item, index) => {
-    if (typeof item !== 'string' || !item) invalid(`${path}[${index}] 不是非空字符串`);
+    if (typeof item !== 'string' || !item)
+      invalid(uiText('common.invalidListString', { value: path, value2: index }));
     return item;
   });
 }
@@ -282,13 +291,13 @@ function parseAvailability(value: unknown, path: string): MemoryEngineAvailabili
   const raw = record(value, path);
   const available = boolean(raw, 'available', path);
   const reason = nullableOneOf(raw.reason, MEMORY_UNAVAILABLE_REASONS, `${path}.reason`);
-  if (available && reason !== null) invalid(`${path} 可用时 reason 必须为 null`);
-  if (!available && reason === null) invalid(`${path} 不可用时必须给出 reason`);
+  if (available && reason !== null) invalid(uiText('memory.unexpectedReason', { value: path }));
+  if (!available && reason === null) invalid(uiText('memory.missingReason', { value: path }));
   return { engine: oneOf(raw.engine, MEMORY_ENGINES, `${path}.engine`), available, reason };
 }
 export function parseMemoryProject(value: unknown, path = 'project'): MemoryProject {
   const raw = record(value, path);
-  if (!Array.isArray(raw.bindings)) invalid(`${path}.bindings 不是数组`);
+  if (!Array.isArray(raw.bindings)) invalid(uiText('memory.invalidBindings', { value: path }));
   return {
     id: uuid(raw, 'id', path),
     slug: string(raw, 'slug', path),
@@ -307,16 +316,17 @@ export function parseMemoryProject(value: unknown, path = 'project'): MemoryProj
 }
 export function parseMemoryProjectPage(value: unknown): MemoryProjectPage {
   const raw = record(value, 'projects');
-  if (!Array.isArray(raw.items)) invalid('projects.items 不是数组');
+  if (!Array.isArray(raw.items)) invalid(uiText('memory.invalidProjects'));
   const page = integer(raw, 'page', 'projects', 1);
   const pageSize = integer(raw, 'pageSize', 'projects', 1);
   const total = integer(raw, 'total', 'projects');
   const items = raw.items.map((item, index) =>
     parseMemoryProject(item, `projects.items[${index}]`),
   );
-  if (items.length > pageSize || total < items.length) invalid('projects 分页计数不一致');
+  if (items.length > pageSize || total < items.length)
+    invalid(uiText('memory.projectCountMismatch'));
   if (raw.provisioningAvailable !== undefined && typeof raw.provisioningAvailable !== 'boolean') {
-    invalid('projects.provisioningAvailable 不是布尔值');
+    invalid(uiText('memory.invalidProvisioningFlag'));
   }
   return { items, total, page, pageSize, provisioningAvailable: raw.provisioningAvailable };
 }
@@ -379,7 +389,8 @@ function parseDiagnostics(value: unknown, path: string): MemoryEngineDiagnostics
     'requestId',
   ] as const) {
     if (raw[key] !== undefined) {
-      if (typeof raw[key] !== 'string') invalid(`${path}.${key} 不是字符串`);
+      if (typeof raw[key] !== 'string')
+        invalid(uiText('common.expectedFieldString', { value: path, value2: key }));
       result[key] = raw[key];
     }
   }
@@ -410,12 +421,12 @@ export function parseMemoryNomination(
   if (base.projection === 'metadata') {
     for (const key of FULL_ONLY_KEYS) {
       if (Object.prototype.hasOwnProperty.call(raw, key))
-        invalid(`${path} metadata 档不得包含 ${key}`);
+        invalid(uiText('memory.metadataFieldForbidden', { value: path, value2: key }));
     }
     return { ...base, projection: 'metadata' };
   }
   if (!Array.isArray(raw.sources) || !Array.isArray(raw.sourceRefs))
-    invalid(`${path} full 档来源不是数组`);
+    invalid(uiText('memory.invalidFullSources', { value: path }));
   const sourceRefs = raw.sourceRefs.map((item, index) => {
     const ref = record(item, `${path}.sourceRefs[${index}]`);
     const parsed: MemoryFullNomination['sourceRefs'][number] = {
@@ -448,19 +459,20 @@ export function parseMemoryNomination(
   if (raw.engineDiagnostics !== undefined)
     full.engineDiagnostics = parseDiagnostics(raw.engineDiagnostics, `${path}.engineDiagnostics`);
   if (base.status === 'withdrawn' && full.engineMemoryIds.length)
-    invalid(`${path} withdrawn 行不得保留引擎记忆 ID`);
+    invalid(uiText('memory.withdrawnMemoryId', { value: path }));
   return full;
 }
 export function parseMemoryNominationPage(value: unknown): MemoryNominationPage {
   const raw = record(value, 'nominations');
-  if (!Array.isArray(raw.items)) invalid('nominations.items 不是数组');
+  if (!Array.isArray(raw.items)) invalid(uiText('memory.invalidNominations'));
   const page = integer(raw, 'page', 'nominations', 1);
   const pageSize = integer(raw, 'pageSize', 'nominations', 1);
   const total = integer(raw, 'total', 'nominations');
   const items = raw.items.map((item, index) =>
     parseMemoryNomination(item, `nominations.items[${index}]`),
   );
-  if (items.length > pageSize || total < items.length) invalid('nominations 分页计数不一致');
+  if (items.length > pageSize || total < items.length)
+    invalid(uiText('memory.nominationCountMismatch'));
   return {
     items,
     total,
@@ -471,11 +483,11 @@ export function parseMemoryNominationPage(value: unknown): MemoryNominationPage 
 }
 function parseRecallItem(value: unknown, path: string): MemoryRecallItem {
   const raw = record(value, path);
-  if (!Array.isArray(raw.sources)) invalid(`${path}.sources 不是数组`);
+  if (!Array.isArray(raw.sources)) invalid(uiText('memory.invalidSources', { value: path }));
   let score: number | undefined;
   if (raw.score !== undefined) {
     if (typeof raw.score !== 'number' || !Number.isFinite(raw.score))
-      invalid(`${path}.score 不是有限数字`);
+      invalid(uiText('memory.invalidScore', { value: path }));
     score = raw.score;
   }
   return {
@@ -497,12 +509,12 @@ function parseRecallItem(value: unknown, path: string): MemoryRecallItem {
 }
 export function parseMemoryRecall(value: unknown): MemoryRecallResponse {
   const raw = record(value, 'recall');
-  if (!Array.isArray(raw.items)) invalid('recall.items 不是数组');
+  if (!Array.isArray(raw.items)) invalid(uiText('memory.invalidRecallItems'));
   const items = raw.items.map((item, index) => parseRecallItem(item, `recall.items[${index}]`));
   const emptyReason = oneOf(raw.emptyReason, MEMORY_RECALL_EMPTY_REASONS, 'recall.emptyReason');
-  if (items.length > 0 !== (emptyReason === 'none')) invalid('recall.items 与 emptyReason 不一致');
+  if (items.length > 0 !== (emptyReason === 'none')) invalid(uiText('memory.recallEmptyMismatch'));
   if (raw.trustLevel !== 'untrusted_advisory' || raw.decisionAuthority !== 'none')
-    invalid('recall 信任框常量不符');
+    invalid(uiText('memory.recallTrustMismatch'));
   return {
     items,
     emptyReason,
@@ -551,7 +563,8 @@ export async function readMemoryNominations(
   filters: MemoryNominationFilters,
   signal: AbortSignal,
 ): Promise<MemoryNominationPage> {
-  if (!UUID.test(projectId)) throw new HttpError('http', '项目不存在或无法访问', 404, 14001);
+  if (!UUID.test(projectId))
+    throw new HttpError('http', uiText('memory.projectUnavailable'), 404, 14001);
   const query = new URLSearchParams({
     page: String(filters.page),
     pageSize: String(filters.pageSize),
@@ -566,7 +579,7 @@ export async function readMemoryNominations(
   });
   const page = parseMemoryNominationPage(value);
   if (page.page !== filters.page || page.pageSize !== filters.pageSize)
-    invalid('nominations 响应分页与请求不符');
+    invalid(uiText('memory.nominationPageMismatch'));
   return page;
 }
 export async function readMemoryNomination(
@@ -574,7 +587,7 @@ export async function readMemoryNomination(
   id: string,
   signal: AbortSignal,
 ): Promise<MemoryNomination> {
-  if (!UUID.test(id)) throw new HttpError('http', '账本行不存在或无法访问', 404, 14003);
+  if (!UUID.test(id)) throw new HttpError('http', uiText('memory.entryUnavailable'), 404, 14003);
   const nomination = parseMemoryNomination(
     await httpRequest({
       method: 'GET',
@@ -585,7 +598,7 @@ export async function readMemoryNomination(
     'nomination',
     true,
   );
-  if (nomination.id !== id.toLowerCase()) invalid('nomination.id 与请求 ID 不符');
+  if (nomination.id !== id.toLowerCase()) invalid(uiText('memory.nominationIdMismatch'));
   return nomination;
 }
 export async function recallMemory(
@@ -607,7 +620,7 @@ export async function recallMemory(
     input.contextEpoch < 0 ||
     input.contextEpoch > MEMORY_CONTEXT_EPOCH_MAX
   ) {
-    throw new HttpError('invalid-response', '召回请求不符合合同');
+    throw new HttpError('invalid-response', uiText('memory.invalidRecallRequest'));
   }
   return parseMemoryRecall(
     await httpRequest({
@@ -708,7 +721,7 @@ export interface MemoryViewHistory {
 }
 function parseProjectionPage(value: unknown, path: string): MemoryProjectionPage {
   const raw = record(value, path);
-  if (raw.total_kind !== 'exact') invalid(`${path}.total_kind 必须为 exact`);
+  if (raw.total_kind !== 'exact') invalid(uiText('memory.expectedExactTotal', { value: path }));
   return {
     total: integer(raw, 'total', path),
     total_kind: 'exact',
@@ -722,7 +735,8 @@ function parseProjectionPage(value: unknown, path: string): MemoryProjectionPage
 function parseRepresentation(value: unknown, path: string): MemoryRepresentationBody {
   const raw = record(value, path);
   const created = string(raw, 'created_at', path);
-  if (Number.isNaN(Date.parse(created))) invalid(`${path}.created_at 不是合法时间`);
+  if (Number.isNaN(Date.parse(created)))
+    invalid(uiText('memory.invalidCreatedAt', { value: path }));
   return {
     representation_id: string(raw, 'representation_id', path),
     resolution: string(raw, 'resolution', path),
@@ -739,7 +753,7 @@ function parseRepresentation(value: unknown, path: string): MemoryRepresentation
 }
 function trust(raw: Record<string, unknown>, path: string) {
   if (raw.trustLevel !== 'untrusted_advisory' || raw.decisionAuthority !== 'none')
-    invalid(`${path} 信任框常量不符`);
+    invalid(uiText('memory.trustMismatch', { value: path }));
   return {
     trustLevel: 'untrusted_advisory' as const,
     decisionAuthority: 'none' as const,
@@ -752,14 +766,14 @@ export function parseMemoryView(value: unknown): MemoryViewDetail {
   const memory = record(engine.memory, 'view.engine.memory');
   const sections = record(engine.sections, 'view.engine.sections');
   const representations = record(sections.representations, 'view.engine.sections.representations');
-  if (!Array.isArray(representations.ladder)) invalid('view ladder 不是数组');
+  if (!Array.isArray(representations.ladder)) invalid(uiText('memory.invalidLadder'));
   const ladder = representations.ladder.map((item, index) => {
     const path = `view.ladder[${index}]`;
     const slot = record(item, path);
     const state = oneOf(slot.state, MEMORY_VIEW_LADDER_STATES, `${path}.state`);
     const current = slot.current === null ? null : parseRepresentation(slot.current, path);
     if ((state === 'current_materialized') !== (current !== null))
-      invalid(`${path} state 与 current 不一致`);
+      invalid(uiText('memory.stateMismatch', { value: path }));
     return {
       resolution: oneOf(slot.resolution, MEMORY_VIEW_RESOLUTIONS, `${path}.resolution`),
       state,
@@ -769,7 +783,7 @@ export function parseMemoryView(value: unknown): MemoryViewDetail {
     };
   });
   if (ladder.length !== 5 || new Set(ladder.map((slot) => slot.resolution)).size !== 5)
-    invalid('view 必须包含 R0–R4 五个唯一槽位');
+    invalid(uiText('memory.missingResolutionSlots'));
   return {
     memory: {
       memory_id: string(memory, 'memory_id', 'view.memory'),
@@ -789,13 +803,14 @@ export function parseMemoryView(value: unknown): MemoryViewDetail {
 export function parseMemoryHistory(value: unknown): MemoryViewHistory {
   const raw = record(value, 'history');
   const engine = record(raw.engine, 'history.engine');
-  if (!Array.isArray(engine.items)) invalid('history.items 不是数组');
+  if (!Array.isArray(engine.items)) invalid(uiText('memory.invalidHistoryItems'));
   const items = engine.items.map((item, index) => {
     const path = `history.items[${index}]`;
     const entry = record(item, path);
-    if (entry.current !== false) invalid(`${path}.current 必须为 false`);
+    if (entry.current !== false) invalid(uiText('memory.historyCurrentFlag', { value: path }));
     const created = string(entry, 'created_at', path);
-    if (Number.isNaN(Date.parse(created))) invalid(`${path}.created_at 不是合法时间`);
+    if (Number.isNaN(Date.parse(created)))
+      invalid(uiText('memory.invalidCreatedAt', { value: path }));
     return {
       representation_id: string(entry, 'representation_id', path),
       resolution: oneOf(entry.resolution, MEMORY_VIEW_RESOLUTIONS, `${path}.resolution`),
@@ -836,7 +851,7 @@ export async function readMemoryView(
       signal,
     }),
   );
-  if (result.memory.memory_id !== engineMemoryId) invalid('view.memory_id 与请求不符');
+  if (result.memory.memory_id !== engineMemoryId) invalid(uiText('memory.viewIdMismatch'));
   return result;
 }
 export async function readMemoryHistory(
@@ -859,7 +874,7 @@ export async function readMemoryHistory(
     }),
   );
   if (result.memory_id !== engineMemoryId || result.resolution !== resolution)
-    invalid('history 响应目标与请求不符');
+    invalid(uiText('memory.historyTargetMismatch'));
   return result;
 }
 export async function readMemoryRepresentation(
@@ -877,7 +892,8 @@ export async function readMemoryRepresentation(
       signal,
     }),
   );
-  if (result.representation_id !== representationId) invalid('representation 响应 ID 与请求不符');
+  if (result.representation_id !== representationId)
+    invalid(uiText('memory.representationIdMismatch'));
   return result;
 }
 
@@ -893,7 +909,7 @@ export async function readMemoryBindingTargets(
     await httpRequest({ method: 'GET', path: `${endpoint}?${query}`, accessToken: token, signal }),
     'bindingTargets',
   );
-  if (!Array.isArray(raw.items)) invalid('bindingTargets.items 不是数组');
+  if (!Array.isArray(raw.items)) invalid(uiText('memory.invalidBindingTargets'));
   return raw.items.map((item, index) => {
     const path = `bindingTargets.items[${index}]`;
     const entry = record(item, path);
@@ -912,7 +928,7 @@ export async function readMemorySourceTask(
   taskId: string,
   signal: AbortSignal,
 ): Promise<MemorySourceTaskLink> {
-  if (!UUID.test(taskId)) throw new HttpError('http', '任务来源无法访问', 404);
+  if (!UUID.test(taskId)) throw new HttpError('http', uiText('memory.taskSourceUnavailable'), 404);
   const raw = record(
     await httpRequest({
       method: 'GET',
@@ -923,6 +939,6 @@ export async function readMemorySourceTask(
     'sourceTask',
   );
   const id = uuid(raw, 'id', 'sourceTask');
-  if (id !== taskId.toLowerCase()) invalid('sourceTask.id 与请求不符');
+  if (id !== taskId.toLowerCase()) invalid(uiText('memory.taskSourceIdMismatch'));
   return { id, boardId: uuid(raw, 'boardId', 'sourceTask') };
 }

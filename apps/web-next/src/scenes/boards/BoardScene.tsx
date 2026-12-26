@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import {
   lazy,
   Suspense,
@@ -57,11 +58,15 @@ function directoryHref(page: number) {
 }
 
 function UnavailableBoard({ page }: { page: number }) {
+  const tr = useUiText();
   return (
     <>
-      <PageBack href={directoryHref(page)} label="返回看板目录" />
-      <h1 className="sr-only">看板不可用</h1>
-      <EmptyState title="无法打开此看板" description="此看板不存在，或当前账号无权查看。" />
+      <PageBack href={directoryHref(page)} label={tr('boards.backToBoards')} />
+      <h1 className="sr-only">{tr('boards.boardUnavailable')}</h1>
+      <EmptyState
+        title={tr('boards.cannotOpenBoard')}
+        description={tr('boards.boardAccessDenied')}
+      />
     </>
   );
 }
@@ -96,6 +101,7 @@ function BoardCompletion({
   taskCount,
   completedTaskCount,
 }: Pick<BoardWorkspace, 'taskCount' | 'completedTaskCount'>) {
+  const tr = useUiText();
   const completion = taskCount ? (completedTaskCount / taskCount) * 100 : 0;
   let label = `${Math.round(completion)}%`;
   if (completion > 0 && completion < 0.5) label = '<1%';
@@ -103,12 +109,12 @@ function BoardCompletion({
   return (
     <div className="w-44 shrink-0 border-l border-line2 pl-4">
       <div className="mb-1.5 flex items-center justify-between gap-3 text-caption text-ink2">
-        <span className="label">完成进度</span>
+        <span className="label">{tr('common.progress')}</span>
         <span className="mono text-ink">{label}</span>
       </div>
       <Progress
         value={completion}
-        label={`已完成 ${completedTaskCount} / ${taskCount} 项任务`}
+        label={tr('boards.taskProgress', { value: completedTaskCount, value2: taskCount })}
         thin
       />
     </div>
@@ -116,12 +122,13 @@ function BoardCompletion({
 }
 
 function BoardMemberAvatars({ members }: { members: BoardWorkspace['members'] }) {
+  const tr = useUiText();
   const active = members.filter(
     (member) => !member.deletedAt && (member.type === 'human' || member.type === 'agent'),
   );
   if (!active.length) return null;
   return (
-    <ul aria-label="看板成员" className="flex shrink-0 items-center -space-x-1">
+    <ul aria-label={tr('boards.boardMembers')} className="flex shrink-0 items-center -space-x-1">
       {active.slice(0, 5).map((member) => (
         <li key={member.id}>
           <Avatar
@@ -144,6 +151,7 @@ function BoardWorkspaceContent({
   initialFilter,
   initialTaskId,
 }: Omit<BoardSceneProps, 'boardId'> & { board: BoardWorkspace }) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const [boardRead, setBoardRead] = useState<{ board?: BoardWorkspace; failed?: boolean }>({});
   const [boardRevision, setBoardRevision] = useState(0);
@@ -342,7 +350,7 @@ function BoardWorkspaceContent({
     <>
       <header className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3">
         <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
-          <PageBack href={directoryHref(directoryPage)} label="返回看板目录" />
+          <PageBack href={directoryHref(directoryPage)} label={tr('boards.backToBoards')} />
           <h1
             ref={heading}
             tabIndex={-1}
@@ -358,20 +366,20 @@ function BoardWorkspaceContent({
         <BoardMemberAvatars members={board.members} />
         {description && (
           <Button size="sm" icon="file" onClick={() => setShowDescription(true)}>
-            看板说明
+            {tr('boards.boardDescription')}
           </Button>
         )}
       </header>
       <div className="space-y-2">
         <form
           role="search"
-          aria-label="查找看板任务"
+          aria-label={tr('boards.findBoardTasks')}
           onSubmit={submitSearch}
           className="grid min-w-0 grid-cols-3 items-center gap-2 sm:flex sm:flex-wrap"
         >
           <Input
-            aria-label="搜索任务"
-            placeholder="搜索标题或描述"
+            aria-label={tr('boards.searchTasks')}
+            placeholder={tr('common.searchDetails')}
             type="search"
             maxLength={200}
             value={queryInput}
@@ -382,21 +390,21 @@ function BoardWorkspaceContent({
                 type="submit"
                 name="search"
                 size={16}
-                title="搜索"
-                aria-label="搜索"
+                title={tr('common.searchAction')}
+                aria-label={tr('common.searchAction')}
                 className="composite-control border-0 sm:size-10 enabled:hover:bg-teal/10 enabled:hover:text-teal-d focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-4 focus-visible:outline-teal-d"
               />
             }
           />
           <Select
-            aria-label="任务状态"
+            aria-label={tr('boards.taskStatus')}
             value={filter.status}
             className="min-w-0 px-2 sm:w-28"
             onChange={(event) =>
               applyFilter(queryInput, event.target.value, filter.milestone, filter.label)
             }
           >
-            <option value="all">全部状态</option>
+            <option value="all">{tr('common.allStatuses')}</option>
             {Object.entries(TASK_STATUS_LABELS).map(([status, label]) => (
               <option key={status} value={status}>
                 {label}
@@ -404,7 +412,7 @@ function BoardWorkspaceContent({
             ))}
           </Select>
           <Select
-            aria-label="里程碑"
+            aria-label={tr('boards.milestone')}
             aria-busy={milestones.status === 'loading' || undefined}
             value={filter.milestone ?? ''}
             className="min-w-0 px-2 sm:w-40"
@@ -412,13 +420,15 @@ function BoardWorkspaceContent({
               applyFilter(queryInput, filter.status, event.target.value, filter.label)
             }
           >
-            <option value="">全部里程碑</option>
-            <option value="none">无里程碑</option>
+            <option value="">{tr('boards.allMilestones')}</option>
+            <option value="none">{tr('boards.noMilestone')}</option>
             {filter.milestone &&
               filter.milestone !== 'none' &&
               !milestoneOptions.some(({ id }) => id === filter.milestone) && (
                 <option value={filter.milestone} disabled>
-                  {milestones.status === 'loading' ? '正在读取里程碑…' : '当前里程碑不可用'}
+                  {milestones.status === 'loading'
+                    ? tr('boards.loadingMilestones')
+                    : tr('boards.unavailableMilestone')}
                 </option>
               )}
             {milestoneOptions.map(({ id, name }) => (
@@ -428,17 +438,17 @@ function BoardWorkspaceContent({
             ))}
           </Select>
           <Select
-            aria-label="任务标签"
+            aria-label={tr('boards.taskLabels')}
             value={filter.label ?? ''}
             className="min-w-0 px-2 sm:w-36"
             onChange={(event) =>
               applyFilter(queryInput, filter.status, filter.milestone, event.target.value)
             }
           >
-            <option value="">全部标签</option>
+            <option value="">{tr('boards.allLabels')}</option>
             {filter.label && !board.taskLabels.includes(filter.label) && (
               <option value={filter.label} disabled>
-                {filter.label}（不可用）
+                {tr('boards.unavailable', { value: filter.label })}
               </option>
             )}
             {board.taskLabels.map((label) => (
@@ -454,27 +464,27 @@ function BoardWorkspaceContent({
               className="col-span-3 justify-self-start"
               onClick={() => applyFilter('', 'all')}
             >
-              清除筛选
+              {tr('common.clearFilters')}
             </Button>
           )}
         </form>
         {milestones.status === 'error' && (
           <div role="alert" className="flex flex-wrap items-center gap-x-2 text-caption text-rose">
-            <span>里程碑加载失败。</span>
+            <span>{tr('boards.milestonesFailed')}</span>
             <Button variant="ghost" size="sm" onClick={retryMilestones}>
-              重试里程碑
+              {tr('boards.retryMilestones')}
             </Button>
           </div>
         )}
         {boardRead.failed && (
           <div role="alert" className="flex flex-wrap items-center gap-x-2 text-caption text-rose">
-            <span>看板汇总暂未更新。</span>
+            <span>{tr('boards.summaryStale')}</span>
             <Button
               variant="ghost"
               size="sm"
               onClick={() => setBoardRevision((revision) => revision + 1)}
             >
-              重新读取看板汇总
+              {tr('boards.reloadSummary')}
             </Button>
           </div>
         )}
@@ -493,7 +503,7 @@ function BoardWorkspaceContent({
       ) : board.lists.length ? (
         <div
           role="region"
-          aria-label="看板任务列"
+          aria-label={tr('boards.taskColumns')}
           tabIndex={0}
           className="relative flex min-w-0 gap-4 overflow-x-auto overscroll-x-contain pb-3"
         >
@@ -515,11 +525,18 @@ function BoardWorkspaceContent({
           ))}
         </div>
       ) : (
-        <EmptyState title="看板暂无列" description="当前看板没有配置任务列。" />
+        <EmptyState
+          title={tr('boards.noColumns')}
+          description={tr('boards.noColumnsDescription')}
+        />
       )}
       {description && (
-        <Modal open={showDescription} onClose={() => setShowDescription(false)} title="看板说明">
-          <Suspense fallback={<Loading label="正在加载看板说明" />}>
+        <Modal
+          open={showDescription}
+          onClose={() => setShowDescription(false)}
+          title={tr('boards.boardDescription')}
+        >
+          <Suspense fallback={<Loading label={tr('boards.loadingDescription')} />}>
             <BoardTaskDescription>{description}</BoardTaskDescription>
           </Suspense>
         </Modal>
@@ -542,6 +559,7 @@ export default function BoardScene({
   initialFilter,
   initialTaskId,
 }: BoardSceneProps) {
+  const tr = useUiText();
   const { user } = useAuth();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readBoardWorkspace(token, boardId, signal),
@@ -551,15 +569,19 @@ export default function BoardScene({
   return (
     <section className="min-w-0 space-y-5 sm:space-y-6">
       {state.status !== 'ready' && (
-        <PageBack href={directoryHref(directoryPage)} label="返回看板目录" />
+        <PageBack href={directoryHref(directoryPage)} label={tr('boards.backToBoards')} />
       )}
       {state.status === 'loading' && (
         <Panel>
-          <Loading label="正在读取看板" />
+          <Loading label={tr('boards.loadingBoard')} />
         </Panel>
       )}
       {state.status === 'error' && (
-        <ErrorState title="看板暂不可用" description={state.message} onRetry={retry} />
+        <ErrorState
+          title={tr('boards.boardTemporarilyUnavailable')}
+          description={state.message}
+          onRetry={retry}
+        />
       )}
       {state.status === 'ready' &&
         (state.data ? (

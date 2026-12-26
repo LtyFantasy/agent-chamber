@@ -18,13 +18,14 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import type { PaginatedResponse, SearchType } from '@agent-chamber/shared';
 import { HttpError } from './http';
 import { httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 import { SEARCH_PAGE_SIZE, type SearchQuery } from './search-routes';
 
-const fields = fieldsFor('全局搜索');
+const fields = fieldsFor(() => uiText('nav.search'));
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export interface SearchMessageRecord {
@@ -69,7 +70,7 @@ export interface GlobalSearchResult {
 
 function uuid(raw: Record<string, unknown>, key: string, path: string): string {
   const value = fields.string(raw, key, path);
-  if (!UUID.test(value)) throw fields.invalid(`${path} 不是 UUID`);
+  if (!UUID.test(value)) throw fields.invalid(uiText('api.expectedUuid', { value: path }));
   return value.toLowerCase();
 }
 
@@ -77,7 +78,7 @@ function nullableUuid(raw: Record<string, unknown>, key: string, path: string): 
   const value = raw[key];
   if (value === null) return null;
   if (typeof value !== 'string' || !UUID.test(value))
-    throw fields.invalid(`${path} 既不是 UUID 也不是 null`);
+    throw fields.invalid(uiText('api.optionalUuid', { value: path }));
   return value.toLowerCase();
 }
 
@@ -85,32 +86,34 @@ function docSpaceId(raw: Record<string, unknown>, path: string): string | null {
   const value = raw.spaceId;
   if (value === '') return null;
   if (typeof value !== 'string' || !UUID.test(value))
-    throw fields.invalid(`${path} 不是 UUID 或已知空归属`);
+    throw fields.invalid(uiText('api.expectedOwner', { value: path }));
   return value.toLowerCase();
 }
 
 function text(raw: Record<string, unknown>, key: string, path: string): string {
   const value = raw[key];
-  if (typeof value !== 'string') throw fields.invalid(`${path} 不是字符串`);
+  if (typeof value !== 'string')
+    throw fields.invalid(uiText('common.expectedString', { value: path }));
   return value;
 }
 
 function nullableText(raw: Record<string, unknown>, key: string, path: string): string | null {
   const value = raw[key];
   if (value === null) return null;
-  if (typeof value !== 'string') throw fields.invalid(`${path} 既不是字符串也不是 null`);
+  if (typeof value !== 'string') throw fields.invalid(uiText('api.nullableText', { value: path }));
   return value;
 }
 
 function iso(raw: Record<string, unknown>, key: string, path: string): string {
   const value = text(raw, key, path);
-  if (Number.isNaN(Date.parse(value))) throw fields.invalid(`${path} 不是可解析时间`);
+  if (Number.isNaN(Date.parse(value)))
+    throw fields.invalid(uiText('api.expectedTime', { value: path }));
   return value;
 }
 
 function message(value: unknown, index: number): SearchMessageRecord {
   const path = `messages.items[${index}]`;
-  const raw = requireRecord(value, '全局搜索', path);
+  const raw = requireRecord(value, uiText('nav.search'), path);
   return {
     id: uuid(raw, 'id', `${path}.id`),
     topicId: uuid(raw, 'topicId', `${path}.topicId`),
@@ -125,7 +128,7 @@ function message(value: unknown, index: number): SearchMessageRecord {
 
 function task(value: unknown, index: number): SearchTaskRecord {
   const path = `tasks.items[${index}]`;
-  const raw = requireRecord(value, '全局搜索', path);
+  const raw = requireRecord(value, uiText('nav.search'), path);
   return {
     id: uuid(raw, 'id', `${path}.id`),
     boardId: nullableUuid(raw, 'boardId', `${path}.boardId`),
@@ -141,7 +144,7 @@ function task(value: unknown, index: number): SearchTaskRecord {
 
 function doc(value: unknown, index: number): SearchDocRecord {
   const path = `docs[${index}]`;
-  const raw = requireRecord(value, '全局搜索', path);
+  const raw = requireRecord(value, uiText('nav.search'), path);
   const position = fields.count(raw, 'position', `${path}.position`);
   return {
     docId: uuid(raw, 'docId', `${path}.docId`),
@@ -159,12 +162,15 @@ function pageOf<T>(
   name: 'messages' | 'tasks',
   parse: (item: unknown, index: number) => T,
 ): PaginatedResponse<T> {
-  const raw = requireRecord(value, '全局搜索', name);
-  if (!Array.isArray(raw.items)) throw fields.invalid(`${name}.items 不是数组`);
+  const raw = requireRecord(value, uiText('nav.search'), name);
+  if (!Array.isArray(raw.items))
+    throw fields.invalid(uiText('common.invalidList', { value: name }));
   const page = fields.count(raw, 'page', `${name}.page`);
   const pageSize = fields.count(raw, 'pageSize', `${name}.pageSize`);
   if (page < 1 || pageSize !== SEARCH_PAGE_SIZE || raw.items.length > SEARCH_PAGE_SIZE) {
-    throw fields.invalid(`${name} 分页窗口不符合 pageSize=${SEARCH_PAGE_SIZE}`);
+    throw fields.invalid(
+      uiText('api.paginationMismatch', { value: name, value2: SEARCH_PAGE_SIZE }),
+    );
   }
   return {
     items: raw.items.map(parse),
@@ -178,18 +184,18 @@ function pageOf<T>(
 }
 
 function nullFace(raw: Record<string, unknown>, key: 'messages' | 'tasks' | 'docs') {
-  if (raw[key] !== null) throw fields.invalid(`${key} 在未请求时必须为 null`);
+  if (raw[key] !== null) throw fields.invalid(uiText('api.unrequested', { value: key }));
   return null;
 }
 
 function docsFace(value: unknown): SearchDocRecord[] {
-  if (!Array.isArray(value)) throw fields.invalid('docs 不是数组');
-  if (value.length > SEARCH_PAGE_SIZE) throw fields.invalid('docs 超过固定 20 段上限');
+  if (!Array.isArray(value)) throw fields.invalid(uiText('api.invalidDocs'));
+  if (value.length > SEARCH_PAGE_SIZE) throw fields.invalid(uiText('api.tooManySections'));
   return value.map(doc);
 }
 
 export function parseGlobalSearch(value: unknown, type: SearchType): GlobalSearchResult {
-  const raw = requireRecord(value, '全局搜索');
+  const raw = requireRecord(value, uiText('nav.search'));
   if (type === 'all')
     return {
       messages: pageOf(raw.messages, 'messages', message),
@@ -220,7 +226,7 @@ export async function readGlobalSearch(
   query: SearchQuery,
   signal?: AbortSignal,
 ): Promise<GlobalSearchResult> {
-  if (!query.q.trim()) throw new HttpError('invalid-response', '空关键词不应发起全局搜索请求');
+  if (!query.q.trim()) throw new HttpError('invalid-response', uiText('api.emptySearch'));
   const params = new URLSearchParams({ q: query.q, type: query.type });
   if (query.type !== 'docs') {
     params.set('page', String(query.page));

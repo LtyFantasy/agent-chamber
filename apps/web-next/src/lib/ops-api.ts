@@ -23,31 +23,34 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { AuditAction } from '@agent-chamber/shared';
 import { HttpError, httpReadRaw, httpRequest, isRecord } from './http';
 
 /** 载荷不可信的统一出口：kind=invalid-response，说明定位到具体字段。 */
 function invalid(detail: string): HttpError {
-  return new HttpError('invalid-response', `运维监控返回的载荷不可信：${detail}`);
+  return new HttpError('invalid-response', uiText('ops.invalidPayload', { value: detail }));
 }
 
 /** 取对象；数组与 null 都视为契约漂移。 */
 function recordOf(value: unknown, label: string): Record<string, unknown> {
-  if (!isRecord(value)) throw invalid(`${label} 不是对象`);
+  if (!isRecord(value)) throw invalid(uiText('common.expectedObject', { value: label }));
   return value;
 }
 
 /** 取有限数字：undefined、字符串数字、NaN、Infinity 一律拒绝（缺失不得伪装成 0）。 */
 function numberField(raw: Record<string, unknown>, key: string): number {
   const value = raw[key];
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw invalid(`${key} 不是有限数字`);
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    throw invalid(uiText('common.expectedNumber', { value: key }));
   return value;
 }
 
 /** 取非负整数计数；负数或小数说明契约漂移。 */
 function countField(raw: Record<string, unknown>, key: string): number {
   const value = numberField(raw, key);
-  if (!Number.isInteger(value) || value < 0) throw invalid(`${key} 不是非负整数`);
+  if (!Number.isInteger(value) || value < 0)
+    throw invalid(uiText('common.expectedCount', { value: key }));
   return value;
 }
 
@@ -59,7 +62,8 @@ function nullableNumberField(raw: Record<string, unknown>, key: string): number 
 /** 取非空字符串。 */
 function stringField(raw: Record<string, unknown>, key: string): string {
   const value = raw[key];
-  if (typeof value !== 'string' || !value) throw invalid(`${key} 不是非空字符串`);
+  if (typeof value !== 'string' || !value)
+    throw invalid(uiText('common.expectedText', { value: key }));
   return value;
 }
 
@@ -67,7 +71,7 @@ function stringField(raw: Record<string, unknown>, key: string): string {
 function nullableStringField(raw: Record<string, unknown>, key: string): string | null {
   const value = raw[key];
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string') throw invalid(`${key} 不是字符串`);
+  if (typeof value !== 'string') throw invalid(uiText('common.expectedString', { value: key }));
   return value;
 }
 
@@ -80,7 +84,7 @@ function optionalStringField(raw: Record<string, unknown>, key: string): string 
 /** 取 ISO 时间字符串。 */
 function isoField(raw: Record<string, unknown>, key: string): string {
   const value = stringField(raw, key);
-  if (Number.isNaN(Date.parse(value))) throw invalid(`${key} 不是可解析的时间字符串`);
+  if (Number.isNaN(Date.parse(value))) throw invalid(uiText('common.expectedDate', { value: key }));
   return value;
 }
 
@@ -89,21 +93,21 @@ function nullableIsoField(raw: Record<string, unknown>, key: string): string | n
   const value = raw[key];
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string' || Number.isNaN(Date.parse(value)))
-    throw invalid(`${key} 不是可空时间字符串`);
+    throw invalid(uiText('ops.expectedNullableTimestamp', { value: key }));
   return value;
 }
 
 /** 取数组。 */
 function arrayField(raw: Record<string, unknown>, key: string): unknown[] {
   const value = raw[key];
-  if (!Array.isArray(value)) throw invalid(`${key} 不是数组`);
+  if (!Array.isArray(value)) throw invalid(uiText('common.expectedArray', { value: key }));
   return value;
 }
 
 /** 取 boolean。 */
 function booleanField(raw: Record<string, unknown>, key: string): boolean {
   const value = raw[key];
-  if (typeof value !== 'boolean') throw invalid(`${key} 不是布尔值`);
+  if (typeof value !== 'boolean') throw invalid(uiText('common.expectedBoolean', { value: key }));
   return value;
 }
 
@@ -122,7 +126,7 @@ export interface OpsHealth {
 
 export function parseHealth(value: unknown): OpsHealth {
   const raw = recordOf(value, 'health');
-  if (raw.status !== 'ok') throw invalid('health.status 不是 ok');
+  if (raw.status !== 'ok') throw invalid(uiText('ops.invalidHealthStatus'));
   return {
     status: 'ok',
     timestamp: isoField(raw, 'timestamp'),
@@ -261,8 +265,7 @@ export interface OpsActivityQuery {
 export function parseActivityPage(value: unknown): OpsActivityPage {
   const raw = recordOf(value, 'activity-logs');
   const scope = raw.scope;
-  if (scope !== null && !Array.isArray(scope))
-    throw invalid('activity-logs.scope 不是 null 或数组');
+  if (scope !== null && !Array.isArray(scope)) throw invalid(uiText('ops.invalidScope'));
   return {
     items: arrayField(raw, 'items').map((item, index) => {
       const row = recordOf(item, `activity-logs.items[${index}]`);
@@ -295,7 +298,7 @@ export function parseActivityPage(value: unknown): OpsActivityPage {
         ? null
         : scope.map((id, index) => {
             if (typeof id !== 'string' || !id)
-              throw invalid(`activity-logs.scope[${index}] 不是非空字符串`);
+              throw invalid(uiText('ops.invalidScopeEntry', { value: index }));
             return id;
           }),
   };
@@ -520,14 +523,14 @@ export function parseApiUsage(value: unknown): OpsUsage {
   const meta = recordOf(raw.meta, 'system/api-usage.meta');
   const groupBy = meta.groupBy;
   if (typeof groupBy !== 'string' || !GROUP_BY_VALUES.includes(groupBy as OpsUsageGroupBy)) {
-    throw invalid('system/api-usage.meta.groupBy 不在词表内');
+    throw invalid(uiText('ops.invalidUsageGroup'));
   }
   const metric = meta.metric;
   if (
     metric !== null &&
     (typeof metric !== 'string' || !METRIC_VALUES.includes(metric as OpsUsageMetric))
   ) {
-    throw invalid('system/api-usage.meta.metric 不是 null 或词表值');
+    throw invalid(uiText('ops.invalidUsageMetric'));
   }
   return {
     items: arrayField(raw, 'items').map((item, index) => {

@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/format';
 import { forwardRef, type ButtonHTMLAttributes } from 'react';
 import { cn } from '../utils/cn';
 import { Icon } from './icons';
@@ -29,7 +30,7 @@ const INNER_STYLES: Record<ButtonVariant, string> = {
 };
 
 /** Native button with Animus chamfer, loading/disable semantics and mobile hit area. */
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({ children, variant = 'line', size = 'md', icon, loading = false, loadingLabel = '处理中…', disabled, className, type = 'button', ...props }, ref) {
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({ children, variant = 'line', size = 'md', icon, loading = false, loadingLabel = uiText('ui.processing'), disabled, className, type = 'button', ...props }, ref) {
   // Loading carries live status text, so it keeps full contrast; an unavailable button only fades enough to read as inert.
   const unavailable = disabled && !loading;
   return (

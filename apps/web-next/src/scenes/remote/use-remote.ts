@@ -1,3 +1,4 @@
+import { uiText } from '../../i18n/format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RemoteEndpoint, RemoteSession, RemoteSnapshot } from '@agent-chamber/remote-protocol';
 import type { RemoteApi } from '../../lib/remote-api';
@@ -8,10 +9,10 @@ export const denied = (error: unknown) =>
   error instanceof HttpError && [401, 403, 404].includes(error.status ?? 0);
 export const failure = (error: unknown) =>
   denied(error)
-    ? '访问权限已失效，请刷新。'
+    ? uiText('remote.accessExpired')
     : error instanceof HttpError && error.status === 409
-      ? '设备或会话状态已变更，请核对后再操作。'
-      : '暂时无法连接远程服务，请检查网络后重试。';
+      ? uiText('remote.stateChanged')
+      : uiText('remote.remoteUnavailable');
 
 /** 串行合并刷新。按请求发起时的序号确认读到了哪次刷新，慢响应不能替之后的重连解锁。 */
 function useReconcile(
@@ -184,7 +185,7 @@ export function useDirectory(api: RemoteApi) {
       generation.current++;
       disconnected.current = true;
       setLive(false);
-      setError('网络已断开，暂时只可查看已同步的内容。');
+      setError(uiText('remote.networkOffline'));
     };
     const online = () => {
       disconnected.current = false;
@@ -357,7 +358,7 @@ export function useSnapshot(
         const applied = await readDevice(token, request.signal);
         if (request.signal.aborted) return;
         if (!applied) {
-          setPageError('未确认更早消息已同步，请等待设备更新后重试。');
+          setPageError(uiText('remote.earlierSyncUnknown'));
           return;
         }
       }
@@ -422,7 +423,7 @@ export function useSnapshot(
     } catch (e) {
       if (request.signal.aborted) return;
       if (denied(e)) remove(undefined, id);
-      else setPageError('历史消息读取失败，请重试。');
+      else setPageError(uiText('remote.historyLoadFailed'));
     } finally {
       pageRequest.current = null;
       setPaging(false);

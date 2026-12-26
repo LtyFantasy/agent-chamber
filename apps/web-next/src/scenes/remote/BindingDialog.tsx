@@ -2,6 +2,7 @@
 
 /** AGENT-CODE-HOOK | Remote Harness §3.2–3.4、§8.2、§12.14
  * 只从目录管理本人名下的 Agent。打开协作设置不得触发 select/open。移除读者或换绑须同时丢弃关联授权。 */
+import { useUiText } from '../../i18n/client';
 import { useEffect, useRef, useState } from 'react';
 import type { SessionBinding, RemoteSession } from '@agent-chamber/remote-protocol';
 import type { RemoteApi } from '../../lib/remote-api';
@@ -11,6 +12,7 @@ import { permissionSummary, ReaderPermissions } from './ReaderPermissions';
 type Props = { api: RemoteApi; session: RemoteSession; ownerId: string; close: () => void };
 
 export function BindingDialog({ api, session, ownerId, close }: Props) {
+  const tr = useUiText();
   const [initial, setInitial] = useState<SessionBinding>();
   const [draft, setDraft] = useState<SessionBinding>();
   const [editing, setEditing] = useState('');
@@ -38,7 +40,7 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
         setMine(agents);
       })
       .catch(() => {
-        if (!signal.aborted) setError('无法读取协作设置，请检查会话是否仍获授权。');
+        if (!signal.aborted) setError(tr('remote.collaborationLoadFailed'));
       });
     return () => {
       controller.abort();
@@ -68,7 +70,7 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
       permissions: draft.permissions?.filter((p) => p.readerId !== id),
     });
   }
-  const readerName = (id: string) => mine.get(id) ?? '不可用的 Agent';
+  const readerName = (id: string) => mine.get(id) ?? tr('remote.unavailableAgent');
   async function confirm() {
     if (!draft || save.current) return;
     const controller = new AbortController();
@@ -78,8 +80,7 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
       await api.binding(session.id, controller.signal, draft);
       if (!controller.signal.aborted) close();
     } catch {
-      if (!controller.signal.aborted)
-        setError('未确认保存结果。请重新读取当前绑定，核对后再操作。');
+      if (!controller.signal.aborted) setError(tr('remote.linkSaveUnconfirmed'));
     } finally {
       save.current = null;
       if (!controller.signal.aborted) setSaving(false);
@@ -88,25 +89,25 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
   return (
     <Modal
       open
-      title="会话协作"
+      title={tr('remote.sessionCollaboration')}
       className="min-w-0"
       onClose={() => {
         if (!saving) close();
       }}
     >
       <div className="min-w-0 space-y-4 text-body text-ink">
-        <p className="break-words">{session.title || '未命名会话'}</p>
+        <p className="break-words">{session.title || tr('remote.untitledSession')}</p>
         {error && (
           <div role="alert" className="space-y-2">
             <p>{error}</p>
-            <Button onClick={() => setReload((v) => v + 1)}>重新读取</Button>
+            <Button onClick={() => setReload((v) => v + 1)}>{tr('common.reloadData')}</Button>
           </div>
         )}
-        {!draft && !error && <p role="status">正在读取协作设置…</p>}
+        {!draft && !error && <p role="status">{tr('remote.loadingCollaboration')}</p>}
         {draft && initial && (
           <fieldset disabled={saving || !!error} className="min-w-0 space-y-4">
             <label className="block space-y-2">
-              <span>绑定我的 Agent</span>
+              <span>{tr('remote.linkMyAgent')}</span>
               <Select
                 className="w-full min-w-0"
                 value={draft.agentId ?? ''}
@@ -117,10 +118,12 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
                   setPage(1);
                 }}
               >
-                <option value="">{retired ? '原绑定已失效' : '不绑定'}</option>
+                <option value="">
+                  {retired ? tr('remote.linkExpired') : tr('common.noBinding')}
+                </option>
                 {initial.agentId && !mine.has(initial.agentId) && (
                   <option disabled value={initial.agentId}>
-                    原 Agent 不可用
+                    {tr('remote.originalAgentUnavailable')}
                   </option>
                 )}
                 {Array.from(mine, ([id, name]) => (
@@ -131,13 +134,15 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
               </Select>
             </label>
             <p className="text-label text-ink2">
-              {retired
-                ? '原绑定已停止共享，可重新选择或解除绑定。'
-                : '绑定期间仅按本会话的授权共享。'}
-              解绑后将恢复继承设备和项目的「Agent 协作」设置。
-              {initial.agentId &&
-                target !== initial.agentId &&
-                '保存后会解除原绑定，撤销原有共享。'}
+              {tr('remote.unlinkInheritance', {
+                value: retired
+                  ? tr('remote.previousLinkInactive')
+                  : tr('remote.sessionSharingOnly'),
+                value2:
+                  initial.agentId &&
+                  target !== initial.agentId &&
+                  tr('remote.revokePreviousSharing'),
+              })}
             </p>
             {target && (
               <>
@@ -147,28 +152,25 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
                     checked={draft.primary}
                     onChange={(e) => setDraft({ ...draft, primary: e.target.checked })}
                   />
-                  设为主会话
+                  {tr('remote.setPrimarySession')}
                 </label>
                 {draft.primary && (!initial.primary || target !== initial.agentId) && (
-                  <p className="text-label text-ink2">
-                    如已有主会话，它将转为普通会话，原共享权限会撤销。
-                  </p>
+                  <p className="text-label text-ink2">{tr('remote.replacePrimarySession')}</p>
                 )}
                 <Toggle
                   className="w-full justify-between"
-                  label="暂停接收所有话题提醒"
+                  label={tr('remote.pauseAllTopicAlerts')}
                   checked={draft.paused ?? false}
                   onChange={(paused) => setDraft({ ...draft, paused })}
                 />
                 <div className="space-y-2">
-                  <h3 className="font-medium">可查看状态的 Agent · {draft.readerIds.length}</h3>
-                  <p className="text-label text-ink2">
-                    仅可选择你名下的其他 Agent。默认仅共享会话
-                    ID、主会话标记、工作状态和时间。活动、消息和提醒可逐人设置，文件和审批权限不共享。
-                  </p>
+                  <h3 className="font-medium">
+                    {tr('remote.statusViewers', { value: draft.readerIds.length })}
+                  </h3>
+                  <p className="text-label text-ink2">{tr('remote.sharingDefaults')}</p>
                   {!!draft.readerIds.length && (
                     <ul
-                      aria-label="已选共享对象"
+                      aria-label={tr('remote.selectedViewers')}
                       tabIndex={0}
                       className="max-h-52 overflow-y-auto divide-y divide-line"
                     >
@@ -188,18 +190,21 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
                           <div className="ml-auto flex gap-2">
                             <Button
                               size="sm"
-                              aria-label={'设置协作权限 ' + readerName(id) + ' ' + id.slice(0, 8)}
+                              aria-label={tr('remote.editCollaborationPermissions', {
+                                value: readerName(id),
+                                value2: id.slice(0, 8),
+                              })}
                               aria-haspopup="dialog"
                               onClick={() => setEditing(id)}
                             >
-                              权限
+                              {tr('remote.permissions')}
                             </Button>
                             <Button
                               size="sm"
-                              aria-label={'移除共享对象 ' + id.slice(0, 8)}
+                              aria-label={tr('remote.removeViewer', { value: id.slice(0, 8) })}
                               onClick={() => toggleReader(id)}
                             >
-                              移除
+                              {tr('common.remove')}
                             </Button>
                           </div>
                         </li>
@@ -207,8 +212,8 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
                     </ul>
                   )}
                   <Input
-                    aria-label="查找共享对象"
-                    placeholder="查找 Agent"
+                    aria-label={tr('remote.findViewer')}
+                    placeholder={tr('remote.findAgent')}
                     value={q}
                     onChange={(e) => {
                       setQuery(e.target.value);
@@ -217,7 +222,7 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
                   />
                   <div
                     role="region"
-                    aria-label="共享对象目录"
+                    aria-label={tr('remote.viewerDirectory')}
                     tabIndex={0}
                     className="max-h-40 overflow-y-auto"
                   >
@@ -236,15 +241,15 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
                         </label>
                       );
                     })}
-                    {!candidates.length && <p>没有匹配的 Agent</p>}
+                    {!candidates.length && <p>{tr('remote.noMatchingAgents')}</p>}
                     {page > 1 && (
                       <Button size="sm" onClick={() => setPage(page - 1)}>
-                        上一页
+                        {tr('common.previous')}
                       </Button>
                     )}
                     {candidates.length > page * pageSize && (
                       <Button size="sm" onClick={() => setPage(page + 1)}>
-                        下一页
+                        {tr('common.next')}
                       </Button>
                     )}
                   </div>
@@ -252,13 +257,17 @@ export function BindingDialog({ api, session, ownerId, close }: Props) {
               </>
             )}
             <div className="sticky -bottom-6 -mx-2 flex flex-wrap justify-end gap-2 border-t border-line bg-paper-raised px-2 py-3">
-              <Button onClick={close}>取消</Button>
+              <Button onClick={close}>{tr('common.cancel')}</Button>
               <Button
                 variant="primary"
                 disabled={(!retired && draft === initial) || (!!target && !mine.has(target))}
                 onClick={confirm}
               >
-                {saving ? '保存中…' : !target ? '解除绑定' : '保存设置'}
+                {saving
+                  ? tr('common.savingEllipsis')
+                  : !target
+                    ? tr('remote.unlink')
+                    : tr('remote.saveSettings')}
               </Button>
             </div>
           </fieldset>

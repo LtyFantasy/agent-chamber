@@ -3,6 +3,8 @@
  * 只编辑本人未绑定会话的设备策略。发现范围和显式绑定各自独立，不打开会话。
  * 与 remote-api.ts、tests/remote.test.tsx 和 remote-protocol 协作策略同步维护。
  */
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useRef, useState } from 'react';
 import {
   collaborationProjectKey,
@@ -28,17 +30,20 @@ function directoryOnly(directory: boolean): CollaborationAccess {
 }
 
 function summary(access: CollaborationAccess) {
-  if (!access.directory) return '已排除';
+  if (!access.directory) return uiText('remote.excluded');
   const extra = [
-    access.activity && '工作进展',
-    access.messageLimit > 0 && '最近 ' + access.messageLimit + ' 条正文',
-    access.wake && '空闲提醒',
-    access.steer && '忙时插话',
+    access.activity && uiText('remote.workProgress'),
+    access.messageLimit > 0 && uiText('remote.recentMessageCount', { value: access.messageLimit }),
+    access.wake && uiText('remote.idleAlerts'),
+    access.steer && uiText('remote.steerWhileBusy'),
   ].filter(Boolean);
-  return extra.length ? ['目录', ...extra].join(' · ') : '仅目录和状态';
+  return extra.length
+    ? [uiText('common.directory'), ...extra].join(' · ')
+    : uiText('remote.directoryAndStatusOnly');
 }
 
 export function CollaborationDialog({ api, device, usable, close, back }: Props) {
+  const tr = useUiText();
   const id = device?.id;
   const [initial, setInitial] = useState<CollaborationPolicy>();
   const [reload, setReload] = useState(0);
@@ -59,7 +64,11 @@ export function CollaborationDialog({ api, device, usable, close, back }: Props)
       })
       .catch((e) => {
         if (!signal.aborted)
-          setError(denied(e) ? '此设备的协作设置不可用。' : '无法读取协作设置，请稍后重试。');
+          setError(
+            denied(e)
+              ? tr('remote.deviceCollaborationUnavailable')
+              : tr('remote.retryCollaboration'),
+          );
       });
     return () => controller.abort();
   }, [api, id, reload]);
@@ -74,15 +83,18 @@ export function CollaborationDialog({ api, device, usable, close, back }: Props)
       const saved = await api.collaboration(device.id, controller.signal, draft);
       if (!controller.signal.aborted)
         back(
-          '已保存「' + device.name + '」的 Agent 协作设置。' + (saved.paused ? '协作已暂停。' : ''),
+          tr('remote.collaborationSaved', {
+            value: device.name,
+            value2: saved.paused ? tr('remote.collaborationPaused') : '',
+          }),
         );
     } catch (e) {
       // 失败可能是回执丢失，不能重放旧权限；重新读取才允许编辑。
       if (!controller.signal.aborted)
         setError(
           e instanceof HttpError && e.status === 409
-            ? '另一端已修改协作设置。未覆盖该修改，请重新读取后核对。'
-            : '未确认保存结果。请重新读取，核对实际授权。',
+            ? tr('remote.collaborationConflict')
+            : tr('remote.checkActualPermissions'),
         );
     } finally {
       write.current = null;
@@ -93,7 +105,7 @@ export function CollaborationDialog({ api, device, usable, close, back }: Props)
   return (
     <Modal
       open
-      title="Agent 协作"
+      title={tr('remote.agentCollaboration')}
       className="min-w-0"
       onClose={() => {
         if (!write.current) close();
@@ -109,19 +121,23 @@ export function CollaborationDialog({ api, device, usable, close, back }: Props)
         {!device || !usable || error ? (
           <>
             <p role="alert">
-              {!device ? '此设备已不可用。' : !usable ? '正在等待设备目录重新同步。' : error}
+              {!device
+                ? tr('remote.deviceNoLongerAvailable')
+                : !usable
+                  ? tr('remote.waitingForResync')
+                  : error}
             </p>
             <div className="flex flex-wrap justify-end gap-2">
               <Button disabled={saving} onClick={() => back()}>
-                返回设备
+                {tr('remote.backToDevices')}
               </Button>
               {device && usable && (
-                <Button onClick={() => setReload((n) => n + 1)}>重新读取</Button>
+                <Button onClick={() => setReload((n) => n + 1)}>{tr('common.reloadData')}</Button>
               )}
             </div>
           </>
         ) : !initial ? (
-          <p role="status">正在读取协作设置…</p>
+          <p role="status">{tr('remote.loadingCollaboration')}</p>
         ) : (
           <PolicyEditor device={device} initial={initial} saving={saving} save={save} back={back} />
         )}
@@ -143,6 +159,7 @@ function PolicyEditor({
   save: (draft: CollaborationPolicy) => void;
   back: Props['back'];
 }) {
+  const tr = useUiText();
   const [draft, setDraft] = useState(initial);
   const [scope, setScope] = useState('');
   const [invalidLimit, setInvalidLimit] = useState<string>();
@@ -193,40 +210,45 @@ function PolicyEditor({
 
   return (
     <>
-      <p>
-        仅向你名下的活跃 Agent 开放未绑定会话。已绑定会话单独授权。读取限已同步内容，不启动会话。
-      </p>
+      <p>{tr('remote.unlinkedSessionScope')}</p>
       <fieldset className="min-w-0 space-y-3" disabled={saving}>
         <section className="border-l-2 border-teal bg-teal/5 px-3 py-2 space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <h3 className="font-medium text-ink">
-              {changed ? '保存后' : '当前范围'} ·{' '}
+              {changed ? tr('remote.afterSaving') : tr('remote.currentScope')} ·{' '}
               {draft.paused
-                ? '全部暂停'
-                : '可见 ' + visible.length + ' / ' + projects.size + ' 个项目'}
+                ? tr('remote.allPaused')
+                : tr('remote.visibleProjectCount', {
+                    value: visible.length,
+                    value2: projects.size,
+                  })}
             </h3>
             <Button
               size="sm"
               icon={draft.paused ? 'play' : 'pause'}
               onClick={() => setDraft({ ...draft, paused: !draft.paused })}
             >
-              {draft.paused ? '恢复协作' : '暂停协作'}
+              {draft.paused ? tr('remote.resumeCollaboration') : tr('remote.pauseCollaboration')}
             </Button>
           </div>
           <p className="text-label">
-            {draft.paused && '恢复后 · '}设备默认 · {summary(draft.defaults)}
+            {tr('remote.deviceDefaultSummary', {
+              value: draft.paused && tr('remote.afterResuming'),
+              value2: summary(draft.defaults),
+            })}
           </p>
           <p className="text-label text-mute-strong">
-            已单独设置 {draft.projects.length} 项。其他项目及新项目中的会话继承设备默认。
+            {tr('remote.customProjectCount', { value: draft.projects.length })}
           </p>
         </section>
-        <Field label="设置范围">
+        <Field label={tr('remote.setScope')}>
           <Select disabled={invalid} value={selected} onChange={(e) => setScope(e.target.value)}>
-            <option value="">设备默认</option>
+            <option value="">{tr('remote.deviceDefault')}</option>
             {Array.from(keys, (key) => (
               <option key={key} value={key}>
-                {projects.get(key) ?? '发现范围外'} · #{key.slice(key.indexOf(':') + 1).slice(0, 8)}{' '}
-                · {overrides.has(key) ? summary(overrides.get(key)!) : '继承'}
+                {projects.get(key) ?? tr('remote.outsideScope')} · #
+                {key.slice(key.indexOf(':') + 1).slice(0, 8)} ·{' '}
+                {overrides.has(key) ? summary(overrides.get(key)!) : tr('remote.inherit')}
               </option>
             ))}
           </Select>
@@ -234,45 +256,49 @@ function PolicyEditor({
         {selected && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0 flex-1 basis-40 text-label">
-              <bdi className="text-ink">{projects.get(selected) ?? '此项目暂不在发现范围。'}</bdi>
+              <bdi className="text-ink">
+                {projects.get(selected) ?? tr('remote.projectOutsideScope')}
+              </bdi>
               <p className="mono text-code text-mute-strong">
                 <bdi>{selected}</bdi>
               </p>
-              {custom ? summary(custom) : !stale && '当前继承设备默认，修改后将单独设置。'}
+              {custom ? summary(custom) : !stale && tr('remote.overrideDefault')}
             </div>
             {(custom || stale) && (
               <Button size="sm" onClick={() => update()}>
-                {stale ? (custom ? '移除旧设置' : '返回默认') : '恢复继承'}
+                {stale
+                  ? custom
+                    ? tr('remote.removePreviousSettings')
+                    : tr('remote.backToDefaults')
+                  : tr('remote.restoreInheritance')}
               </Button>
             )}
           </div>
         )}
-        {full && <p role="alert">已达 512 条项目设置上限，请先恢复其他项目的继承。</p>}
+        {full && <p role="alert">{tr('remote.overrideLimit')}</p>}
         {!stale && !full && (
           <div className="space-y-3">
             <div>
               <Toggle
                 className="w-full justify-between"
-                label="查看目录和状态"
+                label={tr('remote.viewDirectoryAndStatus')}
                 checked={access.directory}
                 onChange={(on) => update(directoryOnly(on))}
               />
-              <p className="text-label text-mute-strong">
-                含设备、会话标题、工作目录、活跃时间和状态。关闭时一并清除当前范围的进展、正文和提醒权限。
-              </p>
+              <p className="text-label text-mute-strong">{tr('remote.directoryPermissionHint')}</p>
             </div>
             {access.directory && (
               <>
                 <Toggle
                   className="w-full justify-between"
-                  label="查看工作进展"
+                  label={tr('remote.viewWorkProgress')}
                   checked={access.activity}
                   onChange={(activity) => update({ ...access, activity })}
                 />
                 <Field
-                  label="可读最近正文条数"
-                  hint="0 不共享正文。最多 100 条对话，含期间的工具输入与输出，均按原文提供。"
-                  error={invalid ? '请输入 0 至 100 的整数。' : undefined}
+                  label={tr('remote.readableRecentMessages')}
+                  hint={tr('remote.messageSharingHint')}
+                  error={invalid ? tr('remote.messageLimitRange') : undefined}
                 >
                   <Input
                     inputMode="numeric"
@@ -291,20 +317,20 @@ function PolicyEditor({
                 <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
                   <Toggle
                     className="w-full justify-between"
-                    label="空闲时话题提醒"
+                    label={tr('remote.idleTopicAlerts')}
                     checked={access.wake}
                     onChange={(wake) => update({ ...access, wake })}
                   />
                   <Toggle
                     className="w-full justify-between"
-                    label="忙时插话"
+                    label={tr('remote.steerWhileBusy')}
                     checked={access.steer}
                     onChange={(steer) => update({ ...access, steer })}
                   />
                 </div>
                 {(access.wake || access.steer) && (
                   <p className="border-l-2 border-amber pl-2 text-label">
-                    提醒需核实来源，沿用原会话权限，可能触发模型调用。不会自动启动已关闭的会话。
+                    {tr('remote.topicAlertHint')}
                   </p>
                 )}
               </>
@@ -312,16 +338,16 @@ function PolicyEditor({
           </div>
         )}
         <details className="border-t border-line">
-          <summary className="cursor-pointer py-3 text-teal-d">撤销协作授权</summary>
-          <p className="text-label">
-            以已保存的范围为准，替换当前草稿。保留目录只清除进展、正文和提醒权限，已排除的项目仍隐藏。
-          </p>
+          <summary className="cursor-pointer py-3 text-teal-d">
+            {tr('remote.revokeCollaboration')}
+          </summary>
+          <p className="text-label">{tr('remote.replaceDraftWarning')}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <Button size="sm" onClick={() => revoke(true)}>
-              仅保留原目录
+              {tr('remote.keepDirectoryOnly')}
             </Button>
             <Button size="sm" onClick={() => revoke(false)}>
-              关闭全部协作权限
+              {tr('remote.disableAllCollaboration')}
             </Button>
           </div>
         </details>
@@ -329,21 +355,21 @@ function PolicyEditor({
       <div className="sticky -bottom-6 -mx-2 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-paper-raised px-2 py-3">
         {changed && (
           <span className="mr-auto text-label text-mute-strong" role="status">
-            保存后生效
+            {tr('remote.effectiveOnSave')}
           </span>
         )}
         <Button size="sm" disabled={saving} onClick={() => back()}>
-          返回设备
+          {tr('remote.backToDevices')}
         </Button>
         <Button
           size="sm"
           variant="primary"
           loading={saving}
-          loadingLabel="保存中…"
+          loadingLabel={tr('common.savingEllipsis')}
           disabled={invalid || !changed}
           onClick={() => save(draft)}
         >
-          保存设置
+          {tr('remote.saveSettings')}
         </Button>
       </div>
     </>

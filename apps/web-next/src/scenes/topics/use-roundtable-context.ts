@@ -1,5 +1,6 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { readTopicApprovals, readTopicSeats } from '../../lib/topic-governance-api';
 import { roomError, type RoomRequest } from './use-room-request';
@@ -24,7 +25,7 @@ function useRoundtableSnapshot<T>(enabled: boolean, request: RoomRequest, read: 
       setFailure(undefined);
     } catch (error) {
       if (sequence !== call.current) return;
-      const message = roomError(error, '圆桌数据读取失败，可重试。');
+      const message = roomError(error, uiText('topics.roundtableLoadFailed'));
       if (message) setFailure({ read, message });
     } finally {
       if (sequence === call.current) busy.current = false;

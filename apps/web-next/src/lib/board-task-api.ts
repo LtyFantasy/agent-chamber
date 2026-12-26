@@ -14,6 +14,7 @@
  *   □ 缺陷修复前核对根因及相应的回归证据
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import type {
   Activity,
   Comment,
@@ -72,11 +73,11 @@ type TaskActivity = Pick<Activity, 'id' | 'action'> & {
   createdAt: string;
 };
 
-const subject = '任务详情';
+const subject = () => uiText('boards.taskDetails');
 const fields = fieldsFor(subject);
-const docFields = fieldsFor('关联文档');
-const topicFields = fieldsFor('关联话题');
-const referenceFields = fieldsFor('关联任务');
+const docFields = fieldsFor(() => uiText('boards.linkedDocs'));
+const topicFields = fieldsFor(() => uiText('common.relatedTopic'));
+const referenceFields = fieldsFor(() => uiText('common.relatedTask'));
 export const BOARD_TASK_TIMELINE_LIMIT = 50;
 const DOC_PREVIEW_TOKENS = 1200;
 
@@ -86,7 +87,7 @@ function unavailable(error: unknown) {
 
 function requiredTime(raw: Record<string, unknown>, key: string, path = key) {
   const date = fields.nullableIso(raw, key, path);
-  if (!date) throw fields.invalid(`${path} 缺少时间值`);
+  if (!date) throw fields.invalid(uiText('common.missingTime', { value: path }));
   return date;
 }
 
@@ -120,15 +121,15 @@ export async function readBoardTask(
     throw error;
   }
 
-  const raw = requireRecord(value, subject);
+  const raw = requireRecord(value, subject());
   if (raw.id !== taskId || raw.boardId !== scope.boardId) return null;
   const labels = raw.labels == null ? [] : raw.labels;
   if (!Array.isArray(labels) || !labels.every((label) => typeof label === 'string')) {
-    throw fields.invalid('labels 不是字符串数组');
+    throw fields.invalid(uiText('boards.invalidLabels'));
   }
   const milestoneId = fields.nullableString(raw, 'milestoneId');
   const milestone =
-    raw.milestone == null ? null : requireRecord(raw.milestone, subject, 'milestone');
+    raw.milestone == null ? null : requireRecord(raw.milestone, subject(), 'milestone');
   const docIds = new Set<string>();
   // A readable task can refer to a document in a space this reader cannot access.
   for (const doc of Array.isArray(raw.docs) ? raw.docs : []) {
@@ -170,7 +171,7 @@ export async function updateBoardTask(
   expectedUpdatedAt: string,
   signal: AbortSignal,
 ) {
-  if (signal.aborted) throw new HttpError('aborted', '请求已取消。');
+  if (signal.aborted) throw new HttpError('aborted', uiText('common.canceled'));
   const raw = requireRecord(
     await httpRequest({
       method: 'PATCH',
@@ -179,7 +180,7 @@ export async function updateBoardTask(
       accessToken: token,
       signal,
     }),
-    subject,
+    subject(),
   );
   if (
     raw.id !== taskId ||
@@ -187,12 +188,12 @@ export async function updateBoardTask(
     typeof raw.listId !== 'string' ||
     typeof raw.status !== 'string'
   ) {
-    throw fields.invalid('任务保存回执与请求不匹配');
+    throw fields.invalid(uiText('boards.taskSaveMismatch'));
   }
   return { listId: raw.listId, status: raw.status };
 }
 
-const candidateFields = fieldsFor('负责人候选');
+const candidateFields = fieldsFor(() => uiText('boards.assigneeCandidates'));
 const CANDIDATE_PAGE_SIZE = 12;
 
 /** Request one page of active actors from its JWT-readable directory. */
@@ -208,18 +209,18 @@ export async function readAssigneeCandidates(
   const path = kind === 'human' ? '/users' : '/agents/directory';
   const raw = requireRecord(
     await httpRequest({ method: 'GET', path: `${path}?${query}`, accessToken: token, signal }),
-    '负责人候选',
+    uiText('boards.assigneeCandidates'),
   );
   if (raw.page !== page || !Array.isArray(raw.items) || raw.items.length > CANDIDATE_PAGE_SIZE) {
-    throw candidateFields.invalid('查询结果与请求页不匹配');
+    throw candidateFields.invalid(uiText('boards.resultPageMismatch'));
   }
   return {
     hasNext: candidateFields.boolean(raw, 'hasNext'),
     items: raw.items.map((item, index) => {
       const path = `items[${index}]`;
-      const actor = requireRecord(item, '负责人候选', path);
+      const actor = requireRecord(item, uiText('boards.assigneeCandidates'), path);
       const id = parseBoardTaskId(candidateFields.string(actor, 'id', `${path}.id`));
-      if (!id) throw candidateFields.invalid(`${path}.id 不是有效的身份 ID`);
+      if (!id) throw candidateFields.invalid(uiText('boards.invalidActorId', { value: path }));
       return { id, name: candidateFields.string(actor, 'name', `${path}.name`) };
     }),
   };
@@ -248,7 +249,7 @@ export async function readBoardTaskTopic(token: string, id: string, signal: Abor
     token,
     `/topics/${encodeURIComponent(id)}`,
     signal,
-    '关联话题',
+    uiText('common.relatedTopic'),
   );
   return raw?.id === id ? { id, title: topicFields.string(raw, 'title') } : null;
 }
@@ -256,7 +257,7 @@ export async function readBoardTaskTopic(token: string, id: string, signal: Abor
 /** GET /docs/:id enforces the document's own DocSpace read permission. */
 async function readDocument(token: string, id: string, maxFullTokens: number, signal: AbortSignal) {
   const path = `/docs/${encodeURIComponent(id)}?maxFullTokens=${maxFullTokens}`;
-  const raw = await readOptionalReference(token, path, signal, '关联文档');
+  const raw = await readOptionalReference(token, path, signal, uiText('boards.linkedDocs'));
   if (raw?.id !== id) return null;
   return {
     raw,
@@ -273,13 +274,13 @@ export async function readBoardTaskDocumentPreview(token: string, id: string, si
   if (!result) return null;
   const { raw, doc } = result;
   if (raw.mode === 'full') {
-    if (typeof raw.content !== 'string') throw docFields.invalid('正文不是字符串');
+    if (typeof raw.content !== 'string') throw docFields.invalid(uiText('boards.invalidContent'));
     return { ...doc, mode: 'full' as const, content: raw.content };
   }
-  if (!Array.isArray(raw.sections)) throw docFields.invalid('大纲不是数组');
+  if (!Array.isArray(raw.sections)) throw docFields.invalid(uiText('boards.invalidOutline'));
   const headings: Pick<DocSectionOutline, 'position' | 'heading'>[] = raw.sections.map(
     (value, index) => {
-      const section = requireRecord(value, '关联文档', `sections[${index}]`);
+      const section = requireRecord(value, uiText('boards.linkedDocs'), `sections[${index}]`);
       return {
         position: docFields.count(section, 'position'),
         heading: docFields.nullableString(section, 'heading'),
@@ -304,13 +305,18 @@ export async function readBoardTaskReference(token: string, scope: TaskScope, si
     page: '1',
     pageSize: '1',
   });
-  const raw = await readOptionalReference(token, `/tasks?${query}`, signal, '关联任务');
+  const raw = await readOptionalReference(
+    token,
+    `/tasks?${query}`,
+    signal,
+    uiText('common.relatedTask'),
+  );
   if (!raw) return null;
   if (raw.page !== 1 || !Array.isArray(raw.items) || raw.items.length > 1) {
-    throw referenceFields.invalid('查询结果与请求页不匹配');
+    throw referenceFields.invalid(uiText('boards.resultPageMismatch'));
   }
   if (!raw.items.length) return null;
-  const task = requireRecord(raw.items[0], '关联任务', 'items[0]');
+  const task = requireRecord(raw.items[0], uiText('common.relatedTask'), 'items[0]');
   if (task.id !== taskId || task.boardId !== boardId) return null;
   return {
     id: taskId,
@@ -320,11 +326,12 @@ export async function readBoardTaskReference(token: string, scope: TaskScope, si
 }
 
 function taskRows(value: unknown, taskId: string, name: string) {
-  if (!Array.isArray(value)) throw fields.invalid(`${name} 不是数组`);
+  if (!Array.isArray(value)) throw fields.invalid(uiText('common.expectedArray', { value: name }));
   return value.map((item, index) => {
     const path = `${name}[${index}]`;
-    const raw = requireRecord(item, subject, path);
-    if (raw.taskId !== taskId) throw fields.invalid(`${path} 不属于请求的任务`);
+    const raw = requireRecord(item, subject(), path);
+    if (raw.taskId !== taskId)
+      throw fields.invalid(uiText('boards.taskReferenceMismatch', { value: path }));
     return { raw, path, id: fields.string(raw, 'id', `${path}.id`) };
   });
 }
@@ -335,7 +342,7 @@ function taskRelations(value: unknown, taskId: string, name: string): TaskRelati
       fields.string(raw, 'dependsOnTaskId', `${path}.dependsOnTaskId`),
     );
     if (!dependsOnTaskId || dependsOnTaskId === taskId) {
-      throw fields.invalid(`${path}.dependsOnTaskId 不是有效的关联任务`);
+      throw fields.invalid(uiText('boards.invalidDependency', { value: path }));
     }
     // The relation endpoint authorizes only the source task. The target summary cannot establish target access.
     return { id, dependsOnTaskId, type: fields.string(raw, 'type', `${path}.type`) };

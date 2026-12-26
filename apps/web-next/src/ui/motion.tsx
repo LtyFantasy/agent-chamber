@@ -1,4 +1,5 @@
 'use client';
+import { uiLocale } from '../i18n/format';
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '../utils/cn';
 
@@ -35,7 +36,7 @@ export function useAnimationFrame(callback: (time: number) => void, enabled = tr
 }
 
 function formatValue(value: number, decimals: number): string {
-  return value.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return value.toLocaleString(uiLocale(), { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
 export interface CounterProps {

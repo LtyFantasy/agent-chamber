@@ -17,6 +17,7 @@
  *   □ 新增传输能力时同步 scripts/style-guard.cjs 的所有者规则与 tests/guard.test.ts 正反例
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { API_PREFIX } from '@agent-chamber/shared';
 
 /**
@@ -92,9 +93,10 @@ export async function readConnectorRelease(
       cache: 'no-store',
       redirect: 'error',
     });
-    if (!response.ok) throw new HttpError('http', '无法读取安装清单', response.status);
+    if (!response.ok)
+      throw new HttpError('http', uiText('api.manifestReadFailed'), response.status);
     if (response.redirected || !response.body)
-      throw new HttpError('invalid-response', '安装清单无效');
+      throw new HttpError('invalid-response', uiText('api.invalidManifest'));
     // 对解压后的字节计数，缺少 Content-Length 的响应同样受限。
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -105,18 +107,19 @@ export async function readConnectorRelease(
         const { value, done } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > 16 * 1024) throw new HttpError('invalid-response', '安装清单过大');
+        if (size > 16 * 1024)
+          throw new HttpError('invalid-response', uiText('api.manifestTooLarge'));
         json += decoder.decode(value, { stream: true });
       }
       return JSON.parse(json + decoder.decode());
     } catch {
       void reader.cancel().catch(() => undefined);
-      throw new HttpError('invalid-response', '安装清单无效');
+      throw new HttpError('invalid-response', uiText('api.invalidManifest'));
     }
   } catch (error) {
-    if (signal.aborted) throw new HttpError('aborted', '请求已取消');
+    if (signal.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
     if (error instanceof HttpError) throw error;
-    throw new HttpError('network', '无法读取安装清单');
+    throw new HttpError('network', uiText('api.manifestReadFailed'));
   }
 }
 
@@ -176,7 +179,7 @@ async function request<T>(
   read: (response: Response) => Promise<T>,
 ): Promise<T> {
   if (!path.startsWith('/')) throw new Error(`httpRequest path must start with "/": ${path}`);
-  if (signal?.aborted) throw new HttpError('aborted', '请求已取消');
+  if (signal?.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
   const controller = new AbortController();
   let timedOut = false;
   const abort = () => controller.abort();
@@ -213,7 +216,7 @@ async function request<T>(
         'http',
         typeof envelope.message === 'string'
           ? envelope.message
-          : `接口请求失败（${response.status}）`,
+          : uiText('api.requestFailed', { value: response.status }),
         response.status,
         typeof envelope.code === 'number' ? envelope.code : undefined,
         errorMetadata(envelope.data),
@@ -222,9 +225,9 @@ async function request<T>(
     return await read(response);
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    if (signal?.aborted) throw new HttpError('aborted', '请求已取消');
-    if (timedOut) throw new HttpError('timeout', '接口请求超时');
-    throw new HttpError('network', '无法连接 Chamber 服务');
+    if (signal?.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
+    if (timedOut) throw new HttpError('timeout', uiText('api.requestTimeout'));
+    throw new HttpError('network', uiText('api.unreachable'));
   } finally {
     if (timer) clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
@@ -234,7 +237,7 @@ async function request<T>(
 async function readEnvelope(response: Response) {
   const payload: unknown = await response.json().catch(() => null);
   if (!isRecord(payload) || payload.code !== 200 || !('data' in payload)) {
-    throw new HttpError('invalid-response', '服务返回了无法识别的响应信封');
+    throw new HttpError('invalid-response', uiText('api.invalidEnvelope'));
   }
   return payload.data;
 }
@@ -251,7 +254,7 @@ export async function httpReadEvents(
   // 服务端每 15 秒发送心跳。手机切网或反代半开时，连续三次未收到字节就交给上层重连。
   const controller = new AbortController();
   const abort = () => controller.abort();
-  if (options.signal.aborted) throw new HttpError('aborted', '请求已取消');
+  if (options.signal.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
   options.signal.addEventListener('abort', abort, { once: true });
   let timer = setTimeout(abort, 45000);
   try {
@@ -263,7 +266,7 @@ export async function httpReadEvents(
           !response.body ||
           !/^text\/event-stream(?:;|$)/i.test(response.headers.get('content-type') ?? '')
         ) {
-          throw new HttpError('invalid-response', '无法订阅实时更新');
+          throw new HttpError('invalid-response', uiText('api.subscribeFailed'));
         }
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -277,7 +280,8 @@ export async function httpReadEvents(
             partial += decoder.decode(chunk.value, { stream: true });
             const frames = partial.split(/\r?\n\r?\n/);
             partial = frames.pop() ?? '';
-            if (partial.length > 65536) throw new HttpError('invalid-response', '事件帧过大');
+            if (partial.length > 65536)
+              throw new HttpError('invalid-response', uiText('api.eventTooLarge'));
             for (const frame of frames) {
               const lines = frame.split(/\r?\n/).filter((line) => /^data(?::|$)/.test(line));
               if (lines.length)
@@ -321,7 +325,7 @@ export function httpReadRaw(
 ): Promise<unknown> {
   return request({ ...options, method: 'GET' }, 'application/json', (response) =>
     response.json().catch(() => {
-      throw new HttpError('invalid-response', '服务返回了无法解析的响应');
+      throw new HttpError('invalid-response', uiText('api.parseResponseFailed'));
     }),
   );
 }

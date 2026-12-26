@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiLocale, useUiText } from '../i18n/client';
 import { useId, useState, type KeyboardEvent, type PointerEvent } from 'react';
 
 export interface ComparisonPoint {
@@ -20,6 +21,8 @@ export interface ComparisonChartProps {
 /** AGENT-CODE-HOOK · docs/frontend/web-next-foundation.md §6 公共组件。两条线共用零基线；
  * 点击、悬停及键盘使用同一游标，不以颜色区分系列的唯一身份。 */
 export function ComparisonChart({ points, primaryLabel, secondaryLabel, label, unit = '' }: ComparisonChartProps) {
+  const tr = useUiText();
+  const locale = useUiLocale();
   const id = useId().replace(/:/g, '');
   const [selected, setSelected] = useState<number | null>(null);
   if (!points.length) return null;
@@ -52,14 +55,16 @@ export function ComparisonChart({ points, primaryLabel, secondaryLabel, label, u
     setSelected(next);
   };
   const ticks = [...new Set([0, Math.round(last / 3), Math.round(2 * last / 3), last])];
-  const reading = `${point.label}，${primaryLabel} ${point.primary}${unit}，${secondaryLabel} ${point.secondary}${unit}`;
+  const first = `${primaryLabel} ${point.primary.toLocaleString(locale)}${unit}`;
+  const second = `${secondaryLabel} ${point.secondary.toLocaleString(locale)}${unit}`;
+  const reading = [point.label, first, second].join(tr('common.comma'));
   return (
     <div className="min-w-0">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-caption">
         <span className="mono text-ink2">{point.label}</span>
-        <div className="flex items-center gap-4 tabular-nums">
-          <span className="inline-flex items-center gap-1.5 text-teal-d"><span aria-hidden="true" className="w-4 border-t-2 border-teal" />{primaryLabel} {point.primary}{unit}</span>
-          <span className="inline-flex items-center gap-1.5 text-ink"><span aria-hidden="true" className="w-4 border-t border-dashed border-ink" />{secondaryLabel} {point.secondary}{unit}</span>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
+          <span className="inline-flex items-center gap-1.5 text-teal-d"><span aria-hidden="true" className="w-4 border-t-2 border-teal" />{first}</span>
+          <span className="inline-flex items-center gap-1.5 text-ink"><span aria-hidden="true" className="w-4 border-t border-dashed border-ink" />{second}</span>
         </div>
       </div>
       <div className="flex items-stretch gap-2">

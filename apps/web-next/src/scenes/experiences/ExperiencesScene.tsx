@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -68,24 +69,25 @@ function QueryTokens({
   onChange: (values: string[]) => void;
   disabled?: boolean;
 }) {
+  const tr = useUiText();
   const [draft, setDraft] = useState('');
   const [error, setError] = useState('');
   function add() {
     const value = draft.trim().toLowerCase();
     if (!value) {
-      setError('请输入一个关键词。');
+      setError(tr('experiences.keywordRequired'));
       return;
     }
     if (value.includes(',')) {
-      setError('一个词条不含逗号，请逐个添加。');
+      setError(tr('experiences.singleKeyword'));
       return;
     }
     if (value.length > EXPERIENCE_ELEMENT_MAX_LENGTH) {
-      setError(`每项不能超过 ${EXPERIENCE_ELEMENT_MAX_LENGTH} 字符。`);
+      setError(tr('experiences.keywordLength', { value: EXPERIENCE_ELEMENT_MAX_LENGTH }));
       return;
     }
     if (!values.includes(value) && values.length >= 20) {
-      setError('最多添加 20 项。');
+      setError(tr('experiences.keywordLimit'));
       return;
     }
     onChange([...new Set([...values, value])]);
@@ -94,7 +96,7 @@ function QueryTokens({
   }
   return (
     <div className="space-y-2">
-      <Field label={label} hint="多个词条为任一命中（ANY-overlap）" error={error || undefined}>
+      <Field label={label} hint={tr('experiences.matchAny')} error={error || undefined}>
         <Input
           value={draft}
           disabled={disabled}
@@ -108,7 +110,7 @@ function QueryTokens({
           trailing={
             <IconButton
               name="plus"
-              aria-label={`添加${label}`}
+              aria-label={tr('experiences.addTerm', { value: label })}
               disabled={disabled}
               className="border-0"
               onClick={add}
@@ -117,7 +119,10 @@ function QueryTokens({
         />
       </Field>
       {values.length > 0 && (
-        <ul className="flex flex-wrap gap-2" aria-label={`已选${label}`}>
+        <ul
+          className="flex flex-wrap gap-2"
+          aria-label={tr('experiences.selectedTerms', { value: label })}
+        >
           {values.map((value) => (
             <li key={value}>
               <Tag className="max-w-full whitespace-normal break-all">
@@ -126,7 +131,7 @@ function QueryTokens({
                   type="button"
                   className="ml-2 min-h-6 min-w-6 disabled:opacity-45"
                   disabled={disabled}
-                  aria-label={`移除${label} ${value}`}
+                  aria-label={tr('experiences.removeTerm', { value: label, value2: value })}
                   onClick={() => onChange(values.filter((item) => item !== value))}
                 >
                   ×
@@ -145,6 +150,7 @@ function CommonFilters({
   change,
   facets,
 }: Pick<FilterProps, 'query' | 'change' | 'facets'>) {
+  const tr = useUiText();
   const data = facets.status === 'ready' ? facets.data : null;
   const qualityCount = (quality: ExperienceQuality) =>
     quality === 'suspect' ? data?.suspectCount : data?.byQuality[quality];
@@ -152,13 +158,13 @@ function CommonFilters({
     <div className="space-y-3">
       <div className="grid min-w-0 gap-3 lg:grid-cols-2">
         <FilterGroup
-          label="按经验类型筛选"
+          label={tr('experiences.filterByType')}
           value={query.intent ?? ''}
           onChange={(intent) =>
             change({ intent: (intent || undefined) as ExperienceDirectoryQuery['intent'] })
           }
           items={[
-            { id: '', label: '全部类型' },
+            { id: '', label: tr('common.allTypes') },
             ...EXPERIENCE_INTENTS.map((intent) => ({
               id: intent,
               label: EXPERIENCE_INTENT_LABELS[intent],
@@ -167,13 +173,13 @@ function CommonFilters({
           ]}
         />
         <FilterGroup
-          label="按终审状态筛选"
+          label={tr('experiences.filterByReview')}
           value={query.quality ?? ''}
           onChange={(quality) =>
             change({ quality: (quality || undefined) as ExperienceDirectoryQuery['quality'] })
           }
           items={[
-            { id: '', label: '全部状态' },
+            { id: '', label: tr('common.allStatuses') },
             ...EXPERIENCE_QUALITIES.map((quality) => ({
               id: quality,
               label: EXPERIENCE_QUALITY_LABELS[quality],
@@ -182,12 +188,13 @@ function CommonFilters({
           ]}
         />
       </div>
-      <p className="text-caption text-mute-strong">分面无过滤读取以保留候选；计数为全库口径。</p>
+      <p className="text-caption text-mute-strong">{tr('experiences.facetCountsHint')}</p>
     </div>
   );
 }
 
 function AdvancedFilters({ query, change, replace, facets, retryFacets }: FilterProps) {
+  const tr = useUiText();
   const data = facets.status === 'ready' ? facets.data : null;
   const [text, setText] = useState({
     sourceProject: query.sourceProject ?? '',
@@ -232,41 +239,41 @@ function AdvancedFilters({ query, change, replace, facets, retryFacets }: Filter
     <div className="space-y-5">
       {facets.status === 'error' && (
         <ErrorState
-          title="分面暂不可用"
-          description={`${facets.message} 录入者候选未静默替换；可重试或继续使用已选条件。`}
+          title={tr('experiences.facetsUnavailable')}
+          description={tr('experiences.creatorOptionsUnchanged', { value: facets.message })}
           onRetry={retryFacets}
         />
       )}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field
-          label="录入者"
+          label={tr('experiences.createdBy')}
           hint={
             data?.byCreatorTruncated
-              ? `仅显示前 ${EXPERIENCE_BY_CREATOR_LIMIT} 位；当前已选录入者会保留。`
+              ? tr('experiences.creatorLimit', { value: EXPERIENCE_BY_CREATOR_LIMIT })
               : facets.status === 'loading'
-                ? '正在读取候选'
+                ? tr('common.loadingSuggestions')
                 : undefined
           }
         >
           <Select
-            aria-label="录入者"
+            aria-label={tr('experiences.createdBy')}
             value={query.createdById ?? ''}
             disabled={facets.status !== 'ready'}
             onChange={(event) => change({ createdById: event.target.value || undefined })}
           >
-            <option value="">全部录入者</option>
+            <option value="">{tr('experiences.allContributors')}</option>
             {creators.map((creator) => (
               <option key={creator.createdById} value={creator.createdById}>
                 {creator.createdByName || creator.createdById.slice(0, 8)}
-                {creator.createdByDeletedAt ? '（已删除）' : ''}
+                {creator.createdByDeletedAt ? tr('common.deletedSuffix') : ''}
                 {data?.byCreator?.some((item) => item.createdById === creator.createdById)
                   ? `（${creator.count}）`
-                  : '（计数未知）'}
+                  : tr('experiences.countUnknown')}
               </option>
             ))}
           </Select>
         </Field>
-        <Field label="来源项目（自报）">
+        <Field label={tr('experiences.sourceProject')}>
           <Input
             value={text.sourceProject}
             maxLength={EXPERIENCE_SOURCE_PROJECT_MAX_LENGTH}
@@ -278,18 +285,18 @@ function AdvancedFilters({ query, change, replace, facets, retryFacets }: Filter
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <QueryTokens
-          label="症状信号"
+          label={tr('experiences.signals')}
           values={query.signals}
           onChange={(signals) => change({ signals })}
         />
         <div className="space-y-2">
           <QueryTokens
-            label="领域"
+            label={tr('experiences.domain')}
             values={query.domains}
             onChange={(domains) => change({ domains })}
           />
           {data && data.availableDomains.length > 0 && (
-            <Field label="添加已有领域">
+            <Field label={tr('experiences.addExistingDomain')}>
               <Select
                 value=""
                 onChange={(event) => {
@@ -297,7 +304,7 @@ function AdvancedFilters({ query, change, replace, facets, retryFacets }: Filter
                     change({ domains: [...query.domains, event.target.value] });
                 }}
               >
-                <option value="">选择词表项</option>
+                <option value="">{tr('experiences.chooseTerm')}</option>
                 {data.availableDomains
                   .filter((domain) => !query.domains.includes(domain))
                   .map((domain) => (
@@ -311,14 +318,14 @@ function AdvancedFilters({ query, change, replace, facets, retryFacets }: Filter
         </div>
       </div>
       <fieldset className="space-y-3">
-        <legend className="label">环境指纹（精确匹配）</legend>
+        <legend className="label">{tr('experiences.environmentExact')}</legend>
         <div className="grid gap-4 sm:grid-cols-2">
           {(
             [
-              ['envOs', 'OS'],
-              ['envTool', '工具'],
-              ['envVersion', '版本'],
-              ['envRuntime', '运行时'],
+              ['envOs', tr('experiences.os')],
+              ['envTool', tr('common.tool')],
+              ['envVersion', tr('common.version')],
+              ['envRuntime', tr('experiences.runtime')],
             ] as const
           ).map(([key, label]) => (
             <Field key={key} label={label}>
@@ -334,16 +341,16 @@ function AdvancedFilters({ query, change, replace, facets, retryFacets }: Filter
         </div>
       </fieldset>
       <Button variant="primary" onClick={applyText}>
-        应用文本筛选
+        {tr('experiences.applyTextFilters')}
       </Button>
       <Toggle
-        label="包含已过期经验"
+        label={tr('experiences.includeExpired')}
         checked={query.includeExpired}
         onChange={(includeExpired) => change({ includeExpired })}
       />
       {hasExperienceFilters(query) && (
         <Button size="sm" onClick={() => replace(clearExperienceFilters(query))}>
-          清除筛选（保留排序）
+          {tr('experiences.clearFilters')}
         </Button>
       )}
     </div>
@@ -362,6 +369,7 @@ function advancedFilterCount(query: ExperienceDirectoryQuery) {
 }
 
 export default function ExperiencesScene() {
+  const tr = useUiText();
   const router = useRouter();
   const params = useSearchParams();
   const query = useMemo(() => parseExperienceDirectoryQuery(params), [params]);
@@ -417,68 +425,69 @@ export default function ExperiencesScene() {
   return (
     <div className="min-w-0 space-y-5" data-testid="experiences-scene">
       <SectionTitle
-        seq="SEQUENCE 06"
-        title="Insights 经验库"
-        sub="EXPERIENCES"
+        title={tr('nav.experiences')}
         right={
           <div className="flex flex-wrap gap-2">
             <Button size="sm" icon="users" onClick={() => setMembersOpen(true)}>
-              成员目录
+              {tr('common.members')}
             </Button>
             <Button size="sm" variant="primary" icon="plus" onClick={() => setCreateOpen(true)}>
-              录入经验
+              {tr('experiences.addExperience')}
             </Button>
           </div>
         }
       />
-      <section aria-label="经验检索与筛选" className="min-w-0 space-y-4">
+      <section aria-label={tr('experiences.searchAndFilters')} className="min-w-0 space-y-4">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <Input
-            aria-label="全文症状检索"
+            aria-label={tr('experiences.symptomSearch')}
             wrapperClassName="min-w-0 flex-1 basis-full sm:basis-0"
             type="search"
             icon="search"
             value={search}
             maxLength={EXPERIENCE_QUERY_MAX_LENGTH}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="输入报错、症状或领域词"
+            placeholder={tr('experiences.searchPlaceholder')}
           />
           <Button className="shrink-0" icon="filter" onClick={() => setFiltersOpen(true)}>
-            高级筛选{advancedFilterCount(query) ? ` · ${advancedFilterCount(query)} 项已启用` : ''}
+            {tr('experiences.advancedWithCount', {
+              value: advancedFilterCount(query)
+                ? tr('experiences.activeFilterCount', { value: advancedFilterCount(query) })
+                : '',
+            })}
           </Button>
           <Select
-            aria-label="排序"
+            aria-label={tr('common.sort')}
             className="w-auto shrink-0"
             value={query.sort}
             onChange={(event) =>
               change({ sort: event.target.value as ExperienceDirectoryQuery['sort'] })
             }
           >
-            <option value="recent">最近更新</option>
-            <option value="most_used">应用后有效人数</option>
+            <option value="recent">{tr('experiences.recentlyUpdated')}</option>
+            <option value="most_used">{tr('experiences.distinctHelpfulVotes')}</option>
           </Select>
           {data && (
             <span className="shrink-0 mono text-caption text-mute-strong sm:ml-auto">
-              {data.total} 条真实结果
+              {tr('experiences.resultCount', { value: data.total })}
             </span>
           )}
         </div>
         <CommonFilters query={query} change={change} facets={facets.state} />
         {query.q ? (
           <p className="text-caption text-mute-strong">
-            当前存在全文查询，融合相关性接管排序；所选 sort 不会作为实际排序依据。
+            {tr('experiences.relevanceOverridesSort')}
           </p>
         ) : query.sort === 'most_used' ? (
           <p className="text-caption text-mute-strong" data-testid="experience-most-used-notice">
-            “应用后有效人数”来自使用者自报，可被操纵，只作排序参考，不是质量证明。
+            {tr('experiences.voteCaution')}
           </p>
         ) : null}
       </section>
       <Drawer
         open={filtersOpen}
         onClose={() => setFiltersOpen(false)}
-        title="高级筛选"
-        code="FILTERS"
+        title={tr('experiences.advancedFilters')}
       >
         <AdvancedFilters
           query={query}
@@ -489,41 +498,49 @@ export default function ExperiencesScene() {
         />
       </Drawer>
       {list.state.status === 'loading' ? (
-        <Skeleton lines={6} label="正在读取经验目录" />
+        <Skeleton lines={6} label={tr('experiences.loadingDirectory')} />
       ) : list.state.status === 'error' ? (
         <ErrorState
-          title="经验目录读取失败"
+          title={tr('experiences.directoryFailed')}
           description={list.state.message}
           onRetry={list.retry}
         />
       ) : data && data.total > 0 && data.items.length === 0 ? (
         <EmptyState
-          title="当前页已失效"
-          description="服务端仍有匹配经验，但当前页没有条目。回到第 1 页继续。"
-          action={<Button onClick={() => replaceQuery({ ...query, page: 1 })}>回到第 1 页</Button>}
+          title={tr('experiences.invalidPage')}
+          description={tr('experiences.pageOutOfRange')}
+          action={
+            <Button onClick={() => replaceQuery({ ...query, page: 1 })}>
+              {tr('experiences.returnFirstPage')}
+            </Button>
+          }
         />
       ) : data && data.total === 0 && !filtered ? (
         <EmptyState
-          title="经验库还是空的"
-          description="从一次已验证的修复开始，录入第一条可复用教训。"
+          title={tr('experiences.emptyLibrary')}
+          description={tr('experiences.firstExperienceHint')}
           action={
             <Button variant="primary" icon="plus" onClick={() => setCreateOpen(true)}>
-              录入新经验
+              {tr('experiences.newExperience')}
             </Button>
           }
         />
       ) : data && data.total === 0 ? (
         <EmptyState
-          title="没有匹配的经验"
-          description="零命中是正常结果。先减少筛选或换症状词；解决后可把教训录进来。"
+          title={tr('experiences.noMatchingExperiences')}
+          description={tr('experiences.noMatchesHint')}
           action={
             <div className="flex flex-wrap justify-center gap-2">
               {query.page > 1 && (
-                <Button onClick={() => replaceQuery({ ...query, page: 1 })}>回到第 1 页</Button>
+                <Button onClick={() => replaceQuery({ ...query, page: 1 })}>
+                  {tr('experiences.returnFirstPage')}
+                </Button>
               )}
-              <Button onClick={() => replaceQuery(clearExperienceFilters(query))}>清除筛选</Button>
+              <Button onClick={() => replaceQuery(clearExperienceFilters(query))}>
+                {tr('common.clearFilters')}
+              </Button>
               <Button variant="primary" icon="plus" onClick={() => setCreateOpen(true)}>
-                录入新经验
+                {tr('experiences.newExperience')}
               </Button>
             </div>
           }
@@ -536,11 +553,15 @@ export default function ExperiencesScene() {
             ))}
           </div>
           <nav
-            aria-label="经验目录分页"
+            aria-label={tr('experiences.directoryPagination')}
             className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"
           >
             <span className="text-body-small text-ink2" data-testid="experience-pagination">
-              第 {data.page} / {data.totalPages} 页 · 共 {data.total} 条
+              {tr('common.paginationTotal', {
+                value: data.page,
+                value2: data.totalPages,
+                value3: data.total,
+              })}
             </span>
             <div className="flex gap-2">
               <Button
@@ -549,7 +570,7 @@ export default function ExperiencesScene() {
                 disabled={!data.hasPrev}
                 onClick={() => replaceQuery({ ...query, page: data.page - 1 })}
               >
-                上一页
+                {tr('common.previous')}
               </Button>
               <Button
                 size="sm"
@@ -557,7 +578,7 @@ export default function ExperiencesScene() {
                 disabled={!data.hasNext}
                 onClick={() => replaceQuery({ ...query, page: data.page + 1 })}
               >
-                下一页
+                {tr('common.next')}
               </Button>
             </div>
           </nav>

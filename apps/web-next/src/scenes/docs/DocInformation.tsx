@@ -6,6 +6,8 @@
  * linkHealth=null 只表示尚未检查；broken 永远展示真实 href。版本详情按需读取，diff=null
  * 与零差异不可合并，且不提供恢复写操作。revision 会刷新当前挂载的反链和版本列表。
  */
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useCallback, useState } from 'react';
 import { DOC_TYPE_DIAGRAM, type DocDetail, type DocVersionSummary } from '@agent-chamber/shared';
@@ -19,17 +21,19 @@ const infoCard = 'panel brackets min-w-0 space-y-3 p-4';
 const infoLine = 'border-l border-line pl-3 text-body-small text-ink2';
 
 function InfoFailure({ message, retry }: { message: string; retry: () => void }) {
+  const tr = useUiText();
   return (
     <div role="alert" className="space-y-2 text-caption text-rose">
       <p>{message}</p>
       <Button onClick={retry} size="sm">
-        重试
+        {tr('common.retry')}
       </Button>
     </div>
   );
 }
 
 function Backlinks({ doc, query, onNavigate, revision }: DocInformationProps) {
+  const tr = useUiText();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readDocBacklinks(doc, token, signal),
     [doc],
@@ -40,10 +44,14 @@ function Backlinks({ doc, query, onNavigate, revision }: DocInformationProps) {
   const sources = data?.sources ?? [];
   return (
     <section className={infoCard}>
-      <h2 className="label">被引用{data ? ' · ' + data.docCount : ''}</h2>
-      {state.status === 'loading' && <Skeleton label="正在读取引用" lines={2} />}
+      <h2 className="label">
+        {tr('docs.backlinks', { value: data ? ' · ' + data.docCount : '' })}
+      </h2>
+      {state.status === 'loading' && <Skeleton label={tr('docs.loadingBacklinks')} lines={2} />}
       {state.status === 'error' && <InfoFailure message={state.message} retry={retry} />}
-      {data && sources.length === 0 && <p className="text-caption text-ink2">暂无文档引用。</p>}
+      {data && sources.length === 0 && (
+        <p className="text-caption text-ink2">{tr('docs.noBacklinks')}</p>
+      )}
       {sources.length > 0 && (
         <ul className="space-y-2">
           {sources.slice(0, expanded ? sources.length : 5).map((source) => (
@@ -65,7 +73,7 @@ function Backlinks({ doc, query, onNavigate, revision }: DocInformationProps) {
               {source.links.length > 1 && (
                 <details className="text-caption">
                   <summary className="min-h-8 cursor-pointer content-center">
-                    {source.links.length} 处引用
+                    {tr('docs.referenceCount', { value: source.links.length })}
                   </summary>
                   <ul className="space-y-1">
                     {source.links.map((link) => (
@@ -81,7 +89,7 @@ function Backlinks({ doc, query, onNavigate, revision }: DocInformationProps) {
                           onClick={onNavigate}
                           className="block break-words hover:underline"
                         >
-                          {link.headingPath || '文档正文'}
+                          {link.headingPath || tr('docs.documentContent')}
                         </Link>
                       </li>
                     ))}
@@ -99,7 +107,9 @@ function Backlinks({ doc, query, onNavigate, revision }: DocInformationProps) {
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
         >
-          {expanded ? '收起引用' : `显示其余 ${sources.length - 5} 篇`}
+          {expanded
+            ? tr('docs.collapseBacklinks')
+            : tr('docs.showRemainingDocs', { value: sources.length - 5 })}
         </Button>
       )}
     </section>
@@ -107,30 +117,46 @@ function Backlinks({ doc, query, onNavigate, revision }: DocInformationProps) {
 }
 
 const versionSources: Record<string, string> = {
-  upsert: '写入',
-  patch: '更新',
-  import: '导入',
-  append: '追加',
+  get upsert() {
+    return uiText('docs.write');
+  },
+  get patch() {
+    return uiText('docs.update');
+  },
+  get import() {
+    return uiText('docs.import');
+  },
+  get append() {
+    return uiText('docs.append');
+  },
 };
 
 function VersionMetadata({ version }: { version: DocVersionSummary }) {
+  const tr = useUiText();
   return (
     <dl className="grid gap-2 border-b border-line pb-4 text-caption sm:grid-cols-2">
-      <Kv k="版本" v={`v${version.version}`} />
-      <Kv k="来源" v={versionSources[version.source] ?? version.source} />
-      <Kv k="写入者" v={<span className="mono break-all">{version.authorActorId}</span>} />
-      <Kv k="内容大小" v={`${version.contentSize} 字节`} />
+      <Kv k={tr('common.version')} v={`v${version.version}`} />
+      <Kv k={tr('common.source')} v={versionSources[version.source] ?? version.source} />
+      <Kv
+        k={tr('docs.writtenBy')}
+        v={<span className="mono break-all">{version.authorActorId}</span>}
+      />
+      <Kv k={tr('docs.contentSize')} v={tr('docs.byteCount', { value: version.contentSize })} />
       <div className="sm:col-span-2">
-        <Kv k="创建时间" v={<DocDate value={version.createdAt} time />} />
+        <Kv k={tr('common.createdAt')} v={<DocDate value={version.createdAt} time />} />
       </div>
       <div className="sm:col-span-2">
-        <Kv k="内容哈希" v={<span className="mono break-all">{version.contentHash}</span>} />
+        <Kv
+          k={tr('docs.contentHash')}
+          v={<span className="mono break-all">{version.contentHash}</span>}
+        />
       </div>
     </dl>
   );
 }
 
 function Revisions({ doc, revision }: { doc: DocDetail; revision: number }) {
+  const tr = useUiText();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readDocVersions(doc, token, signal),
     [doc],
@@ -142,12 +168,12 @@ function Revisions({ doc, revision }: { doc: DocDetail; revision: number }) {
   const versions = state.status === 'ready' ? state.data : [];
   return (
     <section className={infoCard}>
-      <h2 className="label">版本记录</h2>
-      {state.status === 'loading' && <Skeleton label="正在读取版本记录" lines={2} />}
+      <h2 className="label">{tr('docs.versionHistory')}</h2>
+      {state.status === 'loading' && <Skeleton label={tr('docs.loadingVersions')} lines={2} />}
       {state.status === 'error' && <InfoFailure message={state.message} retry={retry} />}
       {state.status === 'ready' &&
         (!versions.length ? (
-          <p className="text-caption text-ink2">暂无可读版本记录。</p>
+          <p className="text-caption text-ink2">{tr('docs.noVersions')}</p>
         ) : (
           <>
             <ol className="space-y-2">
@@ -180,7 +206,7 @@ function Revisions({ doc, revision }: { doc: DocDetail; revision: number }) {
                 aria-expanded={expanded}
                 onClick={() => setExpanded(!expanded)}
               >
-                {expanded ? '收起版本' : '显示全部保留版本'}
+                {expanded ? tr('docs.collapseVersions') : tr('docs.showRetainedVersions')}
               </Button>
             )}
           </>
@@ -188,7 +214,7 @@ function Revisions({ doc, revision }: { doc: DocDetail; revision: number }) {
       <Modal
         open={selected !== null}
         onClose={() => setSelected(null)}
-        title={selected ? `版本 v${selected}` : '版本详情'}
+        title={selected ? tr('docs.versionNumber', { value: selected }) : tr('docs.versionDetails')}
         className="max-w-4xl"
       >
         {selected !== null && (
@@ -211,12 +237,14 @@ function VersionDetailWithTabs({
   tab: string;
   onTab: (tab: string) => void;
 }) {
+  const tr = useUiText();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readDocVersion(doc, version, token, signal),
     [doc, version],
   );
   const { state, retry } = useAuthenticatedRead(read);
-  if (state.status === 'loading') return <Skeleton label="正在读取版本详情" lines={5} />;
+  if (state.status === 'loading')
+    return <Skeleton label={tr('docs.loadingVersionDetails')} lines={5} />;
   if (state.status === 'error') return <InfoFailure message={state.message} retry={retry} />;
   const detail = state.data;
   const diff = (
@@ -224,17 +252,21 @@ function VersionDetailWithTabs({
       {detail.diff ? (
         <>
           <p className="text-body-small text-ink2">
-            从 v{detail.diff.fromVersion} 到 v{detail.version}：新增 {detail.diff.added} 行，删除{' '}
-            {detail.diff.removed} 行。
+            {tr('docs.lineChanges', {
+              value: detail.diff.fromVersion,
+              value2: detail.version,
+              value3: detail.diff.added,
+              value4: detail.diff.removed,
+            })}
           </p>
           {detail.diff.added === 0 && detail.diff.removed === 0 && (
             <p role="status" className="text-body-small text-teal-d">
-              与前一保留版本相比没有行级差异。
+              {tr('docs.noLineChanges')}
             </p>
           )}
           <div
             role="region"
-            aria-label="统一差异"
+            aria-label={tr('docs.unifiedDiff')}
             tabIndex={0}
             className="max-w-full overflow-x-auto border border-line bg-input p-3"
           >
@@ -257,14 +289,14 @@ function VersionDetailWithTabs({
           </div>
         </>
       ) : (
-        <p className="text-body-small text-ink2">这是当前最早保留的版本，没有可对比的前一版本。</p>
+        <p className="text-body-small text-ink2">{tr('docs.earliestVersion')}</p>
       )}
     </div>
   );
   const snapshot = (
     <div
       role="region"
-      aria-label="版本全文快照"
+      aria-label={tr('docs.fullVersionSnapshot')}
       tabIndex={0}
       className="max-w-full overflow-auto border border-line bg-input p-3"
     >
@@ -277,12 +309,12 @@ function VersionDetailWithTabs({
     <div className="space-y-4">
       <VersionMetadata version={detail} />
       <Tabs
-        label={`版本 v${version} 内容视图`}
+        label={tr('docs.versionView', { value: version })}
         value={tab}
         onChange={onTab}
         items={[
-          { id: 'diff', label: '与前版差异', content: diff },
-          { id: 'snapshot', label: '全文快照', content: snapshot },
+          { id: 'diff', label: tr('docs.diffPrevious'), content: diff },
+          { id: 'snapshot', label: tr('docs.fullSnapshot'), content: snapshot },
         ]}
       />
     </div>
@@ -298,6 +330,7 @@ interface DocInformationProps {
 }
 
 function LinkHealth({ doc }: { doc: DocDetail }) {
+  const tr = useUiText();
   const { toast } = useToast();
   const [copying, setCopying] = useState<string | null>(null);
   const health = doc.linkHealth;
@@ -305,29 +338,31 @@ function LinkHealth({ doc }: { doc: DocDetail }) {
     setCopying(href);
     try {
       await navigator.clipboard.writeText(href);
-      toast('已复制断链地址。', 'success');
+      toast(tr('docs.brokenLinkCopied'), 'success');
     } catch {
-      toast('复制断链地址失败。', 'error');
+      toast(tr('docs.copyBrokenLinkFailed'), 'error');
     } finally {
       setCopying(null);
     }
   }
   return (
-    <section className={infoCard} aria-label="链接健康">
-      <h2 className="label">链接健康</h2>
+    <section className={infoCard} aria-label={tr('docs.linkHealth')}>
+      <h2 className="label">{tr('docs.linkHealth')}</h2>
       {!health ? (
-        <p className="text-body-small text-ink2">尚未检查链接健康。</p>
+        <p className="text-body-small text-ink2">{tr('docs.linksNotChecked')}</p>
       ) : (
         <>
-          <p className="text-body-small text-ink2">共检查 {health.total} 个平台内链接。</p>
+          <p className="text-body-small text-ink2">
+            {tr('docs.linksChecked', { value: health.total })}
+          </p>
           {health.broken.length === 0 ? (
             <p role="status" className="text-body-small text-teal-d">
-              {health.total ? '所有链接均可达。' : '没有需要检查的平台内链接。'}
+              {health.total ? tr('docs.allLinksReachable') : tr('docs.noInternalLinks')}
             </p>
           ) : (
             <>
               <p role="status" className="text-body-small text-amber">
-                发现 {health.broken.length} 条断链。
+                {tr('docs.brokenLinkCount', { value: health.broken.length })}
               </p>
               <ul className="space-y-2">
                 {health.broken.map((href) => (
@@ -337,8 +372,8 @@ function LinkHealth({ doc }: { doc: DocDetail }) {
                       variant="ghost"
                       icon="copy"
                       loading={copying === href}
-                      loadingLabel="正在复制"
-                      aria-label={`复制断链 ${href}`}
+                      loadingLabel={tr('common.copyPending')}
+                      aria-label={tr('docs.copyBrokenLink', { value: href })}
                       className="max-w-full justify-start [&>span]:min-w-0"
                       onClick={() => void copy(href)}
                     >
@@ -352,7 +387,7 @@ function LinkHealth({ doc }: { doc: DocDetail }) {
             </>
           )}
           <p className="text-caption text-ink2">
-            检查于 <DocDate value={health.checkedAt} time />
+            {tr('docs.checkedAt')} <DocDate value={health.checkedAt} time />
           </p>
         </>
       )}
@@ -367,12 +402,13 @@ export function DocInformation({
   onNavigate,
   revision,
 }: DocInformationProps) {
+  const tr = useUiText();
   const sections = doc.sections?.filter((section) => positions?.has(section.position)) ?? [];
   return (
     <div className="space-y-4">
       {doc.docType !== DOC_TYPE_DIAGRAM && sections.length > 0 && (
-        <nav aria-label="章节大纲" className={infoCard}>
-          <h2 className="label">章节大纲</h2>
+        <nav aria-label={tr('docs.sectionOutline')} className={infoCard}>
+          <h2 className="label">{tr('docs.sectionOutline')}</h2>
           <ol className="space-y-1">
             {sections.map((section) => (
               <li className={infoLine} key={section.position}>
@@ -393,21 +429,23 @@ export function DocInformation({
       )}
       {doc.diagram && (
         <section className={infoCard}>
-          <h2 className="label">图文档</h2>
-          {doc.diagram.diagramType && <Kv k="图类型" v={doc.diagram.diagramType} />}
+          <h2 className="label">{tr('docs.diagram')}</h2>
+          {doc.diagram.diagramType && <Kv k={tr('docs.diagramType')} v={doc.diagram.diagramType} />}
           {doc.diagram.renderedAt && (
-            <Kv k="渲染时间" v={<DocDate value={doc.diagram.renderedAt} time />} />
+            <Kv k={tr('docs.renderTime')} v={<DocDate value={doc.diagram.renderedAt} time />} />
           )}
         </section>
       )}
-      <section className={infoCard} aria-label="文档元数据">
-        <h2 className="label">文档元数据</h2>
-        <Kv k="路径" v={<span className="mono break-all">{doc.path}</span>} />
-        <Kv k="类型" v={doc.docType || '未设置'} />
-        <Kv k="来源" v={doc.source || 'native'} />
-        <Kv k="章节数" v={String(doc.sectionCount ?? doc.sections?.length ?? 0)} />
-        <Kv k="Token 估算" v={String(doc.tokenEstimate ?? 0)} />
-        {doc.updatedAt && <Kv k="更新时间" v={<DocDate value={doc.updatedAt} time />} />}
+      <section className={infoCard} aria-label={tr('docs.metadata')}>
+        <h2 className="label">{tr('docs.metadata')}</h2>
+        <Kv k={tr('common.path')} v={<span className="mono break-all">{doc.path}</span>} />
+        <Kv k={tr('docs.type')} v={doc.docType || tr('common.unset')} />
+        <Kv k={tr('common.source')} v={doc.source || 'native'} />
+        <Kv k={tr('docs.sectionCount')} v={String(doc.sectionCount ?? doc.sections?.length ?? 0)} />
+        <Kv k={tr('docs.estimatedTokens')} v={String(doc.tokenEstimate ?? 0)} />
+        {doc.updatedAt && (
+          <Kv k={tr('common.modifiedAt')} v={<DocDate value={doc.updatedAt} time />} />
+        )}
       </section>
       {doc.docType !== DOC_TYPE_DIAGRAM && <LinkHealth doc={doc} />}
       <Backlinks

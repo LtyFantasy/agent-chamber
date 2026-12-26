@@ -1,14 +1,22 @@
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Button, Icon, Textarea } from '../../ui';
 import { cn } from '../../utils/cn';
+
+type ComposerMode = 'send' | 'steer' | 'native' | 'queue' | 'resume' | 'none';
+
+export function composerLabel(mode: ComposerMode) {
+  return { send: uiText('common.send'), steer: uiText('remote.steerTurn'), native: uiText('remote.nativeSend'), queue: uiText('remote.queueNextTurn'), resume: uiText('remote.resumeAndSend'), none: '' }[mode];
+}
 
 interface Props {
   mobile: boolean;
   draft: string;
   setDraft: (text: string) => void;
   editable: boolean;
-  /** 沿用此轮的原生发送方式，空字符串表示不能投递。 */
-  label: string;
+  /** 沿用此轮的原生发送方式，none 表示不能投递。 */
+  mode: ComposerMode;
   uploading: boolean;
   canSend: boolean;
   send: () => void;
@@ -26,7 +34,7 @@ export function SessionComposer({
   draft,
   setDraft,
   editable,
-  label,
+  mode,
   uploading,
   canSend,
   send,
@@ -36,8 +44,11 @@ export function SessionComposer({
   stop,
   reconnect,
 }: Props) {
+  const tr = useUiText();
   const input = useRef<HTMLTextAreaElement>(null);
-  const action = draft.trim() === '/compact' ? '压缩上下文' : label;
+  const compact = draft.trim() === '/compact';
+  const resume = !compact && mode === 'resume';
+  const action = compact ? tr('remote.compactContext') : composerLabel(mode);
   useLayoutEffect(() => {
     const el = input.current;
     if (!el || window.CSS?.supports?.('field-sizing', 'content')) return;
@@ -66,7 +77,7 @@ export function SessionComposer({
   const editor = editable && (
     <Textarea
       ref={input}
-      aria-label="消息"
+      aria-label={tr('common.message')}
       aria-keyshortcuts="Control+Enter Meta+Enter"
       rows={1}
       maxLength={16000}
@@ -84,17 +95,17 @@ export function SessionComposer({
           : 'max-h-[calc(7lh+1.25rem)] px-2 text-step-15',
       )}
       placeholder={
-        label === '原生发送'
+        mode === 'native'
           ? mobile
-            ? '原生发送…'
-            : '由原生客户端决定本轮发送还是排队'
-          : label === '本轮插话'
-            ? '补充本轮指令…'
-            : label === '下一轮排队'
-              ? '下一轮排队…'
-              : label === '恢复并发送'
-                ? '输入消息以继续原会话…'
-                : '输入消息…'
+            ? tr('remote.nativeSendHint')
+            : tr('remote.nativeSendDescription')
+          : mode === 'steer'
+            ? tr('remote.steerHint')
+            : mode === 'queue'
+              ? tr('remote.queueHint')
+              : mode === 'resume'
+                ? tr('remote.resumeHint')
+                : tr('remote.messagePlaceholder')
       }
       onChange={(e) => setDraft(e.target.value)}
       onKeyDown={(e) => {
@@ -113,7 +124,7 @@ export function SessionComposer({
   );
   const connect = reconnect && (
     <Button size="sm" onClick={reconnect}>
-      连接原会话
+      {tr('remote.connectOriginal')}
     </Button>
   );
   if (editable)
@@ -130,8 +141,8 @@ export function SessionComposer({
         {stop && (
           <button
             type="button"
-            aria-label="停止本轮"
-            title="停止本轮"
+            aria-label={tr('remote.stopTurn')}
+            title={tr('remote.stopTurn')}
             onClick={stop}
             disabled={locked}
             className="size-11 shrink-0 grid place-items-center rounded-full text-ink2 active:bg-ink/10 disabled:opacity-50"
@@ -144,11 +155,11 @@ export function SessionComposer({
             </span>
           </button>
         )}
-        {label && (
+        {mode !== 'none' && (
           <button
             type="button"
             aria-label={action}
-            title={mobile ? action : action + '（Ctrl / ⌘ + Enter）'}
+            title={mobile ? action : action + ' (Ctrl / ⌘ + Enter)'}
             onClick={send}
             disabled={!canSend}
             className="min-w-11 h-11 shrink-0 flex justify-center items-center rounded-full text-on-teal disabled:opacity-50"
@@ -156,15 +167,15 @@ export function SessionComposer({
             <span
               className={cn(
                 'flex h-9 items-center justify-center rounded-full bg-teal',
-                !mobile && action === '恢复并发送' ? 'gap-1 px-3' : 'w-9',
+                !mobile && resume ? 'gap-1 px-3' : 'w-9',
               )}
             >
-              {!mobile && action === '恢复并发送' && <span className="text-code">{action}</span>}
+              {!mobile && resume && <span className="text-code">{action}</span>}
               <Icon
-                name={action === '压缩上下文' ? 'memory' : 'arrow'}
+                name={compact ? 'memory' : 'arrow'}
                 size={21}
                 stroke={1.8}
-                className={action === '压缩上下文' ? undefined : '-rotate-90'}
+                className={compact ? undefined : '-rotate-90'}
               />
             </span>
           </button>
@@ -177,7 +188,7 @@ export function SessionComposer({
       {connect}
       {stop && (
         <Button size="sm" icon="pause" disabled={locked} onClick={stop}>
-          停止本轮
+          {tr('remote.stopTurn')}
         </Button>
       )}
     </div>

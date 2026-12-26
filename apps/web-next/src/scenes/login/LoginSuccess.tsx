@@ -3,6 +3,7 @@
  * One composition split around the existing transparent Three canvas. The
  * LoginTimeline subscriber owns every cue. No second clock or render loop.
  */
+import { useUiText } from '../../i18n/client';
 import { useId } from 'react';
 import { loginFlight, loginFlights, ramp } from '../../ui/login-flight';
 import type { LoginFrame } from './login-timeline';
@@ -81,7 +82,10 @@ function Tracks({ front }: { front: boolean }) {
 
 /** Centre and scale match the login-only clip-space projection in mesh-adapter. */
 export function LoginOrbit({ front = false }: { front?: boolean }) {
+  const tr = useUiText();
   const id = useId();
+  // Spread the localized word over the same seven light pulses as the original arc.
+  const letters = Array.from(tr('login.success'));
   return <svg className="login-orbit-layer absolute pointer-events-none overflow-visible text-teal"
     viewBox="-355 -385 710 770" fill="none" aria-hidden="true" data-login-orbit={front ? 'front' : 'back'}>
     <defs>
@@ -116,15 +120,19 @@ export function LoginOrbit({ front = false }: { front?: boolean }) {
       </g>
       <Tracks front={false} />
       <g textAnchor="middle" fill="var(--color-ink)" className="font-display font-medium">
-        {Array.from('SUCCESS', (letter, i) => <g key={i} transform={`rotate(${(i - 3) * 10.2}) translate(0 -155) scale(1.15)`} className="text-title">
-          <text opacity={`var(--login-letter-${i})`} className="login-success-letter"
-            style={{ transform: `translateY(calc((1 - var(--login-letter-${i})) * 12px))` }}>{letter}</text>
-          <text opacity={`var(--login-shine-${i})`} className="login-success-letter">{letter}</text>
-        </g>)}
+        {letters.map((letter, i) => {
+          const position = letters.length > 1 ? i / (letters.length - 1) : 0.5;
+          const pulse = Math.round(position * 6);
+          return <g key={i} transform={`rotate(${(position - 0.5) * 61.2}) translate(0 -155) scale(1.15)`} className="text-title">
+            <text opacity={`var(--login-letter-${pulse})`} className="login-success-letter"
+              style={{ transform: `translateY(calc((1 - var(--login-letter-${pulse})) * 12px))` }}>{letter}</text>
+            <text opacity={`var(--login-shine-${pulse})`} className="login-success-letter">{letter}</text>
+          </g>;
+        })}
         <g opacity="var(--login-reveal)">
-          <path stroke="currentColor" d="M-81 119H-54M54 119H81" />
+          <path stroke="currentColor" d="M-101 119H-78M78 119H101" />
           <path fill="currentColor" d="M-109 -123l3 3 -3 3 -3 -3ZM109 -123l3 3 -3 3 -3 -3Z" />
-          <text y="125" letterSpacing="5" className="font-sans text-step-15">登录成功</text>
+          <text y="125" letterSpacing="2" className="font-sans text-step-15">{tr('login.opening')}</text>
           <text y="162" className="text-step-11-5" letterSpacing="2.5" fill="var(--color-teal-d)">AGENT CHAMBER</text>
         </g>
       </g>

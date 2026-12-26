@@ -1,9 +1,9 @@
+import { uiText } from '../i18n/format';
 import type { CSSProperties, HTMLAttributes, ReactNode } from 'react';
 import { cn } from '../utils/cn';
 import type { StatusKind } from './types';
 
 export interface SectionTitleProps {
-  seq: string;
   title: string;
   sub?: string;
   right?: ReactNode;
@@ -12,15 +12,12 @@ export interface SectionTitleProps {
 }
 
 /** Animus bracketed page/section heading with a mobile-wrapping action area. */
-export function SectionTitle({ seq, title, sub, right, as: Heading = 'h1', className }: SectionTitleProps) {
+export function SectionTitle({ title, sub, right, as: Heading = 'h1', className }: SectionTitleProps) {
   return (
     <div className={cn('flex flex-wrap items-end justify-between gap-4 md:gap-6 anim-up', className)}>
       <div className="brackets-tl pl-5 py-2 min-w-0">
-        <div className="label tracking-sequence flex flex-wrap items-center gap-3">
-          <span>{seq}</span>
-          {sub && <span className="text-mute normal-case tracking-code text-caption">// {sub}</span>}
-        </div>
-        <Heading tabIndex={-1} className="font-display font-light text-heading mt-1 tracking-wide text-ink break-words">{title}</Heading>
+        {sub && <div className="mono text-mute-strong mb-1 text-caption break-all">{sub}</div>}
+        <Heading tabIndex={-1} className="font-display font-light text-heading text-ink break-words">{title}</Heading>
       </div>
       {right && <div className="max-w-full">{right}</div>}
     </div>
@@ -80,7 +77,7 @@ export function Tag({ children, tone = 'line', className }: { children: ReactNod
   return <span className={cn('inline-flex items-center gap-1 border px-1.5 py-0.5 mono text-step-9-5 uppercase tracking-tag whitespace-nowrap', TAG_STYLES[tone], className)}>{children}</span>;
 }
 
-const STATUS_LABEL: Record<StatusKind, string> = { online: '在线', busy: '忙碌', idle: '空闲', offline: '离线', healthy: '健康', degraded: '降级', down: '中断' };
+const STATUS_LABEL: Record<StatusKind, string> = { get online() { return uiText('common.online'); }, get busy() { return uiText('ui.busy'); }, get idle() { return uiText('common.idle'); }, get offline() { return uiText('common.offline'); }, get healthy() { return uiText('ui.healthy'); }, get degraded() { return uiText('ui.degraded'); }, get down() { return uiText('ui.down'); } };
 const STATUS_PAINT: Record<StatusKind, string> = { online: 'bg-teal', busy: 'bg-amber', idle: 'bg-idle', offline: 'bg-offline', healthy: 'bg-teal', degraded: 'bg-amber', down: 'bg-rose' };
 
 export interface StatusDotProps {

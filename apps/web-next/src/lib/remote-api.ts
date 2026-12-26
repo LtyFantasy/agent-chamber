@@ -4,6 +4,7 @@
  * 设备凭据与原生 RPC 不进入 Web。私有流仅使查询失效，绝不从提示合成状态或重放命令。
  * 变更时同步文档与 tests/remote.test.tsx，核对权限、断线、轮次和结果未知。
  */
+import { uiText } from '../i18n/format';
 import {
   attachmentSchema,
   bindingSchema,
@@ -67,7 +68,7 @@ const receipt = receiptSchema
   .extend({ sessionId: uuid.optional() });
 
 function invalid(): never {
-  throw new HttpError('invalid-response', '无法识别远程会话数据');
+  throw new HttpError('invalid-response', uiText('remote.invalidSessionData'));
 }
 
 function sessions(data: unknown): RemoteSession[] {
@@ -287,7 +288,7 @@ export function remoteApi(access: AuthRetryAccess) {
       signal: AbortSignal,
     ) {
       const query = authorizationPreviewSchema.safeParse(input);
-      if (!query.success) throw new HttpError('http', '配对信息无效', 400);
+      if (!query.success) throw new HttpError('http', uiText('remote.invalidPairing'), 400);
       const result = authorizationPreviewResultSchema.safeParse(
         await call('/authorizations/preview?recovery=1', signal, query.data),
       );

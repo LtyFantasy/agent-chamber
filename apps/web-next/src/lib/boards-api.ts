@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/format';
 import type { Board, BoardDirectoryResponse, BoardListSummary } from '@agent-chamber/shared';
 import { httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
@@ -14,7 +15,7 @@ export type BoardPreview = Pick<
   lists?: BoardColumnPreview[];
 };
 
-const subject = '看板目录';
+const subject = () => uiText('boards.boardDirectory');
 const fields = fieldsFor(subject);
 
 function optionalCount(
@@ -27,11 +28,11 @@ function optionalCount(
 
 function parseBoardColumns(value: unknown, path: string): BoardColumnPreview[] | undefined {
   if (value == null) return undefined;
-  if (!Array.isArray(value)) throw fields.invalid(`${path} 不是数组`);
+  if (!Array.isArray(value)) throw fields.invalid(uiText('common.expectedArray', { value: path }));
   // The backend sends the non-deleted columns in Board position order.
   return value.map((item, index) => {
     const label = `${path}[${index}]`;
-    const raw = requireRecord(item, subject, label);
+    const raw = requireRecord(item, subject(), label);
     return {
       id: fields.string(raw, 'id', `${label}.id`),
       name: fields.string(raw, 'name', `${label}.name`),
@@ -43,7 +44,7 @@ function parseBoardColumns(value: unknown, path: string): BoardColumnPreview[] |
 
 function parseBoardPreview(value: unknown, index: number): BoardPreview {
   const label = `items[${index}]`;
-  const raw = requireRecord(value, subject, label);
+  const raw = requireRecord(value, subject(), label);
   const taskCount = optionalCount(raw, 'taskCount', label);
   const completedTaskCount = optionalCount(raw, 'completedTaskCount', label);
   if (
@@ -51,7 +52,7 @@ function parseBoardPreview(value: unknown, index: number): BoardPreview {
     completedTaskCount !== undefined &&
     completedTaskCount > taskCount
   ) {
-    throw fields.invalid(`${label}.completedTaskCount 超出任务总数`);
+    throw fields.invalid(uiText('boards.itemCompletedExceedsTotal', { value: label }));
   }
   return {
     id: fields.string(raw, 'id', `${label}.id`),
@@ -70,11 +71,11 @@ function parseBoardPreview(value: unknown, index: number): BoardPreview {
 }
 
 function parseBoardDirectory(value: unknown): BoardDirectoryResponse<BoardPreview> {
-  const raw = requireRecord(value, subject);
-  if (!Array.isArray(raw.items)) throw fields.invalid('items 不是数组');
+  const raw = requireRecord(value, subject());
+  if (!Array.isArray(raw.items)) throw fields.invalid(uiText('common.invalidItems'));
   const page = fields.count(raw, 'page');
   const pageSize = fields.count(raw, 'pageSize');
-  if (page < 1 || pageSize < 1) throw fields.invalid('页码和每页条数必须大于零');
+  if (page < 1 || pageSize < 1) throw fields.invalid(uiText('boards.invalidPagination'));
   const result: BoardDirectoryResponse<BoardPreview> = {
     items: raw.items.map(parseBoardPreview),
     total: fields.count(raw, 'total'),
@@ -85,7 +86,7 @@ function parseBoardDirectory(value: unknown): BoardDirectoryResponse<BoardPrevie
     hasPrev: fields.boolean(raw, 'hasPrev'),
   };
   if (raw.summary !== undefined) {
-    const summary = requireRecord(raw.summary, subject, 'summary');
+    const summary = requireRecord(raw.summary, subject(), 'summary');
     const taskCount = fields.count(summary, 'taskCount', 'summary.taskCount');
     const completedTaskCount = fields.count(
       summary,
@@ -93,7 +94,7 @@ function parseBoardDirectory(value: unknown): BoardDirectoryResponse<BoardPrevie
       'summary.completedTaskCount',
     );
     if (completedTaskCount > taskCount)
-      throw fields.invalid('summary.completedTaskCount 超出任务总数');
+      throw fields.invalid(uiText('boards.summaryCompletedExceedsTotal'));
     result.summary = { taskCount, completedTaskCount };
   }
   return result;

@@ -16,6 +16,7 @@
  */
 'use client';
 
+import { useUiText } from '../i18n/client';
 import { Divider, Kv, Modal } from '../ui';
 import { Button, useToast } from '../ui';
 import {
@@ -38,63 +39,64 @@ export interface AgentHandoffModalProps {
 }
 
 export default function AgentHandoffModal({ handoff, endpoints, onClose }: AgentHandoffModalProps) {
+  const tr = useUiText();
   const { toast } = useToast();
 
   async function copy(text: string, label: string) {
     try {
       await navigator.clipboard.writeText(text);
-      toast(`${label}已复制`);
+      toast(tr('common.copiedValue', { value: label }));
     } catch {
-      toast('复制失败：浏览器未授权剪贴板', 'error');
+      toast(tr('common.clipboardDenied'), 'error');
     }
   }
 
   return (
-    <Modal open={handoff !== null} onClose={onClose} title="Agent 交接" code="HANDOFF · ONCE">
+    <Modal open={handoff !== null} onClose={onClose} title={tr('components.handoff')}>
       {handoff && (
         <>
           <div className="border border-teal/50 bg-teal/5 px-3 py-3">
-            <div className="label text-step-9 text-teal-d">仅显示这一次</div>
+            <div className="label text-step-9 text-teal-d">{tr('components.shownOnce')}</div>
             <p className="mt-1.5 text-body-small text-ink2">
-              Agent「{handoff.agentName}」的钥匙在这里只出现一次。关掉对话框后服务端只留哈希，无法再取回。
+              {tr('components.keyWarning', { value: handoff.agentName })}
             </p>
           </div>
 
           <div className="mt-4 flex flex-wrap gap-2">
             <Button variant="primary" size="sm" onClick={() => void copy(handoff.apiKey, 'API Key')}>
-              复制 API Key
+              {tr('components.copyKey')}
             </Button>
             <Button
               variant="line"
               size="sm"
-              onClick={() => void copy(agentHandoffText(handoff.agentName, handoff.apiKey, endpoints), '交接全文')}
+              onClick={() => void copy(agentHandoffText(handoff.agentName, handoff.apiKey, endpoints), tr('components.setupText'))}
             >
-              复制交接全文
+              {tr('components.copySetup')}
             </Button>
           </div>
           <p className="mt-2 text-step-11 text-mute">
-            只轮换钥匙时用前者；要把整个接入上下文交给 Agent 时用后者——它已经包含端点与安装命令。
+            {tr('components.setupHelp')}
           </p>
 
           <Divider className="my-4" />
 
-          <div className="label text-step-9 text-mute-strong">API KEY</div>
+          <div className="label text-step-9 text-mute-strong">{tr('common.apiKey')}</div>
           <p className="mt-1 mono text-step-11 text-ink break-all">{handoff.apiKey}</p>
 
-          <div className="mt-4 label text-step-9 text-mute-strong">端点</div>
+          <div className="mt-4 label text-step-9 text-mute-strong">{tr('components.endpoints')}</div>
           <div className="mt-1">
             <Kv k="MCP" v={endpoints.mcp} />
             <Kv k="MCP-FULL" v={endpoints.mcpFull} />
             <Kv k="REST" v={endpoints.apiBase} />
           </div>
 
-          <div className="mt-4 label text-step-9 text-mute-strong">SKILL 安装</div>
+          <div className="mt-4 label text-step-9 text-mute-strong">{tr('components.installSkill')}</div>
           <pre className="mt-1 border border-line bg-paper-raised/50 px-3 py-2 mono text-step-11 text-ink2 whitespace-pre-wrap break-all">
             {skillInstallCommand(endpoints)}
           </pre>
 
           <p className="mt-4 text-step-11 text-mute">
-            交接全文包含以上全部内容；直接粘给你的 Agent，它就能自举接入。
+            {tr('components.pasteToAgent')}
           </p>
         </>
       )}

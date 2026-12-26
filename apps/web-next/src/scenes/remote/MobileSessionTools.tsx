@@ -1,3 +1,5 @@
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Icon, type IconName } from '../../ui';
 import { cn } from '../../utils/cn';
@@ -6,10 +8,10 @@ import type { ControlPanel } from './SessionControls';
 // AGENT-CODE-HOOK · plans/remote-harness-sessions-prototype.md §12.12
 // 浮层只负责打开现有设置和确认框。按钮不直接向设备提交命令。
 const actions: { panel: ControlPanel; title: string; icon: IconName }[] = [
-  { panel: 'model', title: '切换模型', icon: 'cpu' },
-  { panel: 'effort', title: '思考等级', icon: 'bolt' },
-  { panel: 'access', title: '权限模式', icon: 'lock' },
-  { panel: 'context', title: '压缩上下文', icon: 'memory' },
+  { panel: 'model', get title() { return uiText('remote.switchModel'); }, icon: 'cpu' },
+  { panel: 'effort', get title() { return uiText('remote.reasoningEffort'); }, icon: 'bolt' },
+  { panel: 'access', get title() { return uiText('common.permissionMode'); }, icon: 'lock' },
+  { panel: 'context', get title() { return uiText('remote.compactContext'); }, icon: 'memory' },
 ];
 
 export function MobileSessionTools({
@@ -29,6 +31,7 @@ export function MobileSessionTools({
   show: (panel: ControlPanel) => void;
   clear: () => void;
 }) {
+  const tr = useUiText();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -71,7 +74,7 @@ export function MobileSessionTools({
       <button
         ref={trigger}
         type="button"
-        aria-label={open ? '收起会话工具' : '更多会话操作'}
+        aria-label={open ? tr('remote.collapseTools') : tr('remote.moreSessionActions')}
         aria-controls={open ? id : undefined}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -107,13 +110,13 @@ export function MobileSessionTools({
         <div
           id={id}
           role="group"
-          aria-label="会话工具"
+          aria-label={tr('remote.sessionTools')}
           className="pointer-events-auto min-h-0 w-72 max-w-full overflow-y-auto overscroll-contain rounded-2xl border border-line bg-paper/95 shadow-lift backdrop-blur-panel origin-bottom-right motion-safe:transition-[opacity,translate] motion-safe:duration-200 motion-safe:starting:translate-y-2 motion-safe:starting:opacity-0"
         >
           <button
             type="button"
             onClick={() => choose('info')}
-            aria-label={'会话信息 · ' + location}
+            aria-label={tr('remote.sessionInfo', { value: location })}
             className={cn(row, 'border-b border-line py-3 bg-teal/5 motion-safe:delay-100')}
           >
             <span className="flex-1 min-w-0 space-y-1">
@@ -135,7 +138,7 @@ export function MobileSessionTools({
                 onClick={() => choose(panel)}
               >
                 <Icon name={icon} className="text-teal-d" size={17} />
-                {readOnly ? '上下文用量' : title}
+                {readOnly ? tr('remote.contextUsage') : title}
                 <Icon name="arrow" className="ml-auto text-mute-strong" size={14} />
               </button>
             ),
@@ -146,7 +149,7 @@ export function MobileSessionTools({
             className={cn(row, 'border-t border-line')}
           >
             <Icon name="trash" size={17} className="text-rose" />
-            清除云端会话
+            {tr('remote.clearCloudSessions')}
           </button>
         </div>
       )}

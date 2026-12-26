@@ -1,3 +1,5 @@
+import { localFormatter, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useId } from 'react';
 import { Priority, TaskStatus } from '@agent-chamber/shared';
 import type { BoardTask, BoardWorkspace } from '../../lib/board-workspace-api';
@@ -5,13 +7,27 @@ import { Avatar, Icon, Tag } from '../../ui';
 import { cn } from '../../utils/cn';
 
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
-  [TaskStatus.BACKLOG]: '待规划',
-  [TaskStatus.TODO]: '待开始',
-  [TaskStatus.IN_PROGRESS]: '进行中',
-  [TaskStatus.REVIEW]: '评审中',
-  [TaskStatus.DONE]: '已完成',
-  [TaskStatus.BLOCKED]: '已阻塞',
-  [TaskStatus.ARCHIVED]: '已归档',
+  get [TaskStatus.BACKLOG]() {
+    return uiText('boards.backlog');
+  },
+  get [TaskStatus.TODO]() {
+    return uiText('boards.todo');
+  },
+  get [TaskStatus.IN_PROGRESS]() {
+    return uiText('common.inProgress');
+  },
+  get [TaskStatus.REVIEW]() {
+    return uiText('boards.inReview');
+  },
+  get [TaskStatus.DONE]() {
+    return uiText('common.done');
+  },
+  get [TaskStatus.BLOCKED]() {
+    return uiText('boards.blocked');
+  },
+  get [TaskStatus.ARCHIVED]() {
+    return uiText('common.archived');
+  },
 };
 
 export function taskStatusLabel(status: string) {
@@ -31,13 +47,20 @@ export function statusColor(status: string | null | undefined) {
   return statusTones.get(status ?? '')?.dot ?? 'bg-ink/40';
 }
 
-const taskDay = new Intl.DateTimeFormat('zh-CN', {
-  month: '2-digit',
-  day: '2-digit',
-  timeZone: 'UTC',
-});
-const fullTaskDay = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeZone: 'UTC' });
-const updatedTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
+const taskDay = localFormatter(
+  (locale) =>
+    new Intl.DateTimeFormat(locale, {
+      month: '2-digit',
+      day: '2-digit',
+      timeZone: 'UTC',
+    }),
+);
+const fullTaskDay = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }),
+);
+const updatedTime = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }),
+);
 
 interface BoardTaskCardProps {
   task: BoardTask;
@@ -48,6 +71,7 @@ interface BoardTaskCardProps {
 }
 
 export function BoardTaskCard({ task, member, active, showList, onOpen }: BoardTaskCardProps) {
+  const tr = useUiText();
   const detailsId = useId();
   const contextId = useId();
   const peopleId = useId();
@@ -95,7 +119,7 @@ export function BoardTaskCard({ task, member, active, showList, onOpen }: BoardT
         {task.hasBlockers && (
           <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-rose">
             <Icon name="alert" size={13} />
-            有阻塞
+            {tr('boards.hasBlockers')}
           </span>
         )}
       </span>
@@ -115,9 +139,9 @@ export function BoardTaskCard({ task, member, active, showList, onOpen }: BoardT
           {task.listName && <span>{task.listName}</span>}
           {updatedAt && (
             <span className="ml-auto">
-              更新于{' '}
+              {tr('common.updatedAt')}
               <time className="mono" dateTime={updatedAt} title={updatedAt}>
-                {updatedTime.format(new Date(updatedAt))}
+                {updatedTime().format(new Date(updatedAt))}
               </time>
             </span>
           )}
@@ -156,20 +180,20 @@ export function BoardTaskCard({ task, member, active, showList, onOpen }: BoardT
             <Icon name="users" size={15} className="shrink-0 text-mute" />
           )}
           <span className="[overflow-wrap:anywhere]">
-            {assignee ?? (task.assigneeId ? '未知负责人' : '未分配')}
-            {deleted && '（已删除）'}
+            {assignee ?? (task.assigneeId ? tr('boards.unknownAssignee') : tr('boards.unassigned'))}
+            {deleted && tr('common.deletedSuffix')}
           </span>
         </span>
         {date && (
           <span
             className={cn('inline-flex shrink-0 items-center gap-1', overdue && 'text-rose')}
-            title={fullTaskDay.format(date)}
+            title={fullTaskDay().format(date)}
           >
             <Icon name="clock" size={13} />
-            {overdue && <span>已逾期</span>}
-            <span className="sr-only">截止日期 </span>
+            {overdue && <span>{tr('boards.overdue')}</span>}
+            <span className="sr-only">{tr('boards.dueDate')} </span>
             <time className="mono" dateTime={task.dueDate ?? undefined}>
-              {taskDay.format(date)}
+              {taskDay().format(date)}
             </time>
           </span>
         )}

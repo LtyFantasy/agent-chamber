@@ -1,5 +1,7 @@
 'use client';
 
+import { localFormatter, uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { API_PREFIX, ErrorCode, MessageType } from '@agent-chamber/shared';
 import { clsx } from 'clsx';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -13,20 +15,27 @@ import { TopicConfirmation } from './TopicContextDialogs';
 import styles from './TopicMessage.module.css';
 import { roomError, type RoomRequest } from './use-room-request';
 
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' });
-const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
+const dateFormat = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'long' }),
+);
+const timeFormat = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }),
+);
 const badgeSize = 'text-(length:--text-step-9-5)';
 const collapsedBodyHeight = 82;
-const messageLabels = new Map<MessageType, string>([
-  [MessageType.STATUS_UPDATE, '状态更新'],
-  [MessageType.PROPOSAL, '提案'],
-  [MessageType.VOTE, '投票'],
-  [MessageType.TASK, '任务'],
-  [MessageType.ARTIFACT, '产物'],
-  [MessageType.SYSTEM, '系统提示'],
-]);
+const messageLabels = localFormatter(
+  () =>
+    new Map<MessageType, string>([
+      [MessageType.STATUS_UPDATE, uiText('topics.statusUpdate')],
+      [MessageType.PROPOSAL, uiText('topics.proposal')],
+      [MessageType.VOTE, uiText('topics.vote')],
+      [MessageType.TASK, uiText('common.task')],
+      [MessageType.ARTIFACT, uiText('topics.artifact')],
+      [MessageType.SYSTEM, uiText('topics.systemNotice')],
+    ]),
+);
 
-export const roomDay = (iso: string) => dateFormat.format(new Date(iso));
+export const roomDay = (iso: string) => dateFormat().format(new Date(iso));
 
 interface TopicMessageProps {
   message: RoomMessage;
@@ -38,23 +47,24 @@ interface TopicMessageProps {
 }
 
 function CopyMessageId({ id }: { id: string }) {
+  const tr = useUiText();
   const { toast } = useToast();
   const shortId = id.slice(0, 8);
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(id);
-      toast('已复制消息 ID');
+      toast(tr('topics.messageIdCopied'));
     } catch {
-      toast('复制消息 ID 失败', 'error');
+      toast(tr('topics.messageIdCopyFailed'), 'error');
     }
   }
 
   return (
     <button
       type="button"
-      aria-label={'复制消息 ID ' + shortId}
-      title={'复制消息 ID：' + id}
+      aria-label={tr('topics.copyMessageId', { value: shortId })}
+      title={tr('topics.copyIdTitle', { value: id })}
       onClick={() => void copy()}
       className={clsx(
         'inline-flex min-h-6 shrink-0 cursor-pointer items-center font-mono text-caption text-ink2 hover:text-teal-d hover:underline',
@@ -68,14 +78,15 @@ function CopyMessageId({ id }: { id: string }) {
 
 /** 复制正文必须等待 clipboard Promise 后再给出成功/失败提示，避免异步拒绝被吞。 */
 function CopyMessageBody({ content, shortId }: { content: string; shortId: string }) {
+  const tr = useUiText();
   const { toast } = useToast();
 
   async function copy() {
     try {
       await navigator.clipboard.writeText(content);
-      toast('已复制消息正文');
+      toast(tr('topics.messageCopied'));
     } catch {
-      toast('复制消息正文失败', 'error');
+      toast(tr('topics.messageCopyFailed'), 'error');
     }
   }
 
@@ -83,8 +94,8 @@ function CopyMessageBody({ content, shortId }: { content: string; shortId: strin
     <IconButton
       name="copy"
       size={14}
-      aria-label={'复制消息正文 ' + shortId}
-      title="复制消息正文"
+      aria-label={tr('topics.copyMessageById', { value: shortId })}
+      title={tr('topics.copyMessage')}
       className="border-0"
       onClick={() => void copy()}
     />
@@ -102,6 +113,7 @@ function MessageActions({
   deleting: boolean;
   onDelete?: () => void;
 }) {
+  const tr = useUiText();
   const shortId = message.id.slice(0, 8);
   return (
     <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -110,8 +122,8 @@ function MessageActions({
         <IconButton
           name="trash"
           size={14}
-          aria-label={'删除消息 ' + shortId}
-          title="删除消息"
+          aria-label={tr('topics.deleteMessageById', { value: shortId })}
+          title={tr('topics.deleteMessage')}
           disabled={deleting}
           className="border-0 hover:text-rose"
           onClick={onDelete}
@@ -129,12 +141,13 @@ function deleteFailure(error: unknown) {
     error.status === 403 &&
     error.code === ErrorCode.MESSAGE_CANNOT_DELETE
   ) {
-    return '只能删除自己发送的消息。';
+    return uiText('topics.deleteOwnOnly');
   }
-  return roomError(error, '删除消息失败，可再试一次。');
+  return roomError(error, uiText('topics.deleteFailed'));
 }
 
 function FoldMessageText({ content, children }: { content: string; children: ReactNode }) {
+  const tr = useUiText();
   const id = useId();
   const previewId = id + '-preview';
   const contentRef = useRef<HTMLDivElement>(null);
@@ -177,7 +190,7 @@ function FoldMessageText({ content, children }: { content: string; children: Rea
     <>
       {collapsed && preview && (
         <span id={previewId} className={clsx('sr-only', styles.previewText)}>
-          正文预览：{preview}
+          {tr('topics.bodyPreview', { value: preview })}
         </span>
       )}
       <div
@@ -206,7 +219,7 @@ function FoldMessageText({ content, children }: { content: string; children: Rea
             setExpanded(!expanded);
           }}
         >
-          {expanded ? '收起' : '展开全文'}
+          {expanded ? tr('common.collapse') : tr('topics.expandFullText')}
           <Icon name="arrow" size={12} className={expanded ? '-rotate-90' : 'rotate-90'} />
         </button>
       )}
@@ -216,6 +229,7 @@ function FoldMessageText({ content, children }: { content: string; children: Rea
 
 /** 仅渲染受支持的 Markdown。附件由独立投影处理，正文不负责请求附件。 */
 function MessageMarkdown({ message }: { message: RoomMessage }) {
+  const tr = useUiText();
   return (
     <div
       className="min-w-0 space-y-2 [&_li]:ml-5 [&_ol]:list-decimal [&_ul]:list-disc
@@ -233,7 +247,7 @@ function MessageMarkdown({ message }: { message: RoomMessage }) {
             message.attachments.some(
               (item) => item.contentUrl === src || item.thumbnailContentUrl === src,
             ) ? null : (
-              <span>{alt || '图片'}</span>
+              <span>{alt || tr('topics.image')}</span>
             ),
           a: ({ href, children }) =>
             href?.startsWith(API_PREFIX + '/attachments/') ? (
@@ -281,6 +295,7 @@ export function TopicMessage({
   request,
   onDeleted,
 }: TopicMessageProps) {
+  const tr = useUiText();
   const { toast } = useToast();
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -290,15 +305,15 @@ export function TopicMessage({
   const system = message.senderType === 'system';
   const type = message.type ?? MessageType.CHAT;
   const isProcessRecord = !system && type === MessageType.THINKING;
-  const label = messageLabels.get(type);
+  const label = messageLabels().get(type);
   const originalTime = new Date(message.createdAt);
   const time = (
     <time
       className="font-mono text-caption text-ink2"
       dateTime={message.createdAt}
-      title={originalTime.toLocaleString('zh-CN')}
+      title={originalTime.toLocaleString(uiLocale())}
     >
-      {timeFormat.format(originalTime)}
+      {timeFormat().format(originalTime)}
     </time>
   );
   const attachments = message.attachments.map((attachment) => (
@@ -319,7 +334,7 @@ export function TopicMessage({
       setConfirming(false);
       setDeleteError(null);
       onDeleted(message.id);
-      toast('消息已删除');
+      toast(tr('topics.messageDeleted'));
     } catch (error) {
       // 服务端已提交软删但回执丢失：重试得到 404 MESSAGE_NOT_FOUND 即视为已删除，幂等收敛本地行。
       if (
@@ -330,7 +345,7 @@ export function TopicMessage({
         setConfirming(false);
         setDeleteError(null);
         onDeleted(message.id);
-        toast('消息已删除');
+        toast(tr('topics.messageDeleted'));
         return;
       }
       // 失败时保留整行，并在原消息处反馈；确认框收起，避免把行内状态藏进弹层。
@@ -348,13 +363,13 @@ export function TopicMessage({
         data-message-id={message.id}
         tabIndex={-1}
         className={clsx(styles.row, 'my-3 min-w-0 text-ink2')}
-        aria-label="系统公告"
+        aria-label={tr('topics.announcement')}
       >
         <header className="flex items-center gap-2 text-caption">
           <span aria-hidden="true" className="h-px flex-1 bg-line" />
-          <span>{message.senderName || '系统'}</span>
+          <span>{message.senderName || tr('common.system')}</span>
           {time}
-          {message.deletedAt && <Tag className={badgeSize}>已删除</Tag>}
+          {message.deletedAt && <Tag className={badgeSize}>{tr('common.deleted')}</Tag>}
           <span aria-hidden="true" className="h-px flex-1 bg-line" />
           <MessageActions message={message} canDelete={false} deleting={false} />
         </header>
@@ -406,7 +421,11 @@ export function TopicMessage({
                 {message.senderName}
               </span>
               <Tag tone={agent ? 'teal' : 'line'} className={badgeSize}>
-                {agent ? 'Agent' : message.senderId === currentActorId ? '我' : '成员'}
+                {agent
+                  ? tr('common.agent')
+                  : message.senderId === currentActorId
+                    ? tr('topics.me')
+                    : tr('common.membersLabel')}
               </Tag>
               {message.seatLabel && (
                 <Tag tone="violet" className={badgeSize}>
@@ -415,7 +434,7 @@ export function TopicMessage({
               )}
               {message.seatCoordinator && (
                 <Tag tone="teal" className={badgeSize}>
-                  主脑
+                  {tr('topics.leadAgent')}
                 </Tag>
               )}
               {time}
@@ -431,7 +450,7 @@ export function TopicMessage({
               {label}
             </span>
           )}
-          {message.deletedAt && <Tag className={badgeSize}>已删除</Tag>}
+          {message.deletedAt && <Tag className={badgeSize}>{tr('common.deleted')}</Tag>}
           <MessageActions
             message={message}
             canDelete={canDelete}
@@ -464,7 +483,7 @@ export function TopicMessage({
                       styles.toggle,
                     )}
                   >
-                    过程记录
+                    {tr('topics.activityLog')}
                     <Icon name="arrow" size={12} className="rotate-90" />
                   </summary>
                   <div className="pb-2">{markdown}</div>
@@ -478,7 +497,7 @@ export function TopicMessage({
       </div>
       {confirming && (
         <TopicConfirmation
-          title="删除消息"
+          title={tr('topics.deleteMessage')}
           pending={deleting}
           error={null}
           close={() => {
@@ -486,7 +505,7 @@ export function TopicMessage({
           }}
           confirm={() => void remove()}
         >
-          删除后其他成员将看不到这条消息，且无法恢复。
+          {tr('topics.deleteWarning')}
         </TopicConfirmation>
       )}
     </article>

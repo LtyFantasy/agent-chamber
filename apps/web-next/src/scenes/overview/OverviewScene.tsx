@@ -25,6 +25,8 @@
  * =============================================================================
  */
 'use client';
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { LOGIN_PATH } from '@agent-chamber/shared';
 import { ErrorState, Loading, Panel, SectionTitle, Skeleton } from '../../ui';
 import { MessageTrendPanel } from './MessageTrendPanel';
@@ -39,23 +41,22 @@ import {
   SnapshotStamp,
 } from './sections';
 
-const SEQUENCE = 'SEQUENCE 01';
-const SCENE_SUB = 'OVERVIEW · REAL DATA';
-const SCENE_TITLE = '协作网络总览';
+const sceneTitle = () => uiText('nav.overview');
 
 /** 数据未就绪的骨架：只有布局，不含任何数字（这是 Counter SSR 不变量的显式例外，见文件头）。 */
 function OverviewSkeleton() {
+  const tr = useUiText();
   return (
     <>
       <div className="grid grid-cols-12 gap-5">
         <div className="col-span-12 xl:col-span-9">
-          <Panel title="Collaboration Field" code="LOADING">
-            <Skeleton lines={4} label="正在读取仪表盘数据" />
+          <Panel title={tr('overview.collaboration')}>
+            <Skeleton lines={4} label={tr('overview.loadingOverview')} />
           </Panel>
         </div>
         <div className="col-span-12 xl:col-span-3">
-          <Panel title="Rates" code="LOADING">
-            <Skeleton lines={3} label="正在读取派生占比" />
+          <Panel title={tr('overview.ratios')}>
+            <Skeleton lines={3} label={tr('overview.loadingRates')} />
           </Panel>
         </div>
       </div>
@@ -64,22 +65,21 @@ function OverviewSkeleton() {
 }
 
 export default function OverviewScene() {
+  const tr = useUiText();
   const { state, reload } = usePlatformData();
   const ready = state.status === 'ready';
 
   return (
     <div className="flex flex-col gap-6">
       <SectionTitle
-        seq={SEQUENCE}
-        sub={SCENE_SUB}
-        title={SCENE_TITLE}
+        title={sceneTitle()}
         right={ready ? <SnapshotStamp snapshot={state.snapshot} /> : undefined}
       />
 
       {state.status === 'idle' && (
-        <Panel title="等待认证" code="IDLE">
-          <Loading label="等待认证状态" />
-          <p className="mt-3 text-caption text-mute">未认证时不发起任何请求，也不显示任何数字。</p>
+        <Panel title={tr('overview.awaitingAuth')}>
+          <Loading label={tr('overview.authStatus')} />
+          <p className="mt-3 text-caption text-mute">{tr('overview.authNeeded')}</p>
         </Panel>
       )}
 
@@ -87,15 +87,15 @@ export default function OverviewScene() {
 
       {state.status === 'adminRequired' && (
         <AccessNotice
-          code="403 · ADMIN REQUIRED"
-          title="需要管理员权限"
-          description={state.message}
-          hint="仪表盘的四个端点只对 admin 角色开放：editor 登录后必然走到这里，这是常规路径而不是故障。下面是当前账号确实可以去的业务场景。"
+          code="403"
+          title={tr('common.requiresAdmin')}
+          description={tr('api.adminRequired')}
+          hint={tr('overview.adminHelp')}
           action={
             <>
-              <NoticeLink href="/boards">浏览看板</NoticeLink>
-              <NoticeLink href="/topics">浏览话题</NoticeLink>
-              <NoticeLink href="/docs">浏览文档库</NoticeLink>
+              <NoticeLink href="/boards">{tr('overview.browseBoards')}</NoticeLink>
+              <NoticeLink href="/topics">{tr('overview.browseTopics')}</NoticeLink>
+              <NoticeLink href="/docs">{tr('overview.browseDocs')}</NoticeLink>
             </>
           }
         />
@@ -103,20 +103,20 @@ export default function OverviewScene() {
 
       {state.status === 'authExpired' && (
         <AccessNotice
-          code="401 · SESSION EXPIRED"
-          title="请重新登录"
-          description={state.message}
-          hint="访问令牌已失效且自动轮换未能恢复：重新登录取到新令牌后，本页会自动重新拉取四个端点。"
-          action={<NoticeLink href={LOGIN_PATH}>去登录</NoticeLink>}
+          code="401"
+          title={tr('overview.pleaseSignIn')}
+          description={tr('api.dashboardSignIn')}
+          hint={tr('overview.authHelp')}
+          action={<NoticeLink href={LOGIN_PATH}>{tr('overview.goToLogin')}</NoticeLink>}
         />
       )}
 
       {state.status === 'error' && (
         <ErrorState
-          title="仪表盘取数未完成"
+          title={tr('overview.overviewFailed')}
           description={state.message}
           onRetry={reload}
-          retryLabel="重新取数"
+          retryLabel={tr('overview.reloadOverview')}
         />
       )}
 
@@ -128,10 +128,10 @@ export default function OverviewScene() {
 
           {state.indicators.length === 0 ? (
             <ErrorState
-              title="统计数据未取到"
-              description="stats 端点本轮失败，因此没有任何总量与派生占比；列表端点若成功，仍会在下方单独展示真实条目。"
+              title={tr('overview.statsUnavailable')}
+              description={tr('overview.statsHelp')}
               onRetry={reload}
-              retryLabel="重新取数"
+              retryLabel={tr('overview.reloadOverview')}
             />
           ) : (
             <div className="grid grid-cols-12 gap-5">

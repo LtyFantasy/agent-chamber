@@ -22,6 +22,8 @@
  * =============================================================================
  */
 
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DocSpaceDetail } from '@agent-chamber/shared';
 import { useAuth } from '../../components/auth/AuthProvider';
@@ -84,6 +86,7 @@ export function UploadModal({ open, ...props }: UploadProps & { open: boolean })
 }
 
 function UploadSession({ onClose, space, onUploaded }: UploadProps) {
+  const tr = useUiText();
   const upload = useDocUpload(space.id, onUploaded);
   const { rows, busy, counts, uncertain, problem, activity, review } = upload;
   const [discard, setDiscard] = useState(false);
@@ -103,11 +106,9 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
   }
 
   return (
-    <Modal open onClose={close} title="批量上传文档" code="DOCSPACE.UPLOAD" className="max-w-2xl">
+    <Modal open onClose={close} title={tr('docs.uploadDocuments')} className="max-w-2xl">
       <div className="space-y-4">
-        <p className="text-body-small text-ink2">
-          同名文档会先保留。核对两个版本后，可选择仅更新正文。
-        </p>
+        <p className="text-body-small text-ink2">{tr('docs.duplicateUploadHint')}</p>
         <label
           className={`flex flex-col items-center justify-center gap-1 border border-dashed border-line2 px-4 py-4 text-center focus-within:ring-2 focus-within:ring-teal ${busy ? 'cursor-wait' : 'cursor-pointer hover:border-teal'}`}
           onDragOver={(event) => event.preventDefault()}
@@ -117,15 +118,15 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
           }}
         >
           <Icon name="upload" size={20} className="text-teal-d" />
-          <span className="text-body-small text-ink">拖入 Markdown 文件，或点击选择</span>
-          <span className="text-caption text-ink2">支持多选，每批最多 50 篇</span>
+          <span className="text-body-small text-ink">{tr('docs.dropMarkdown')}</span>
+          <span className="text-caption text-ink2">{tr('docs.batchLimit')}</span>
           <input
             type="file"
             multiple
             disabled={busy}
             accept=".md,.markdown"
             className="sr-only"
-            aria-label="选择 Markdown 文件"
+            aria-label={tr('docs.selectMarkdown')}
             onChange={(event) => {
               void upload.addFiles(Array.from(event.target.files ?? []));
               event.target.value = '';
@@ -139,14 +140,14 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
         )}
         {rows.length > 0 && (
           <ul
-            aria-label="待上传文档"
+            aria-label={tr('docs.pendingDocuments')}
             className="max-h-[32dvh] divide-y divide-line overflow-y-auto border border-line"
             data-scroll-container
           >
             {rows.map((row, index) => (
               <li key={row.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                 <Input
-                  aria-label={`文档路径 ${index + 1}`}
+                  aria-label={tr('docs.namedPath', { value: index + 1 })}
                   value={row.input.path}
                   wrapperClassName="min-w-32 flex-1"
                   disabled={busy}
@@ -157,11 +158,13 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
                 <span className="mono text-caption text-ink2">{formatBytes(row.size)}</span>
                 {row.state === 'conflict' && (
                   <Button size="sm" disabled={busy} onClick={() => void upload.compare(row)}>
-                    核对版本
+                    {tr('docs.compareVersions')}
                   </Button>
                 )}
                 {row.state === 'unknown' ? (
-                  <span className="border border-line px-2 py-1 text-caption text-ink">待确认</span>
+                  <span className="border border-line px-2 py-1 text-caption text-ink">
+                    {tr('docs.awaitingConfirmation')}
+                  </span>
                 ) : (
                   <Button
                     size="sm"
@@ -169,14 +172,16 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
                     disabled={busy}
                     onClick={() => upload.change(row)}
                   >
-                    移除
+                    {tr('common.remove')}
                   </Button>
                 )}
                 {row.message && (
                   <p className="w-full break-words text-caption text-ink">{row.message}</p>
                 )}
                 {row.input.writeMode === 'content' && row.state === 'ready' && (
-                  <span className="w-full text-caption text-teal-d">已核对，将仅更新正文</span>
+                  <span className="w-full text-caption text-teal-d">
+                    {tr('docs.contentOnlyConfirmed')}
+                  </span>
                 )}
               </li>
             ))}
@@ -190,55 +195,68 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
         {(saved > 0 || rows.length > 0) && (
           <div role="status" className="space-y-1 text-body-small text-ink">
             <p>
-              已确认 {saved} 篇 · 新建 {counts.created} · 更新 {counts.updated} · 未变{' '}
-              {counts.unchanged}
+              {tr('docs.uploadSummary', {
+                value: saved,
+                value2: counts.created,
+                value3: counts.updated,
+                value4: counts.unchanged,
+              })}
             </p>
             <p className="text-caption text-ink2">
               {!rows.length
-                ? '上传完成。'
+                ? tr('docs.uploadComplete')
                 : sending
-                  ? `本轮剩余 ${rows.length} 篇`
-                  : `待发送 ${unsent} · 失败 ${failed} · 结果未知 ${uncertain} · 待核对 ${conflicts}`}
+                  ? tr('docs.remainingCount', { value: rows.length })
+                  : tr('docs.pendingSummary', {
+                      value: unsent,
+                      value2: failed,
+                      value3: uncertain,
+                      value4: conflicts,
+                    })}
             </p>
-            {activity === 'pausing' && <p>当前批次完成后暂停，已确认的文档不会重传。</p>}
-            {uncertain > 0 && <p>部分回执未收到。重试时使用原请求，避免重复写入。</p>}
+            {activity === 'pausing' && <p>{tr('docs.pauseAfterBatchHint')}</p>}
+            {uncertain > 0 && <p>{tr('docs.missingReceipts')}</p>}
           </div>
         )}
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-4">
           <Button variant="ghost" onClick={close} disabled={busy && activity !== 'sending'}>
-            {sending ? '本批结束后暂停' : '关闭'}
+            {sending ? tr('docs.pauseAfterBatch') : tr('common.close')}
           </Button>
           <Button
             icon="upload"
             variant="primary"
             loading={busy}
             loadingLabel={
-              activity === 'reading' ? '读取中' : activity === 'checking' ? '核对中' : '上传中'
+              activity === 'reading'
+                ? tr('docs.reading')
+                : activity === 'checking'
+                  ? tr('docs.checking')
+                  : tr('docs.uploading')
             }
             disabled={rows.length === conflicts || !!problem}
             onClick={() => void upload.submit()}
           >
-            {uncertain || failed ? '重试剩余文档' : '开始上传'}
+            {uncertain || failed ? tr('docs.retryRemaining') : tr('docs.startUpload')}
           </Button>
         </div>
       </div>
-      <Modal open={discard} onClose={() => setDiscard(false)} title="放弃核对上传结果？">
+      <Modal open={discard} onClose={() => setDiscard(false)} title={tr('docs.abandonReview')}>
         <p className="text-body-small text-ink">
-          有 {uncertain} 篇文档可能已经保存。关闭后将丢弃本次队列和重试凭据，已保存的文档仍会保留。
+          {tr('docs.discardQueueWarning', { value: uncertain })}
         </p>
         <div className="mt-4 flex flex-wrap justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>
-            关闭并清空队列
+            {tr('docs.closeAndClearQueue')}
           </Button>
           <Button variant="primary" onClick={() => setDiscard(false)}>
-            保留队列
+            {tr('docs.keepQueue')}
           </Button>
         </div>
       </Modal>
       <Modal
         open={!!review}
         onClose={() => upload.resolveReview(false)}
-        title="核对同路径文档"
+        title={tr('docs.reviewSamePath')}
         className="max-w-3xl"
       >
         {review && (
@@ -247,8 +265,8 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
             <p className="break-all font-mono text-caption text-ink2">{review.row.input.path}</p>
             <div className="my-4 grid gap-4 sm:grid-cols-2">
               {[
-                ['空间中的正文', review.content],
-                ['本地文件', review.row.input.content],
+                [tr('docs.spaceContent'), review.content],
+                [tr('docs.localFile'), review.row.input.content],
               ].map(([label, content]) => (
                 <div key={label} className="min-w-0">
                   <p className="mb-1 text-caption text-ink2">{label}</p>
@@ -263,15 +281,13 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
                 </div>
               ))}
             </div>
-            <p className="text-body-small text-ink">
-              下次上传只替换正文，保留标题和摘要。版本再有变化时，需要重新核对。
-            </p>
+            <p className="text-body-small text-ink">{tr('docs.contentUpdateHint')}</p>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <Button variant="ghost" onClick={() => upload.resolveReview(false)}>
-                返回队列
+                {tr('docs.backToQueue')}
               </Button>
               <Button variant="primary" onClick={() => upload.resolveReview(true)}>
-                按此版本更新正文
+                {tr('docs.useVersionContent')}
               </Button>
             </div>
           </>
@@ -284,27 +300,65 @@ function UploadSession({ onClose, space, onUploaded }: UploadProps) {
 /* ── Transfer ────────────────────────────────────────────────── */
 
 const STATUS_LABEL: Record<string, string> = {
-  uploading: '上传中',
-  queued: '排队中',
-  running: '处理中',
-  awaiting_confirmation: '待确认',
-  completed: '已完成',
-  completed_with_errors: '部分失败',
-  failed: '失败',
-  expired: '已过期',
+  get uploading() {
+    return uiText('docs.uploading');
+  },
+  get queued() {
+    return uiText('docs.queued');
+  },
+  get running() {
+    return uiText('docs.processing');
+  },
+  get awaiting_confirmation() {
+    return uiText('docs.awaitingConfirmation');
+  },
+  get completed() {
+    return uiText('common.done');
+  },
+  get completed_with_errors() {
+    return uiText('docs.partialFailure');
+  },
+  get failed() {
+    return uiText('common.failed');
+  },
+  get expired() {
+    return uiText('common.expiredStatus');
+  },
 };
 const PHASE_LABEL: Record<string, string> = {
-  upload: '上传',
-  validate: '校验',
-  snapshot: '快照',
-  attachments: '附件',
-  archive: '打包',
-  categories: '分类',
-  documents: '文档',
-  bind_attachments: '绑定附件',
-  routes: '路由',
-  space_meta: '空间元信息',
-  done: '完成',
+  get upload() {
+    return uiText('docs.upload');
+  },
+  get validate() {
+    return uiText('docs.validate');
+  },
+  get snapshot() {
+    return uiText('docs.snapshot');
+  },
+  get attachments() {
+    return uiText('docs.attachments');
+  },
+  get archive() {
+    return uiText('docs.pack');
+  },
+  get categories() {
+    return uiText('docs.category');
+  },
+  get documents() {
+    return uiText('common.document');
+  },
+  get bind_attachments() {
+    return uiText('docs.linkAttachments');
+  },
+  get routes() {
+    return uiText('docs.routes');
+  },
+  get space_meta() {
+    return uiText('docs.spaceMetadata');
+  },
+  get done() {
+    return uiText('common.finish');
+  },
 };
 
 function statusTone(status: string): TagTone {
@@ -330,6 +384,7 @@ function JobRow({
   onConfirm: (job: TransferJob) => void;
   onRetry: (job: TransferJob) => void;
 }) {
+  const tr = useUiText();
   const total = job.counters.totalItems;
   const done = job.counters.succeededItems + job.counters.failedItems;
   return (
@@ -339,22 +394,32 @@ function JobRow({
           className="mono min-w-0 truncate text-caption text-ink2"
           title={job.fileName ?? undefined}
         >
-          {job.kind === 'export' ? '空间导出包' : (job.fileName ?? '导入文件')}
+          {job.kind === 'export'
+            ? tr('docs.spaceArchive')
+            : (job.fileName ?? tr('docs.importFile'))}
           {' · '}
-          {new Date(job.createdAt).toLocaleString('zh-CN', { hour12: false })}
+          {new Date(job.createdAt).toLocaleString(uiLocale(), { hour12: false })}
         </span>
         <Tag tone={statusTone(job.status)}>{STATUS_LABEL[job.status] ?? job.status}</Tag>
       </div>
       <p className="text-caption text-mute">
-        阶段 {PHASE_LABEL[job.phase] ?? job.phase} · {done}/{total || '—'} 项
-        {job.sizeBytes ? ` · ${formatBytes(job.sizeBytes)}` : ''}
-        {job.error ? ` · ${job.error.message}` : ''}
+        {tr('docs.transferProgress', {
+          value: PHASE_LABEL[job.phase] ?? job.phase,
+          value2: done,
+          value3: total || '—',
+          value4: job.sizeBytes ? ` · ${formatBytes(job.sizeBytes)}` : '',
+          value5: job.error ? ` · ${job.error.message}` : '',
+        })}
       </p>
       {job.preview && (
         <p className="text-caption text-ink2">
-          预览：新文档 {job.preview.newDocuments} · 已存在 {job.preview.existingDocuments} · 分类{' '}
-          {job.preview.categories} · 附件 {job.preview.attachments}
-          {job.preview.partial ? ' · 部分包' : ''}
+          {tr('docs.importPreview', {
+            value: job.preview.newDocuments,
+            value2: job.preview.existingDocuments,
+            value3: job.preview.categories,
+            value4: job.preview.attachments,
+            value5: job.preview.partial ? tr('docs.partialArchive') : '',
+          })}
         </p>
       )}
       <div className="flex flex-wrap gap-2 pt-1">
@@ -366,7 +431,7 @@ function JobRow({
             loading={busy === `download-${job.id}`}
             onClick={() => onDownload(job)}
           >
-            下载 ZIP
+            {tr('docs.downloadZip')}
           </Button>
         )}
         {job.kind === 'import' && job.canConfirm && canWrite && (
@@ -377,7 +442,7 @@ function JobRow({
             loading={busy === `confirm-${job.id}`}
             onClick={() => onConfirm(job)}
           >
-            确认导入
+            {tr('docs.confirmImport')}
           </Button>
         )}
         {job.canRetry && (
@@ -388,7 +453,7 @@ function JobRow({
             loading={busy === `retry-${job.id}`}
             onClick={() => onRetry(job)}
           >
-            重试
+            {tr('common.retry')}
           </Button>
         )}
       </div>
@@ -413,6 +478,7 @@ export function TransferDrawer({
   canWrite: boolean;
   onImported: () => void;
 }) {
+  const tr = useUiText();
   const { toast } = useToast();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { busy, run } = useAuthorizedAction();
@@ -439,11 +505,11 @@ export function TransferDrawer({
       if (activeRef.current) setJobs(items);
     } catch (error) {
       if (activeRef.current)
-        setLoadError(error instanceof HttpError ? error.message : '传输记录读取失败。');
+        setLoadError(error instanceof HttpError ? error.message : tr('docs.transferHistoryFailed'));
     } finally {
       if (activeRef.current) setLoading(false);
     }
-  }, [getAccessToken, refreshAccessToken, space.id]);
+  }, [tr, getAccessToken, refreshAccessToken, space.id]);
 
   useEffect(() => {
     activeRef.current = open;
@@ -513,7 +579,7 @@ export function TransferDrawer({
         upsert(job);
         setWatching(job.id);
       },
-      '导出任务已创建，正在后台打包。',
+      tr('docs.exportStarted'),
     );
 
   const download = async (job: TransferJob) => {
@@ -531,7 +597,7 @@ export function TransferDrawer({
       anchor.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
-      toast(error instanceof HttpError ? error.message : '下载失败，请重试。', 'error');
+      toast(error instanceof HttpError ? error.message : tr('docs.downloadFailed'), 'error');
     } finally {
       setWorking(null);
     }
@@ -551,7 +617,7 @@ export function TransferDrawer({
         setWatching(next.id);
         onImported();
       },
-      '已确认导入，正在写入空间。',
+      tr('docs.importConfirmed'),
     );
 
   const retry = (job: TransferJob) =>
@@ -562,7 +628,7 @@ export function TransferDrawer({
         upsert(next);
         setWatching(next.id);
       },
-      '已重新提交任务。',
+      tr('docs.jobResubmitted'),
     );
 
   const startImport = async () => {
@@ -607,9 +673,9 @@ export function TransferDrawer({
       }
       setWatching(job.id);
       setFile(null);
-      toast('上传完成，正在校验压缩包。', 'info');
+      toast(tr('docs.validatingArchive'), 'info');
     } catch (error) {
-      toast(error instanceof HttpError ? error.message : '导入失败，请重试。', 'error');
+      toast(error instanceof HttpError ? error.message : tr('docs.importFailed'), 'error');
     } finally {
       setWorking(null);
     }
@@ -619,21 +685,15 @@ export function TransferDrawer({
   const activeImport = jobs.find((job) => job.kind === 'import' && job.canConfirm);
 
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title="导入 / 导出"
-      code="DOCSPACE.TRANSFER"
-      className="max-w-xl"
-    >
+    <Drawer open={open} onClose={onClose} title={tr('docs.transferTitle')} className="max-w-xl">
       <div className="space-y-5">
-        <div role="group" aria-label="传输方向" className="flex gap-2">
+        <div role="group" aria-label={tr('docs.transferDirection')} className="flex gap-2">
           <Button
             size="sm"
             variant={tab === 'export' ? 'primary' : 'line'}
             onClick={() => onTabChange('export')}
           >
-            导出
+            {tr('docs.export')}
           </Button>
           {canWrite && (
             <Button
@@ -641,38 +701,38 @@ export function TransferDrawer({
               variant={tab === 'import' ? 'primary' : 'line'}
               onClick={() => onTabChange('import')}
             >
-              导入
+              {tr('docs.import')}
             </Button>
           )}
         </div>
 
         {tab === 'export' ? (
-          <section aria-label="导出" className="space-y-3">
-            <p className="text-body-small text-ink2">
-              导出为 ZIP：包含文档、分类、路由与附件，可在另一个空间或实例回导。
-            </p>
+          <section aria-label={tr('docs.export')} className="space-y-3">
+            <p className="text-body-small text-ink2">{tr('docs.exportDescription')}</p>
             <Button
               size="sm"
               icon="archive"
               loading={busy === 'create-export'}
               onClick={() => void createExport()}
             >
-              创建导出
+              {tr('docs.createExport')}
             </Button>
           </section>
         ) : (
-          <section aria-label="导入" className="space-y-3">
-            <p className="text-body-small text-ink2">
-              上传 ZIP（或旧版 JSON）后，服务端会先校验并给出预览，确认后才写入空间。
-            </p>
+          <section aria-label={tr('docs.import')} className="space-y-3">
+            <p className="text-body-small text-ink2">{tr('docs.importDescription')}</p>
             <Field
-              label="导入文件"
-              hint={file ? `${file.name} · ${formatBytes(file.size)}` : '支持 .zip / .json'}
+              label={tr('docs.importFile')}
+              hint={
+                file
+                  ? `${file.name} · ${formatBytes(file.size)}`
+                  : tr('docs.acceptedArchiveFormats')
+              }
             >
               <input
                 type="file"
                 accept=".zip,.json,application/zip,application/json"
-                aria-label="选择导入文件"
+                aria-label={tr('docs.selectImportFile')}
                 className="block w-full text-caption"
                 onChange={(event) => {
                   setFile(event.target.files?.[0] ?? null);
@@ -687,21 +747,19 @@ export function TransferDrawer({
               disabled={!file}
               onClick={() => void startImport()}
             >
-              开始导入
+              {tr('docs.startImport')}
             </Button>
             {activeImport && (
               <div className="space-y-2 border border-line px-3 py-3">
-                <p className="text-caption text-ink2">
-                  存在待确认的导入任务；确认前可在下方列表查看预览。
-                </p>
+                <p className="text-caption text-ink2">{tr('docs.importPending')}</p>
                 <Toggle
                   checked={overwrite}
                   disabled={!activeImport.canOverwriteSpaceMeta}
                   onChange={setOverwrite}
                   label={
                     activeImport.canOverwriteSpaceMeta
-                      ? '同时用包内元信息覆盖空间名称/说明'
-                      : '当前权限不允许覆盖空间元信息'
+                      ? tr('docs.overwriteSpaceMetadata')
+                      : tr('docs.cannotOverwriteMetadata')
                   }
                 />
               </div>
@@ -709,9 +767,9 @@ export function TransferDrawer({
           </section>
         )}
 
-        <section aria-label="最近任务" className="space-y-2 border-t border-line pt-4">
+        <section aria-label={tr('docs.recentJobs')} className="space-y-2 border-t border-line pt-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="label">最近任务</h3>
+            <h3 className="label">{tr('docs.recentJobs')}</h3>
             <Button
               size="sm"
               variant="ghost"
@@ -719,7 +777,7 @@ export function TransferDrawer({
               loading={loading}
               onClick={() => void loadJobs()}
             >
-              刷新
+              {tr('common.refresh')}
             </Button>
           </div>
           {loadError && (
@@ -729,15 +787,13 @@ export function TransferDrawer({
           )}
           {!loadError && !loading && visible.length === 0 && (
             <EmptyState
-              title="还没有传输任务"
+              title={tr('docs.noTransferJobs')}
               description={
-                tab === 'export'
-                  ? '创建后会在这里看到打包进度。'
-                  : '上传压缩包后会在这里看到校验与确认。'
+                tab === 'export' ? tr('docs.exportProgressHint') : tr('docs.importProgressHint')
               }
             />
           )}
-          <ul aria-label="传输任务列表" className="space-y-2">
+          <ul aria-label={tr('docs.transferList')} className="space-y-2">
             {visible.map((job) => (
               <JobRow
                 key={job.id}

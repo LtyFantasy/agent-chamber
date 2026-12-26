@@ -1,3 +1,5 @@
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import {
   Fragment,
   memo,
@@ -22,7 +24,7 @@ import {
 import { MarkdownContent, type MarkdownContentProps } from '../../components/MarkdownContent';
 import type { RemoteApi } from '../../lib/remote-api';
 import { Button, Icon, IconButton, Loading, Modal, StatusDot, Tag } from '../../ui';
-import { SessionComposer } from './SessionComposer';
+import { SessionComposer, composerLabel } from './SessionComposer';
 import {
   GoalSummary,
   NativeSessionInfo,
@@ -74,7 +76,20 @@ interface Props {
   remove: ReturnType<typeof useDirectory>['remove'];
 }
 
-const roles = { assistant: '助手', tool: '工具', user: '你', system: '系统' };
+const roles = {
+  get assistant() {
+    return uiText('remote.assistant');
+  },
+  get tool() {
+    return uiText('common.tool');
+  },
+  get user() {
+    return uiText('remote.you');
+  },
+  get system() {
+    return uiText('common.system');
+  },
+};
 // 原生正文不能决定附件归属或本机路径。仅保留可识别的外链，文件以设备上报的卡片为准。
 // allow 使下方纯文本 img 渲染器接管所有图片，避免默认过滤器为同源 Topic 附件发出请求。
 const remoteMarkdown: MarkdownContentProps['components'] = {
@@ -86,10 +101,11 @@ const remoteMarkdown: MarkdownContentProps['components'] = {
     ) : (
       <span>{children}</span>
     ),
-  img: ({ alt }) => <span>{alt || '图片引用'}</span>,
+  img: ({ alt }) => <span>{alt || uiText('remote.imageReference')}</span>,
 };
 /** 原生思考块只由设备标记。保留原文，不解析其中的 HTML、链接或指令。 */
 function AssistantBody({ message }: { message: RemoteMessage }) {
+  const tr = useUiText();
   const { text, reasoningRanges } = message;
   const markdown = (content: string, start: number) => (
     <MarkdownContent
@@ -114,7 +130,9 @@ function AssistantBody({ message }: { message: RemoteMessage }) {
         open
         className="my-2 border-l-2 border-line pl-3 text-body-small text-ink2"
       >
-        <summary className="cursor-pointer py-1 text-label text-teal-d">思考</summary>
+        <summary className="cursor-pointer py-1 text-label text-teal-d">
+          {tr('remote.thinking')}
+        </summary>
         <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{content}</div>
       </details>,
     );
@@ -134,6 +152,7 @@ const Message = memo(
     ended: boolean;
     target: MediaTarget;
   }) {
+    const tr = useUiText();
     const user = m.role === 'user';
     const body =
       m.role === 'assistant' ? (
@@ -164,21 +183,25 @@ const Message = memo(
           {m.status !== 'completed' &&
             !(ended && (m.status === 'streaming' || m.status === 'interrupted')) && (
               <Tag tone={m.status === 'streaming' ? 'teal' : 'amber'}>
-                {m.status === 'streaming' ? '生成中' : m.status === 'failed' ? '失败' : '已中断'}
+                {m.status === 'streaming'
+                  ? tr('remote.generating')
+                  : m.status === 'failed'
+                    ? tr('common.failed')
+                    : tr('remote.interrupted')}
               </Tag>
             )}
-          {m.truncated && <Tag tone="amber">已截断</Tag>}
+          {m.truncated && <Tag tone="amber">{tr('remote.truncated')}</Tag>}
         </header>
         {m.text &&
           (m.text.length > 5000 && !m.reasoningRanges?.length ? (
             <details className="border border-line bg-input px-3 text-body-small">
               <summary className="cursor-pointer truncate min-h-11 py-3 sm:min-h-0 sm:py-2">
-                {m.text.slice(0, 96) || '查看详情'}
+                {m.text.slice(0, 96) || tr('remote.viewDetails')}
               </summary>
               <div
                 className="max-h-80 overflow-auto pt-3"
                 role="region"
-                aria-label="展开的输出"
+                aria-label={tr('remote.expandedOutput')}
                 tabIndex={0}
               >
                 {body}
@@ -211,12 +234,15 @@ const Message = memo(
 );
 
 function Outcome({ outcome, detached }: { outcome: RemoteTurnOutcome; detached?: boolean }) {
+  const tr = useUiText();
   return (
     <p className="flex items-center gap-2 text-label text-mute-strong [overflow-wrap:anywhere]">
       <Tag tone={outcome.status === 'failed' ? 'rose' : 'amber'}>
-        {outcome.status === 'failed' ? '轮次失败' : '轮次已中断'}
+        {outcome.status === 'failed' ? tr('remote.turnFailed') : tr('remote.turnInterrupted')}
       </Tag>
-      {detached && <span className="min-w-0">轮次 ID · {outcome.turnId}</span>}
+      {detached && (
+        <span className="min-w-0">{tr('remote.turnId', { value: outcome.turnId })}</span>
+      )}
     </p>
   );
 }
@@ -233,6 +259,7 @@ function Timeline({
   readDevice?: (token: string, signal: AbortSignal) => Promise<boolean>;
   target: MediaTarget;
 }) {
+  const tr = useUiText();
   const { snapshot, older, paging, pageError } = history;
   const view = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -319,7 +346,7 @@ function Timeline({
         ref={view}
         role="region"
         tabIndex={0}
-        aria-label="会话消息"
+        aria-label={tr('remote.sessionMessages')}
         data-session-timeline
         className={cn(
           'min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 lg:px-7 py-4 space-y-4 sm:space-y-5 [overflow-anchor:none] [scrollbar-gutter:stable]',
@@ -349,13 +376,13 @@ function Timeline({
                 void older(readDevice);
               }}
             >
-              更早的消息
+              {tr('remote.earlierMessages')}
             </Button>
             {pageError && <p role="alert">{pageError}</p>}
           </div>
         )}
         {snapshot?.session.incomplete && (
-          <p className="text-center">部分历史尚未同步，以下仅显示可用记录。</p>
+          <p className="text-center">{tr('remote.partialHistory')}</p>
         )}
         {rows.map(({ key, last: message, calls }) => {
           const outcome = message.turnId ? byTurn.get(message.turnId) : undefined;
@@ -389,15 +416,17 @@ function Timeline({
           );
         })}
         {snapshot && !snapshot.messages.length && (
-          <p className="text-center text-mute-strong">暂无已同步消息</p>
+          <p className="text-center text-mute-strong">{tr('remote.noSyncedMessages')}</p>
         )}
         {(latestDetached || detached.length > 0) && (
           <div className="space-y-2 border-t border-line pt-3">
-            <p className="text-label text-mute-strong">未在当前消息中显示的轮次</p>
+            <p className="text-label text-mute-strong">{tr('remote.turnsOutsideView')}</p>
             {latestDetached && <Outcome outcome={latestDetached} detached />}
             {detached.length > 0 && (
               <details>
-                <summary className="cursor-pointer max-sm:py-2">查看更早的中断和失败记录</summary>
+                <summary className="cursor-pointer max-sm:py-2">
+                  {tr('remote.earlierFailures')}
+                </summary>
                 {detached.map((outcome) => (
                   <Outcome key={outcome.turnId} outcome={outcome} detached />
                 ))}
@@ -405,13 +434,13 @@ function Timeline({
             )}
           </div>
         )}
-        {!snapshot && !history.error && <Loading label="正在读取会话" />}
+        {!snapshot && !history.error && <Loading label={tr('remote.loadingSession')} />}
       </div>
       {/* 回到底部不占据布局。淡出时立即让出触控和焦点。 */}
       <button
         type="button"
-        aria-label={unseen ? '查看最新内容' : '回到底部'}
-        title={unseen ? '查看最新内容' : '回到底部'}
+        aria-label={unseen ? tr('remote.viewLatest') : tr('remote.jumpToBottom')}
+        title={unseen ? tr('remote.viewLatest') : tr('remote.jumpToBottom')}
         aria-hidden={!away}
         disabled={!away}
         className="absolute bottom-1.5 left-1/2 z-10 grid size-11 -translate-x-1/2 place-items-center rounded-full cursor-pointer motion-safe:transition-opacity motion-safe:duration-150 disabled:pointer-events-none disabled:opacity-0"
@@ -435,35 +464,73 @@ function Timeline({
   );
 }
 
-const modes = { steer: '本轮插话', native: '原生发送', queue: '下一轮排队', none: '' };
+/** Transport identity must stay identical when the language changes mid-turn. */
+function sendMode(s: RemoteSession) {
+  if (!s.capabilities.send || s.approvals.length > 0) return 'none';
+  if (s.phase === 'idle' && s.turnId === null) return 'send';
+  return s.phase === 'active' && s.turnId ? s.capabilities.busySend : 'none';
+}
+
 export function sendLabel(s: RemoteSession) {
-  if (!s.capabilities.send || s.approvals.length > 0) return '';
-  if (s.phase === 'idle' && s.turnId === null) return '发送';
-  return s.phase === 'active' && s.turnId ? modes[s.capabilities.busySend] : '';
+  return composerLabel(sendMode(s));
 }
 
 const sandboxLabels = {
-  readOnly: '只读',
-  workspaceWrite: '工作区可写',
-  dangerFullAccess: '完全访问',
-  externalSandbox: '外部沙箱',
-  unknown: '沙箱未知',
+  get readOnly() {
+    return uiText('common.readOnly');
+  },
+  get workspaceWrite() {
+    return uiText('remote.workspaceWrite');
+  },
+  get dangerFullAccess() {
+    return uiText('remote.fullAccess');
+  },
+  get externalSandbox() {
+    return uiText('remote.externalSandbox');
+  },
+  get unknown() {
+    return uiText('remote.unknownSandbox');
+  },
 };
 const approvalLabels = {
-  never: '从不审批',
-  'on-request': '按需审批',
-  'on-failure': '失败时审批',
-  untrusted: '不受信任时审批',
-  granular: '分类审批',
-  unknown: '审批策略未知',
+  get never() {
+    return uiText('remote.approvalNever');
+  },
+  get 'on-request'() {
+    return uiText('remote.approvalOnRequest');
+  },
+  get 'on-failure'() {
+    return uiText('remote.approvalOnFailure');
+  },
+  get untrusted() {
+    return uiText('remote.approvalUntrusted');
+  },
+  get granular() {
+    return uiText('remote.approvalGranular');
+  },
+  get unknown() {
+    return uiText('remote.unknownApprovalPolicy');
+  },
 };
 const claudeLabels = {
-  default: '手动审批（default）',
-  plan: accessLabels.plan,
-  auto: '自动审批（auto）',
-  acceptEdits: accessLabels.acceptEdits,
-  bypassPermissions: '跳过审批（bypassPermissions）',
-  dontAsk: '不询问（dontAsk）',
+  get default() {
+    return uiText('remote.manualApproval');
+  },
+  get plan() {
+    return accessLabels.plan;
+  },
+  get auto() {
+    return uiText('remote.autoMode');
+  },
+  get acceptEdits() {
+    return accessLabels.acceptEdits;
+  },
+  get bypassPermissions() {
+    return uiText('remote.bypassPermissions');
+  },
+  get dontAsk() {
+    return uiText('remote.dontAsk');
+  },
 };
 
 /** 目录与快照独立刷新。仅在两者指向同一发送目标和策略时允许提交。 */
@@ -476,7 +543,7 @@ function sendScope(s: RemoteSession) {
     s.runtimeId,
     s.phase,
     s.turnId,
-    sendLabel(s),
+    sendMode(s),
     s.capabilities.access?.sandbox,
     s.capabilities.access?.approval,
     s.capabilities.access?.nativeMode,
@@ -491,6 +558,7 @@ function sendScope(s: RemoteSession) {
 
 /** 目录和快照可能跨越设备替换。任一读到归档标记就卸载写入面，只保留云端分页。 */
 export function SessionPane(props: Props) {
+  const tr = useUiText();
   const { api, session, revision, remove, device, heading, back, refresh } = props;
   const client = project(device, session)?.harness;
   const history = useSnapshot(
@@ -507,17 +575,17 @@ export function SessionPane(props: Props) {
       <header className="flex items-center gap-2 border-b border-line bg-paper px-2 py-2 sm:px-4">
         <IconButton
           name="back"
-          aria-label="返回会话列表"
+          aria-label={tr('remote.backToSessionList')}
           onClick={back}
           className="shrink-0 min-w-11 min-h-11 border-transparent md:hidden"
         />
         {props.directoryToggle}
         <div className="min-w-0 flex-1">
           <h2 ref={heading} tabIndex={-1} className="truncate text-step-15 font-medium text-ink">
-            {session.title || '未命名会话'}
+            {session.title || tr('remote.untitledSession')}
           </h2>
           <p className="flex gap-2 text-code text-mute-strong">
-            <span className="shrink-0 text-ink">替换前 · 只读</span>
+            <span className="shrink-0 text-ink">{tr('remote.beforeReplacement')}</span>
             <bdi className="truncate">
               {device.name} · {clientName(archived.harness)} · {archived.label}
             </bdi>
@@ -526,13 +594,13 @@ export function SessionPane(props: Props) {
       </header>
       <Timeline
         history={history}
-        target={{ api, session, reason: '替换前的会话仅保留已同步的内容。' }}
+        target={{ api, session, reason: tr('remote.previousSessionHint') }}
       />
       {history.error && (
         <div role="alert" className="p-3">
           {history.error}{' '}
           <Button size="sm" onClick={refresh}>
-            重试
+            {tr('common.retry')}
           </Button>
         </div>
       )}
@@ -559,6 +627,7 @@ function CurrentSession({
   directoryToggle,
   clear,
 }: Props & { history: ReturnType<typeof useSnapshot> }) {
+  const tr = useUiText();
   const [panel, setPanel] = useState<ControlPanel>();
   const s = history.snapshot?.session ?? session;
   const w = project(device, s);
@@ -583,7 +652,8 @@ function CurrentSession({
     session.installationId === s.installationId &&
     session.workspaceId === s.workspaceId &&
     session.runtimeId === s.runtimeId;
-  const label = sendLabel(s);
+  const mode = sendMode(s);
+  const canDeliver = mode !== 'none';
   const draft = commands.drafts[s.id] ?? '';
   const scope = sendScope(s);
   const aligned = current && scope === sendScope(session);
@@ -622,7 +692,12 @@ function CurrentSession({
   );
   const compactPending = compactions.some(([, op]) => blocksInput(op, s));
   const ready = available && !compactPending && controls?.compaction?.status !== 'running';
-  const attachments = useDraftAttachments(api, s, commands, ready && label ? scope : undefined);
+  const attachments = useDraftAttachments(
+    api,
+    s,
+    commands,
+    ready && canDeliver ? scope : undefined,
+  );
   const uploading = !!attachments.progress;
   const media = s.capabilities.media;
   const hasFiles = attachments.files.length > 0;
@@ -644,9 +719,9 @@ function CurrentSession({
   const compactReason =
     reason ||
     (unchecked
-      ? '上次压缩仍在核对中，请先确认结果。'
+      ? tr('remote.checkingCompaction')
       : !controls?.compact
-        ? '当前设备不支持原生压缩。'
+        ? tr('remote.compactUnsupported')
         : '');
   const reconnect =
     aligned &&
@@ -656,7 +731,7 @@ function CurrentSession({
     !uploading &&
     !compactPending &&
     controls?.compaction?.status !== 'running';
-  const slashReason = hasFiles ? '压缩命令不能带附件，请先移除附件。' : compactReason;
+  const slashReason = hasFiles ? tr('remote.compactNoAttachments') : compactReason;
   const compact = (fromDraft = false) => {
     if (compactReason || !supportsControl(s.capabilities, { kind: 'compact' })) return;
     commands.submit(device.id, { kind: 'compact' }, s);
@@ -667,21 +742,21 @@ function CurrentSession({
     ? !slashReason
     : resumeDraft
       ? !!draft.trim()
-      : ready && !uploading && !!label && (!!draft.trim() || hasFiles) && attachments.compatible;
+      : ready && !uploading && canDeliver && (!!draft.trim() || hasFiles) && attachments.compatible;
   const access = s.capabilities.access;
   const unknownAccess = needsAccessConfirmation(access);
   // 原生模式不能推导为 Codex 沙箱或审批组合。目录与快照必须确认同一档位。
   const nativeMode = access?.nativeMode;
   const claudeMode = access?.claudeMode;
   const accessLabel = claude
-    ? 'Claude Code · ' + (claudeMode ? claudeLabels[claudeMode] : '权限未知')
+    ? 'Claude Code · ' + (claudeMode ? claudeLabels[claudeMode] : tr('remote.unknownPermissions'))
     : nativeMode
       ? 'Kimi · ' + accessLabels[nativeMode]
       : sandboxLabels[access?.sandbox ?? 'unknown'];
   const accessDetail = claude
     ? accessLabel
     : nativeMode
-      ? accessLabel + (nativeMode === 'yolo' ? ' · 操作可能跳过审批' : '')
+      ? accessLabel + (nativeMode === 'yolo' ? tr('remote.maySkipApproval') : '')
       : accessLabel + ' · ' + approvalLabels[access?.approval ?? 'unknown'];
   const permissions = (
     <p
@@ -695,7 +770,8 @@ function CurrentSession({
           : 'text-ink2',
       )}
     >
-      {connected ? '原生权限' : '上次同步权限'} · {accessDetail}
+      {connected ? tr('remote.nativePermissions') : tr('remote.lastSyncedPermissions')} ·{' '}
+      {accessDetail}
     </p>
   );
   const [confirmation, setConfirmation] = useState<string>();
@@ -818,41 +894,36 @@ function CurrentSession({
       send();
   });
   const readOnly = () => {
-    if (!usable || history.error) return '等待重新同步。';
-    if (!device.online) return '设备离线，仅可查看已同步的内容。';
-    if (!w) return '工作区未授权，仅可查看历史。';
+    if (!usable || history.error) return tr('remote.waitingForSync');
+    if (!device.online) return tr('remote.offlineSyncedOnly');
+    if (!w) return tr('remote.unauthorizedWorkspace');
     if (opening) return ''; // 原因与查询入口由回执统一展示。
-    if (!aligned) return '正在同步会话状态…';
-    if (offline === 'catalog') return '打开后可读取电脑上的历史。';
+    if (!aligned) return tr('remote.syncingStatus');
+    if (offline === 'catalog') return tr('remote.openForComputerHistory');
     if (offline === 'history')
-      return resume
-        ? '发送时会在电脑上恢复原会话，必要时启动应用。'
-        : '这条历史仅供查看，请在电脑上继续。';
-    if (claude === 'catalog') return '仅有会话摘要，打开后可查看原生历史。';
-    if (claude === 'waiting')
-      return '仅可查看历史。等待电脑上的 Claude Code 接入，请在原终端输入消息。';
+      return resume ? tr('remote.resumeOnSend') : tr('remote.historyOnlyContinueLocally');
+    if (claude === 'catalog') return tr('remote.summaryOnly');
+    if (claude === 'waiting') return tr('remote.claudeWaiting');
     if (claude === 'history')
-      return resume
-        ? '当前为只读历史。继续后将由电脑上的 Claude Code 在后台恢复原会话。'
-        : '当前为只读历史。请在电脑上的 Claude Code 中继续。';
-    if (s.phase === 'unloaded' && !s.capabilities.resume) return '当前设备不支持恢复此会话。';
-    if (needsOpen) return '会话尚未就绪，仅可查看已同步的内容。';
-    if (s.phase === 'input') return '请在电脑上回答原生追问。';
-    if (s.phase === 'approval' && !s.capabilities.approve) return '请在电脑上处理原生审批。';
-    if (s.phase === 'approval' || s.approvals.length) return '等待处理审批。';
-    if (controls?.compaction?.status === 'running') return '正在压缩上下文。';
-    if (s.phase === 'active' && !label) return '当前轮次不支持插话。';
-    return label ? '' : '当前会话暂不支持发送。';
+      return resume ? tr('remote.claudeResume') : tr('remote.claudeHistoryOnly');
+    if (s.phase === 'unloaded' && !s.capabilities.resume) return tr('remote.resumeUnsupported');
+    if (needsOpen) return tr('remote.sessionNotReady');
+    if (s.phase === 'input') return tr('remote.nativeQuestion');
+    if (s.phase === 'approval' && !s.capabilities.approve) return tr('remote.nativeApproval');
+    if (s.phase === 'approval' || s.approvals.length) return tr('remote.pendingApproval');
+    if (controls?.compaction?.status === 'running') return tr('remote.compacting');
+    if (s.phase === 'active' && !canDeliver) return tr('remote.steerUnavailable');
+    return canDeliver ? '' : tr('remote.sendUnavailable');
   };
   const notice = history.snapshot && readOnly();
   const connection =
     !usable || history.error
-      ? '同步中断'
+      ? tr('remote.syncStopped')
       : !device.online
-        ? '离线'
+        ? tr('common.offline')
         : live
-          ? '设备在线'
-          : '设备在线 · 轮询中';
+          ? tr('remote.deviceOnline')
+          : tr('remote.devicePolling');
   const dot = !usable || history.error || !device.online ? 'offline' : live ? 'online' : 'idle';
   // 目录不含目标正文。核对同一实例与原名，目标操作再由协议核对详情版本。
   // Connector 会给已核实的 Claude 历史同时标注 offline:history。只接受该历史的
@@ -871,15 +942,15 @@ function CurrentSession({
     session.title === s.title &&
     session.capabilities.native?.rename === s.capabilities.native?.rename;
   const nativeReason = () => {
-    if (!nativeCurrent) return '请等待设备连接并同步会话状态。';
+    if (!nativeCurrent) return tr('remote.waitForSync');
     if (s.phase === 'approval' || session.approvals.length || s.approvals.length)
-      return '请先处理审批。';
-    if (s.phase === 'input') return '请先在电脑上回答追问。';
+      return tr('remote.handleApproval');
+    if (s.phase === 'input') return tr('remote.answerOnComputer');
     if (s.phase !== 'active' && s.phase !== 'idle' && !claudeHistoryRename)
-      return '当前原生会话不可操作。';
+      return tr('remote.nativeSessionUnavailable');
     if (compactPending || unchecked || controls?.compaction?.status === 'running')
-      return '请先核对上下文压缩结果。';
-    if (locked || uploading) return '请先等待上次操作完成或核对回执。';
+      return tr('remote.checkCompaction');
+    if (locked || uploading) return tr('remote.waitOrCheckReceipt');
     return '';
   };
   const native = {
@@ -906,12 +977,14 @@ function CurrentSession({
           ? {
               clear,
               device: harness + ' · ' + device.name,
-              access: (connected ? '' : '上次 · ') + accessLabel,
+              access: (connected ? '' : tr('remote.lastPrefix')) + accessLabel,
               connection:
                 harness +
                 ' · ' +
                 connection +
-                (device.lastSeenAt ? ' · 最后在线 ' + time(device.lastSeenAt) : ''),
+                (device.lastSeenAt
+                  ? tr('remote.lastOnlineSuffix', { value: time(device.lastSeenAt) })
+                  : ''),
             }
           : undefined
       }
@@ -958,7 +1031,7 @@ function CurrentSession({
         <header className="flex shrink-0 items-center border-b border-line bg-paper px-1 py-2 min-[380px]:gap-1 min-[380px]:px-2">
           <IconButton
             name="back"
-            aria-label="返回会话列表"
+            aria-label={tr('remote.backToSessionList')}
             onClick={back}
             className="shrink-0 min-w-11 min-h-11 border-transparent"
           />
@@ -967,11 +1040,13 @@ function CurrentSession({
             <button
               type="button"
               className="block w-full text-left min-h-11"
-              aria-label={'查看会话信息 · ' + (s.title || '未命名会话')}
+              aria-label={tr('remote.viewSessionInfoNamed', {
+                value: s.title || tr('remote.untitledSession'),
+              })}
               onClick={() => setPanel('info')}
             >
               <span className="flex items-center gap-1 text-step-15 font-medium text-ink">
-                <span className="truncate">{s.title || '未命名会话'}</span>
+                <span className="truncate">{s.title || tr('remote.untitledSession')}</span>
                 <Icon name="info" size={13} className="shrink-0 text-mute-strong" />
                 {nativeCurrent && <GoalSummary session={s} />}
               </span>
@@ -982,7 +1057,7 @@ function CurrentSession({
                     ? sessionPhase(s)
                     : dot === 'offline'
                       ? connection
-                      : '待连接'}
+                      : tr('remote.waitingToConnect')}
                 </span>
                 {nativeCurrent && <SubagentSummary session={s} />}
                 {connected && <span className="min-w-0 flex-1 truncate">· {accessDetail}</span>}
@@ -995,7 +1070,7 @@ function CurrentSession({
         <header className="flex shrink-0 gap-2 sm:gap-3 items-center border-b border-line bg-paper px-2 py-2 sm:px-4 lg:px-6">
           <IconButton
             name="back"
-            aria-label="返回会话列表"
+            aria-label={tr('remote.backToSessionList')}
             onClick={back}
             className="shrink-0 md:hidden border-transparent"
           />
@@ -1008,7 +1083,7 @@ function CurrentSession({
                 className="truncate text-step-15 font-medium text-ink"
                 title={s.title}
               >
-                {s.title || '未命名会话'}
+                {s.title || tr('remote.untitledSession')}
               </h2>
               {(connected || ((offline || claude) && readable)) && <SessionStatus session={s} />}
             </div>
@@ -1021,7 +1096,11 @@ function CurrentSession({
               </span>
               <span
                 className="shrink-0"
-                title={device.lastSeenAt ? '设备最后在线 · ' + time(device.lastSeenAt) : undefined}
+                title={
+                  device.lastSeenAt
+                    ? tr('remote.deviceLastOnline', { value: time(device.lastSeenAt) })
+                    : undefined
+                }
               >
                 {connection}
               </span>
@@ -1036,15 +1115,15 @@ function CurrentSession({
           <IconButton
             name="info"
             className="shrink-0 border-transparent text-mute-strong"
-            aria-label="查看会话信息"
-            title="会话信息与原生操作"
+            aria-label={tr('remote.viewSessionInfo')}
+            title={tr('remote.infoAndActions')}
             onClick={() => setPanel('info')}
           />
           <IconButton
             name="trash"
             className="shrink-0 border-transparent text-mute-strong"
-            aria-label="清除云端会话"
-            title="清除云端会话"
+            aria-label={tr('remote.clearCloudSessions')}
+            title={tr('remote.clearCloudSessions')}
             onClick={clear}
           />
         </header>
@@ -1075,11 +1154,11 @@ function CurrentSession({
           api,
           session: s,
           reason: !device.online
-            ? '设备离线，无法读取实时文件。'
+            ? tr('remote.offlineFiles')
             : !connected
-              ? '会话未连接，暂时无法读取文件。'
+              ? tr('remote.disconnectedFiles')
               : !media?.fetch
-                ? '当前设备不支持按需读取。'
+                ? tr('remote.onDemandUnsupported')
                 : '',
         }}
       />
@@ -1090,13 +1169,13 @@ function CurrentSession({
         )}
         role="region"
         tabIndex={0}
-        aria-label="会话操作和输入"
+        aria-label={tr('remote.actionsAndInput')}
       >
         {history.error && (
           <div role="alert">
             {history.error}{' '}
             <Button size="sm" onClick={refresh}>
-              重试
+              {tr('common.retry')}
             </Button>
           </div>
         )}
@@ -1120,8 +1199,12 @@ function CurrentSession({
               className="border-l-2 border-amber bg-amber/10 px-3 py-2 space-y-2 [overflow-wrap:anywhere]"
             >
               <p>
-                {device.name} #{device.id.slice(0, 8)} · {w?.label ?? s.workspaceId} ·{' '}
-                {s.title || '未命名会话'} · 仅限本次
+                {tr('remote.approvalSummary', {
+                  value: device.name,
+                  value2: device.id.slice(0, 8),
+                  value3: w?.label ?? s.workspaceId,
+                  value4: s.title || tr('remote.untitledSession'),
+                })}
               </p>
               <strong className="text-ink">{item.title}</strong>
               <pre className="whitespace-pre-wrap mono text-code">{item.detail}</pre>
@@ -1147,15 +1230,15 @@ function CurrentSession({
                       }
                     >
                       {decision === 'accept'
-                        ? '批准一次'
+                        ? tr('remote.approveOnce')
                         : decision === 'cancel'
-                          ? '拒绝并停止本轮'
-                          : '拒绝'}
+                          ? tr('remote.denyAndStop')
+                          : tr('remote.decline')}
                     </Button>
                   ))}
                 </div>
               ) : (
-                <p>请在电脑上处理。</p>
+                <p>{tr('remote.handleLocally')}</p>
               )}
             </section>
           );
@@ -1186,7 +1269,7 @@ function CurrentSession({
                   commands.submit(device.id, { kind: 'open', resume: true }, s);
                 }}
               >
-                继续原会话
+                {tr('remote.continueOriginal')}
               </Button>
             )}
           </div>
@@ -1194,11 +1277,9 @@ function CurrentSession({
         {mobile && connected && (nativeMode === 'yolo' || claudeMode === 'bypassPermissions') && (
           <p className="border-l-2 border-amber pl-2 text-code text-ink">{accessDetail}</p>
         )}
-        {connected && !claude && !slash && (label === modes.native || label === modes.queue) && (
+        {connected && !claude && !slash && (mode === 'native' || mode === 'queue') && (
           <p className="text-label text-mute-strong">
-            {label === modes.queue
-              ? '发送后进入原生队列，等待下一轮。'
-              : '原生插话由客户端决定发送时机，可能排队到下一轮。'}
+            {mode === 'queue' ? tr('remote.queueNotice') : tr('remote.nativeSteerNotice')}
           </p>
         )}
         {!mobile && sessionControls}
@@ -1206,7 +1287,7 @@ function CurrentSession({
         {slash && slashReason && <p role="status">{slashReason}</p>}
         {claude === 'live' && connected && (
           <p className="text-code text-mute-strong [text-wrap:balance]">
-            外部消息 · Claude Code 决定插话时机，也可能拒绝请求 · 停止请在电脑按 Esc
+            {tr('remote.claudeSteerNotice')}
           </p>
         )}
 
@@ -1217,13 +1298,13 @@ function CurrentSession({
             cancelDraftSend();
             commands.setDraft(s.id, value);
           }}
-          editable={!!((label && current) || resumeDraft || draft || hasFiles)}
-          label={resumeDraft ? '恢复并发送' : connected ? label : ''}
+          editable={!!((canDeliver && current) || resumeDraft || draft || hasFiles)}
+          mode={resumeDraft ? 'resume' : connected ? mode : 'none'}
           uploading={uploading}
           canSend={canSend}
           send={() => send()}
           picker={
-            connected && label && (media?.images || media?.files) ? (
+            connected && canDeliver && (media?.images || media?.files) ? (
               <AttachmentPicker
                 mobile={mobile}
                 files={media.files}
@@ -1244,17 +1325,18 @@ function CurrentSession({
         />
       </div>
       {confirmation && confirmation === intent && (
-        <Modal open title="无法确认原生权限" onClose={() => setConfirmation(undefined)}>
+        <Modal
+          open
+          title={tr('remote.cannotVerifyPermissions')}
+          onClose={() => setConfirmation(undefined)}
+        >
           <div className="space-y-3 text-body-small [overflow-wrap:anywhere]">
             <p>
-              {device.name} #{device.id.slice(0, 8)} · {w?.label} · {s.title || '未命名会话'} ·{' '}
-              {label}
+              {device.name} #{device.id.slice(0, 8)} · {w?.label} ·{' '}
+              {s.title || tr('remote.untitledSession')} · {composerLabel(mode)}
             </p>
             {permissions}
-            <p>
-              消息会沿用电脑上的原生权限，可能允许完全访问或无需审批即可执行操作。
-              此次确认仅适用于这条消息。
-            </p>
+            <p>{tr('remote.unknownPermissionWarning')}</p>
             <p className="max-h-40 overflow-y-auto whitespace-pre-wrap bg-input p-3" tabIndex={0}>
               {draft.trim()}
               {attachments.files.map(({ file, key }) => (
@@ -1264,9 +1346,9 @@ function CurrentSession({
               ))}
             </p>
             <div className="flex flex-wrap justify-end gap-2">
-              <Button onClick={() => setConfirmation(undefined)}>取消</Button>
+              <Button onClick={() => setConfirmation(undefined)}>{tr('common.cancel')}</Button>
               <Button variant="primary" onClick={() => send(true)}>
-                {label === '本轮插话' ? '确认插话' : '确认发送'}
+                {mode === 'steer' ? tr('remote.confirmSteer') : tr('common.confirmSend')}
               </Button>
             </div>
           </div>

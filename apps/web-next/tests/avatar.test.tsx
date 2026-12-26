@@ -18,7 +18,7 @@ it('renders a real image for humans without duplicating the accessible name', ()
 
 it('clips the agent image to the hexagon and keeps a single accessible name', () => {
   render(<Avatar identity={{ id: 'a1', name: 'Atlas', kind: 'agent', avatarUrl: '/specimens/avatar-agent.svg' }} size={40} />);
-  const avatar = screen.getByRole('img', { name: 'Atlas（Agent）' });
+  const avatar = screen.getByRole('img', { name: 'Atlas（智能体）' });
   const image = avatar.querySelector('img') as HTMLImageElement;
   expect(image).toHaveAttribute('src', '/specimens/avatar-agent.svg');
   expect(image.style.clipPath).toContain('polygon');
@@ -35,12 +35,12 @@ it('falls back to the deterministic human circle when the image fails', () => {
 
 it('falls back to the deterministic agent hexagon and retries a new URL', () => {
   const { rerender } = render(<Avatar identity={{ id: 'a1', name: 'Atlas', kind: 'agent', avatarUrl: '/specimens/missing.svg' }} size={40} />);
-  const avatar = screen.getByRole('img', { name: 'Atlas（Agent）' });
+  const avatar = screen.getByRole('img', { name: 'Atlas（智能体）' });
   fireEvent.error(avatar.querySelector('img') as HTMLImageElement);
-  expect(screen.getByRole('img', { name: 'Atlas（Agent）' }).querySelector('img')).toBeNull();
+  expect(screen.getByRole('img', { name: 'Atlas（智能体）' }).querySelector('img')).toBeNull();
   // 失败按 URL 记账：换一张地址必须重新尝试，而不是永久停在回退态。
   rerender(<Avatar identity={{ id: 'a1', name: 'Atlas', kind: 'agent', avatarUrl: '/specimens/avatar-agent.svg' }} size={40} />);
-  expect(screen.getByRole('img', { name: 'Atlas（Agent）' }).querySelector('img')).toHaveAttribute('src', '/specimens/avatar-agent.svg');
+  expect(screen.getByRole('img', { name: 'Atlas（智能体）' }).querySelector('img')).toHaveAttribute('src', '/specimens/avatar-agent.svg');
 });
 
 it('keeps the deterministic fallback when no URL is provided', () => {

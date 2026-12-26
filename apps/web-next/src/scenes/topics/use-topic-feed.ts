@@ -32,6 +32,7 @@
  */
 'use client';
 
+import { uiText } from '../../i18n/format';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ErrorCode } from '@agent-chamber/shared';
 import { HttpError } from '../../lib/http';
@@ -301,7 +302,7 @@ export function useTopicFeed(topicId: string, request: RoomRequest, initialMessa
           denied.current = true;
           setAccessLost(true);
         }
-        setError(roomError(cause, '读取消息失败。'));
+        setError(roomError(cause, uiText('topics.readMessagesFailed')));
       } finally {
         if (alive.current && version === requestVersion.current) {
           busy.current = false;
@@ -368,7 +369,7 @@ export function useTopicFeed(topicId: string, request: RoomRequest, initialMessa
       if (alive.current && version === requestVersion.current) {
         // 删除末条后，用旧锚点发出的在途轮询会得到消息级 404；窗口已换到相邻锚点，不能判为连接失效。
         if (after && dropped.current.has(after) && staleAnchorError(cause)) return;
-        if (roomError(cause, '更新失败')) {
+        if (roomError(cause, uiText('topics.updateFailed'))) {
           // 过期、软删或失去访问的游标并不清空历史，点「跳到最新」重新建立窗口。
           setConnectionLost(true);
           if (accessError(cause)) {

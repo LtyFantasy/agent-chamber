@@ -16,6 +16,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import type { MemoryFormationState, MemoryNominationStatus } from '@agent-chamber/shared';
 import type { MemoryNomination, MemoryRecallItem } from './memory-api';
 
@@ -237,16 +238,36 @@ export function buildMemoryCorrectionChain(
 }
 
 export const MEMORY_STATUS_LABEL: Record<MemoryNominationStatus, string> = {
-  active: '生效中',
-  superseded: '已被更正',
-  withdrawn: '未达成',
+  get active() {
+    return uiText('common.active');
+  },
+  get superseded() {
+    return uiText('memory.superseded');
+  },
+  get withdrawn() {
+    return uiText('memory.withdrawn');
+  },
 };
 export const MEMORY_FORMATION_LABEL: Record<MemoryFormationState, string> = {
-  submitted: '已提交',
-  committed: '已形成',
-  no_memory: '无需记忆',
-  rejected: '已拒绝',
-  failed: '形成失败',
-  unknown: '结果未知',
-  conflict: '存在冲突',
+  get submitted() {
+    return uiText('memory.submitted');
+  },
+  get committed() {
+    return uiText('memory.committed');
+  },
+  get no_memory() {
+    return uiText('memory.noMemory');
+  },
+  get rejected() {
+    return uiText('common.rejected');
+  },
+  get failed() {
+    return uiText('memory.formationFailed');
+  },
+  get unknown() {
+    return uiText('common.unknownResult');
+  },
+  get conflict() {
+    return uiText('memory.conflict');
+  },
 };

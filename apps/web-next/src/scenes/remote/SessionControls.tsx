@@ -1,3 +1,5 @@
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useState, type ReactNode } from 'react';
 import type {
   RemoteCreationMode,
@@ -11,53 +13,82 @@ import { MobileSessionTools } from './MobileSessionTools';
 import { compactionLabels } from './use-commands';
 
 const effortLabels: Record<string, string> = {
-  none: '关闭',
-  off: '关闭',
-  minimal: '最低',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '超高',
-  max: '最高',
+  get none() {
+    return uiText('remote.effortOff');
+  },
+  get off() {
+    return uiText('remote.effortOff');
+  },
+  get minimal() {
+    return uiText('remote.effortMinimal');
+  },
+  get low() {
+    return uiText('remote.effortLow');
+  },
+  get medium() {
+    return uiText('remote.effortMedium');
+  },
+  get high() {
+    return uiText('remote.effortHigh');
+  },
+  get xhigh() {
+    return uiText('remote.effortExtraHigh');
+  },
+  get max() {
+    return uiText('remote.effortMax');
+  },
 };
 function effortLabel(effort?: string, includeId = false) {
-  if (!effort) return '未知';
+  if (!effort) return uiText('common.unknown');
   if (!Object.hasOwn(effortLabels, effort)) return effort;
   return effortLabels[effort] + (includeId ? ' · ' + effort : '');
 }
 // 新建与会话内设置共用文案。Kimi 模式没有对应的 Codex 沙箱，原生标识保留供核对。
 export const accessLabels: Record<RemoteCreationMode, string> = {
-  readOnly: '只读 · 按需审批',
-  workspaceWrite: '工作区可写 · 按需审批',
-  dangerFullAccess: '完全访问 · 从不审批',
-  manual: '手动审批（manual）',
-  auto: '自动审批（auto）',
-  yolo: '全自动（yolo）',
-  plan: '计划模式（plan）',
-  acceptEdits: '自动接受编辑（acceptEdits）',
+  get readOnly() {
+    return uiText('remote.readOnlyOnRequest');
+  },
+  get workspaceWrite() {
+    return uiText('remote.workspaceOnRequest');
+  },
+  get dangerFullAccess() {
+    return uiText('remote.fullAccessNever');
+  },
+  get manual() {
+    return uiText('remote.manualMode');
+  },
+  get auto() {
+    return uiText('remote.autoMode');
+  },
+  get yolo() {
+    return uiText('remote.yoloMode');
+  },
+  get plan() {
+    return uiText('remote.planMode');
+  },
+  get acceptEdits() {
+    return uiText('remote.acceptEditsMode');
+  },
 };
 
 export function AccessWarning({ mode }: { mode?: RemoteCreationMode }) {
+  const tr = useUiText();
   if (mode === 'acceptEdits')
-    return (
-      <p className="border-l-2 border-amber pl-3">Claude Code 可直接编辑文件，无需逐次确认。</p>
-    );
+    return <p className="border-l-2 border-amber pl-3">{tr('remote.claudeEditsWarning')}</p>;
   if (mode !== 'dangerFullAccess' && mode !== 'yolo') return null;
   return (
     <p className="border-l-2 border-amber pl-3">
-      {mode === 'yolo'
-        ? 'Kimi 在 yolo 模式下执行操作可能跳过审批。'
-        : '所选权限允许原生客户端完全访问电脑，无需逐次审批。'}
+      {mode === 'yolo' ? tr('remote.kimiYoloWarning') : tr('remote.fullAccessWarning')}
     </p>
   );
 }
 
 export function controlReason(s: RemoteSession, available: boolean) {
-  if (s.capabilities.controls?.compaction?.status === 'running') return '正在压缩上下文。';
-  if (s.phase === 'approval' || s.approvals.length) return '请先处理审批。';
-  if (s.phase === 'input') return '请先在电脑上回答追问。';
-  if (s.phase !== 'idle' || s.turnId !== null) return '需等原会话空闲后再操作。';
-  if (!available) return '请等待设备连接并同步会话状态。';
+  if (s.capabilities.controls?.compaction?.status === 'running') return uiText('remote.compacting');
+  if (s.phase === 'approval' || s.approvals.length) return uiText('remote.handleApproval');
+  if (s.phase === 'input') return uiText('remote.answerOnComputer');
+  if (s.phase !== 'idle' || s.turnId !== null) return uiText('remote.waitUntilIdle');
+  if (!available) return uiText('remote.waitForSync');
   return '';
 }
 
@@ -65,8 +96,8 @@ export function controlReason(s: RemoteSession, available: boolean) {
 const tokens = (count: number) => count / 1000 + 'k';
 export function contextUsage(usage?: Controls['usage']) {
   const { used, limit } = usage ?? {};
-  if (used === undefined) return { label: '待同步' };
-  if (!limit || limit <= 0) return { label: '已用 ' + tokens(used) + ' tokens' };
+  if (used === undefined) return { label: uiText('remote.pendingSync') };
+  if (!limit || limit <= 0) return { label: uiText('remote.tokensUsed', { value: tokens(used) }) };
   const percent = Math.min(100, Math.max(0, (used * 100) / limit));
   const display =
     percent > 0 && percent < 1
@@ -77,8 +108,12 @@ export function contextUsage(usage?: Controls['usage']) {
   return {
     percent,
     display,
-    label: '已用 ' + tokens(used) + ' / ' + tokens(limit) + ' tokens · ' + display,
-    left: '剩余 ' + tokens(Math.max(0, limit - used)) + ' tokens',
+    label: uiText('remote.contextTokenUsage', {
+      value: tokens(used),
+      value2: tokens(limit),
+      value3: display,
+    }),
+    left: uiText('remote.remainingTokens', { value: tokens(Math.max(0, limit - used)) }),
   };
 }
 
@@ -93,6 +128,7 @@ function Settings({
   reason: string;
   apply: (change: Change) => void;
 }) {
+  const tr = useUiText();
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [access, setAccess] = useState('');
@@ -109,13 +145,13 @@ function Settings({
   const accessSettings =
     (section === 'access' || section === 'settings') && !!c?.accessModes?.length;
   if (!modelSettings && !accessSettings)
-    return <p className="text-mute-strong">当前设备未提供可切换的会话设置。</p>;
+    return <p className="text-mute-strong">{tr('remote.noEditableSettings')}</p>;
   return (
     <>
       {modelSettings && (
         <div className="grid gap-3 sm:grid-cols-2">
           {section !== 'effort' && (
-            <Field label="模型">
+            <Field label={tr('common.model')}>
               <Select
                 disabled={!!reason}
                 value={model}
@@ -125,7 +161,7 @@ function Settings({
                   setAccess('');
                 }}
               >
-                <option value="">保持当前模型</option>
+                <option value="">{tr('remote.keepModel')}</option>
                 {c?.models?.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.id}
@@ -134,7 +170,7 @@ function Settings({
               </Select>
             </Field>
           )}
-          <Field label="思考等级">
+          <Field label={tr('remote.reasoningEffort')}>
             <Select
               disabled={!!reason || !selected?.efforts.length}
               value={effort}
@@ -143,7 +179,9 @@ function Settings({
                 setAccess('');
               }}
             >
-              <option value="">{model ? '使用模型默认值' : '保持当前等级'}</option>
+              <option value="">
+                {model ? tr('remote.modelDefault') : tr('remote.keepEffort')}
+              </option>
               {selected?.efforts.map((v) => (
                 <option key={v} value={v}>
                   {effortLabel(v, true)}
@@ -154,7 +192,10 @@ function Settings({
         </div>
       )}
       {accessSettings && (
-        <Field label="权限模式" hint={modelSettings ? '一次只更改模型设置或权限模式。' : undefined}>
+        <Field
+          label={tr('common.permissionMode')}
+          hint={modelSettings ? tr('remote.oneSettingAtTime') : undefined}
+        >
           <Select
             disabled={!!reason}
             value={access}
@@ -164,7 +205,7 @@ function Settings({
               setEffort('');
             }}
           >
-            <option value="">保持当前权限</option>
+            <option value="">{tr('remote.keepPermissions')}</option>
             {c?.accessModes?.map((v) => (
               <option key={v} value={v}>
                 {accessLabels[v]}
@@ -175,14 +216,14 @@ function Settings({
       )}
       <AccessWarning mode={mode} />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p>{reason || '原生客户端确认后对后续输入生效。'}</p>
+        <p>{reason || tr('remote.nextInputHint')}</p>
         <Button
           size="sm"
           variant="primary"
           disabled={!change || !!reason}
           onClick={() => change && apply(change)}
         >
-          应用更改
+          {tr('remote.applyChanges')}
         </Button>
       </div>
     </>
@@ -190,31 +231,44 @@ function Settings({
 }
 
 const titles = {
-  context: '上下文用量',
-  settings: '会话设置',
-  model: '切换模型',
-  effort: '思考等级',
-  access: '权限模式',
-  info: '会话信息',
+  get context() {
+    return uiText('remote.contextUsage');
+  },
+  get settings() {
+    return uiText('remote.sessionSettings');
+  },
+  get model() {
+    return uiText('remote.switchModel');
+  },
+  get effort() {
+    return uiText('remote.reasoningEffort');
+  },
+  get access() {
+    return uiText('common.permissionMode');
+  },
+  get info() {
+    return uiText('remote.sessionInformation');
+  },
 };
 export type ControlPanel = keyof typeof titles;
 
 /** 无观测值时只显示待同步标识，避免把未知当作空窗口。 */
 export function MobileContext({ session, open }: { session: RemoteSession; open: () => void }) {
+  const tr = useUiText();
   const data = session.capabilities.controls?.usage;
   const usage = contextUsage(data);
   return (
     <button
       type="button"
       className="flex min-h-11 min-w-11 items-center shrink-0 text-code text-ink2 min-[380px]:pr-1 max-[380px]:flex-col max-[380px]:justify-center"
-      aria-label={'上下文 · ' + usage.label}
+      aria-label={tr('remote.contextSummary', { value: usage.label })}
       onClick={open}
     >
       <span aria-hidden="true" className="max-[380px]:-my-1.5 max-[380px]:scale-75">
         <Ring value={usage.percent ?? 0} size={44} label="" />
       </span>
       <span className="max-[380px]:max-w-11 max-[380px]:truncate max-[380px]:text-caption max-[380px]:leading-none">
-        {usage.display ?? (data?.used === undefined ? '待同步' : tokens(data.used))}
+        {usage.display ?? (data?.used === undefined ? tr('remote.pendingSync') : tokens(data.used))}
       </span>
     </button>
   );
@@ -250,11 +304,14 @@ export function SessionControls({
   nativeInfo,
   submit,
 }: Props) {
+  const tr = useUiText();
   const c = s.capabilities.controls;
   const usage = contextUsage(c?.usage);
   const claude = !!s.capabilities.claude;
-  const source = c?.source === 'last' || (claude && !current && !!c?.model) ? '上次使用 · ' : '';
-  const configuration = source + (c?.model || '模型未知') + ' · ' + effortLabel(c?.effort);
+  const source =
+    c?.source === 'last' || (claude && !current && !!c?.model) ? tr('remote.lastUsed') : '';
+  const configuration =
+    source + (c?.model || tr('remote.unknownModel')) + ' · ' + effortLabel(c?.effort);
   const close = () => setPanel(undefined);
   const context = panel === 'context';
   const percent = usage.percent;
@@ -283,7 +340,10 @@ export function SessionControls({
                 variant="ghost"
                 icon="settings"
                 className="min-w-0 max-w-full [&>span]:px-0 [&>span]:gap-1.5 [&>span]:tracking-normal [&>span]:text-body-small [&>span]:justify-start [&>span>span]:truncate [&_svg]:shrink-0 [&>span]:normal-case"
-                aria-label={(claude ? '会话信息 · ' : '会话设置 · ') + configuration}
+                aria-label={
+                  (claude ? tr('remote.sessionInfoPrefix') : tr('remote.sessionSettingsPrefix')) +
+                  configuration
+                }
                 title={configuration}
                 onClick={() => setPanel(claude ? 'info' : 'settings')}
               >
@@ -295,7 +355,7 @@ export function SessionControls({
               size="sm"
               variant="ghost"
               className="col-start-2 row-start-1 @[34rem]:col-start-3 [&>span]:normal-case [&>span]:tracking-normal [&>span]:p-0"
-              aria-label={'上下文 · ' + usage.label}
+              aria-label={tr('remote.contextSummary', { value: usage.label })}
               onClick={() => setPanel('context')}
             >
               <span className="flex items-center gap-1">
@@ -303,10 +363,10 @@ export function SessionControls({
                   <Ring value={percent ?? 0} size={34} label="" />
                 </span>
                 <span className="text-code text-ink2">
-                  <span className="hidden sm:inline">上下文 </span>
+                  <span className="hidden sm:inline">{tr('remote.context')} </span>
                   {percent === undefined
                     ? c?.usage?.used === undefined
-                      ? '待同步'
+                      ? tr('remote.pendingSync')
                       : tokens(c.usage.used)
                     : usage.display}
                 </span>
@@ -320,10 +380,11 @@ export function SessionControls({
           <div className="space-y-4 text-body-small text-ink2 [overflow-wrap:anywhere]">
             <p className="mono text-code">{location}</p>
             <p className="text-label text-mute-strong">
-              {s.title || '未命名会话'} · {current ? '会话已连接' : '仅供查看'} ·{' '}
+              {s.title || tr('remote.untitledSession')} ·{' '}
+              {current ? tr('remote.sessionConnected') : tr('remote.viewOnly')} ·{' '}
               {context && c?.usage?.at
-                ? '用量观测 · ' + time(c.usage.at)
-                : '会话更新 · ' + time(s.updatedAt)}
+                ? tr('remote.usageObserved', { value: time(c.usage.at) })
+                : tr('remote.sessionUpdated', { value: time(s.updatedAt) })}
             </p>
             {panel === 'info' && nativeInfo}
             {context ? (
@@ -331,26 +392,29 @@ export function SessionControls({
                 <div className="flex gap-3 items-center">
                   {percent !== undefined && (
                     <span aria-hidden="true">
-                      <Ring value={percent} label={usage.display} accessibleLabel="上下文已用" />
+                      <Ring
+                        value={percent}
+                        label={usage.display}
+                        accessibleLabel={tr('remote.contextUsed')}
+                      />
                     </span>
                   )}
                   <div className="space-y-1">
                     <strong className="text-ink">{usage.label}</strong>
                     {usage.left && <p>{usage.left}</p>}
                     {c?.usage?.total !== undefined && (
-                      <p className="text-mute-strong">累计消耗 {tokens(c.usage.total)} tokens</p>
+                      <p className="text-mute-strong">
+                        {tr('remote.totalTokens', { value: tokens(c.usage.total) })}
+                      </p>
                     )}
                   </div>
                 </div>
                 {c?.compaction && <p role="status">{compactionLabels[c.compaction.status]}</p>}
                 {claude ? (
-                  <p>网页只显示用量。请在电脑端压缩上下文。</p>
+                  <p>{tr('remote.compactOnComputer')}</p>
                 ) : (
                   <>
-                    <p>
-                      {compactReason ||
-                        '压缩当前线程的上下文，保留对话记录。也可以单独发送 /compact。'}
-                    </p>
+                    <p>{compactReason || tr('remote.compactHint')}</p>
                     <Button
                       size="sm"
                       variant="primary"
@@ -360,7 +424,7 @@ export function SessionControls({
                         close();
                       }}
                     >
-                      立即压缩
+                      {tr('remote.compactNow')}
                     </Button>
                   </>
                 )}
@@ -369,19 +433,22 @@ export function SessionControls({
               <>
                 <div className="space-y-1">
                   <p className="text-ink">
-                    {source}模型 · {c?.model ?? '未知'}
+                    {tr('remote.modelSummary', {
+                      value: source,
+                      value2: c?.model ?? tr('common.unknown'),
+                    })}
                   </p>
                   <p>
-                    {source}思考等级 · {effortLabel(c?.effort)}
+                    {tr('remote.effortSummary', { value: source, value2: effortLabel(c?.effort) })}
                   </p>
                   {permissions}
                 </div>
                 {panel === 'info' ? (
                   <div className="space-y-2">
                     <p>{mobile?.connection}</p>
-                    {claude && <p>模型、思考等级和权限仅供查看。请在电脑端更改。</p>}
-                    <p>上下文 · {usage.label}</p>
-                    <p className="text-mute-strong">会话 ID · {s.id}</p>
+                    {claude && <p>{tr('remote.settingsViewOnly')}</p>}
+                    <p>{tr('remote.contextSummary', { value: usage.label })}</p>
+                    <p className="text-mute-strong">{tr('remote.sessionId', { value: s.id })}</p>
                   </div>
                 ) : (
                   <Settings

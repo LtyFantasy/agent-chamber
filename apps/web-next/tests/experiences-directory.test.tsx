@@ -43,7 +43,7 @@ it('renders real totals, match explanations and all three attribution states bef
   mockDirectory({ list: { ...experienceList([active, deleted, orphan]), total: 42 } });
   render(<ExperiencesScene />);
   expect(await screen.findByText('Docker 重启后端口映射失效')).toBeInTheDocument();
-  expect(screen.getByText('42 条真实结果')).toBeInTheDocument();
+  expect(screen.getByText('42 条结果')).toBeInTheDocument();
   const cards = screen.getAllByTestId('experience-card');
   expect(within(cards[0]).getByText('Coder')).toBeInTheDocument();
   expect(within(cards[1]).getByText('历史 Coder')).toBeInTheDocument();
@@ -189,7 +189,7 @@ it('drafts advanced text without routing per key, then applies creator/env/sourc
   fireEvent.click(screen.getByRole('button', { name: /高级筛选/ }));
   const drawer = within(screen.getByRole('dialog', { name: '高级筛选' }));
   fireEvent.change(drawer.getByRole('textbox', { name: '来源项目（自报）' }), { target: { value: 'chamber' } });
-  fireEvent.change(drawer.getByRole('textbox', { name: 'OS' }), { target: { value: 'wsl2' } });
+  fireEvent.change(drawer.getByRole('textbox', { name: '操作系统' }), { target: { value: 'wsl2' } });
   expect(mockReplace).not.toHaveBeenCalled();
   fireEvent.change(drawer.getByRole('combobox', { name: '录入者' }), { target: { value: creatorId } });
   expect(mockReplace).toHaveBeenCalledWith(expect.stringContaining(`createdById=${creatorId}`), { scroll: false });

@@ -1,4 +1,7 @@
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import type { ExperienceJudgment as ExperienceJudgmentData } from '@agent-chamber/shared';
+import { EXPERIENCE_INTENT_LABELS } from './experience-display';
 import { Panel, Tag } from '../../ui';
 
 interface JudgmentRow {
@@ -8,70 +11,106 @@ interface JudgmentRow {
 }
 
 const LEVELS: Record<string, string> = {
-  missing: '缺关键要素',
-  thin: '要素单薄',
-  partial: '基本可用',
-  complete: '完整',
-  one_off: '一次性',
-  narrow: '窄场景',
-  broad: '广泛适用',
-  noise: '噪声',
-  weak: '弱信号',
-  distinctive: '高辨识',
+  get missing() {
+    return uiText('experiences.missingElements');
+  },
+  get thin() {
+    return uiText('experiences.thin');
+  },
+  get partial() {
+    return uiText('experiences.partial');
+  },
+  get complete() {
+    return uiText('experiences.complete');
+  },
+  get one_off() {
+    return uiText('experiences.oneOff');
+  },
+  get narrow() {
+    return uiText('experiences.narrow');
+  },
+  get broad() {
+    return uiText('experiences.broad');
+  },
+  get noise() {
+    return uiText('experiences.noise');
+  },
+  get weak() {
+    return uiText('experiences.weakSignal');
+  },
+  get distinctive() {
+    return uiText('experiences.distinctive');
+  },
 };
 const VERDICTS: Record<string, string> = {
-  distinct: '新条目',
-  possible_duplicate: '可能重复',
-  likely_duplicate: '很可能重复',
-  keep: '保持现状',
-  none_fits: '既有词表不适合',
-  admit: '建议收录',
-  needs_human: '需要人工判断',
-  reject: '建议不收录',
+  get distinct() {
+    return uiText('experiences.distinct');
+  },
+  get possible_duplicate() {
+    return uiText('experiences.possibleDuplicate');
+  },
+  get likely_duplicate() {
+    return uiText('experiences.likelyDuplicate');
+  },
+  get keep() {
+    return uiText('experiences.keep');
+  },
+  get none_fits() {
+    return uiText('experiences.noneFits');
+  },
+  get admit() {
+    return uiText('experiences.admit');
+  },
+  get needs_human() {
+    return uiText('experiences.needsHuman');
+  },
+  get reject() {
+    return uiText('experiences.reject');
+  },
 };
-const score = (value: number) => `置信度 ${value.toFixed(2)}`;
+const score = (value: number) => uiText('experiences.confidence', { value: value.toFixed(2) });
 
 export function experienceJudgmentRows(judgment: ExperienceJudgmentData): JudgmentRow[] {
   const rows: JudgmentRow[] = [];
   if (judgment.completeness)
     rows.push({
-      label: '完整度',
+      label: uiText('experiences.completeness'),
       value: `${LEVELS[judgment.completeness.level]} · ${score(judgment.completeness.confidence)}`,
     });
   if (judgment.reusability)
     rows.push({
-      label: '可复用性',
+      label: uiText('experiences.reusability'),
       value: `${LEVELS[judgment.reusability.level]} · ${score(judgment.reusability.confidence)}`,
     });
   if (judgment.signalQuality)
     rows.push({
-      label: '信号质量',
+      label: uiText('experiences.signalQuality'),
       value: `${LEVELS[judgment.signalQuality.level]} · ${score(judgment.signalQuality.confidence)}`,
     });
   if (judgment.duplicate)
     rows.push({
-      label: '重复度',
+      label: uiText('experiences.duplication'),
       value: `${VERDICTS[judgment.duplicate.verdict]} · ${score(judgment.duplicate.confidence)}`,
     });
   if (judgment.intentSuggestion) {
     const item = judgment.intentSuggestion;
     rows.push({
-      label: '类型建议',
+      label: uiText('experiences.suggestedType'),
       suggested: item.verdict === 'suggested' && Boolean(item.value),
-      value: `${item.verdict === 'suggested' && item.value ? `建议值 ${item.value}` : VERDICTS[item.verdict]} · ${score(item.confidence)}`,
+      value: `${item.verdict === 'suggested' && item.value ? uiText('experiences.suggestedValue', { value: EXPERIENCE_INTENT_LABELS[item.value] }) : VERDICTS[item.verdict]} · ${score(item.confidence)}`,
     });
   }
   if (judgment.domainSuggestion) {
     const item = judgment.domainSuggestion;
     rows.push({
-      label: '领域建议',
+      label: uiText('experiences.suggestedDomain'),
       suggested: item.verdict === 'suggested' && Boolean(item.value),
-      value: `${item.verdict === 'suggested' && item.value ? `建议值 ${item.value}` : VERDICTS[item.verdict]} · ${score(item.confidence)}`,
+      value: `${item.verdict === 'suggested' && item.value ? uiText('experiences.suggestedValue', { value: item.value }) : VERDICTS[item.verdict]} · ${score(item.confidence)}`,
     });
   }
   if (judgment.admissionSuggestion)
     rows.push({
-      label: '准入建议',
+      label: uiText('experiences.admissionSuggestion'),
       value: `${VERDICTS[judgment.admissionSuggestion.verdict]} · ${score(judgment.admissionSuggestion.confidence)}`,
     });
   return rows;
@@ -92,19 +131,24 @@ export interface ExperienceJudgmentProps {
 export function ExperienceJudgment({
   judgment,
   suppressed = false,
-  title = '机器初判（仅供参考）',
+  title = uiText('experiences.machineAssessment'),
   variant = 'panel',
 }: ExperienceJudgmentProps) {
+  const tr = useUiText();
   const rows = judgment ? experienceJudgmentRows(judgment) : [];
   const body = (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Tag tone="line">不自动拒绝、改写或升降质量</Tag>
-        {judgment?.rubricVersion && <Tag tone="line">Rubric {judgment.rubricVersion}</Tag>}
+        <Tag tone="line">{tr('experiences.observeOnly')}</Tag>
+        {judgment?.rubricVersion && (
+          <Tag tone="line">
+            {tr('experiences.rubric')} {judgment.rubricVersion}
+          </Tag>
+        )}
       </div>
       {suppressed ? (
         <p className="text-body-small text-ink2" data-testid="experience-judgment-suppressed">
-          终审为「已终审」后可对照机器初判；「可疑」期间仍隐藏，以避免锚定人工结论。
+          {tr('experiences.assessmentHidden')}
         </p>
       ) : judgment ? (
         rows.length ? (
@@ -126,11 +170,11 @@ export function ExperienceJudgment({
             ))}
           </dl>
         ) : (
-          <p className="text-body-small text-ink2">本次快照没有可展示的维度结论。</p>
+          <p className="text-body-small text-ink2">{tr('experiences.emptyAssessment')}</p>
         )
       ) : (
         <p className="text-body-small text-ink2" data-testid="experience-judgment-none">
-          没有机器初判快照；这不代表任何质量结论。
+          {tr('experiences.noAssessment')}
         </p>
       )}
     </div>
@@ -144,7 +188,7 @@ export function ExperienceJudgment({
     );
   }
   return (
-    <Panel title={title} code="OBSERVE ONLY" data-testid="experience-judgment-panel">
+    <Panel title={title} data-testid="experience-judgment-panel">
       {body}
     </Panel>
   );

@@ -31,6 +31,7 @@
  * =============================================================================
  */
 
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useState, type FormEvent, type MouseEvent } from 'react';
@@ -96,17 +97,19 @@ function DocRows({
 }
 
 function BrowseError({ message, retry }: { message: string; retry: () => void }) {
+  const tr = useUiText();
   return (
     <div role="alert" className="space-y-2 px-2 text-caption text-rose">
       <p>{message}</p>
       <Button size="sm" onClick={retry}>
-        重试
+        {tr('common.retry')}
       </Button>
     </div>
   );
 }
 
 function CategoryBrowse(props: BrowseProps) {
+  const tr = useUiText();
   const { space, query, docId, revision, guard, onNavigate } = props;
   const router = useRouter();
   const categories = space.categories ?? [];
@@ -130,7 +133,7 @@ function CategoryBrowse(props: BrowseProps) {
   return (
     <div className="space-y-2">
       {categories.length > 0 && (
-        <Field aria-label="选择分类">
+        <Field aria-label={tr('docs.selectCategory')}>
           <Select
             value={category?.slug ?? ''}
             onChange={(event) => {
@@ -145,7 +148,7 @@ function CategoryBrowse(props: BrowseProps) {
               });
             }}
           >
-            <option value="">全部分类</option>
+            <option value="">{tr('docs.allCategories')}</option>
             {categories.map((item) => (
               <option key={item.id} value={item.slug}>
                 {item.name}
@@ -154,17 +157,17 @@ function CategoryBrowse(props: BrowseProps) {
           </Select>
         </Field>
       )}
-      {state.status === 'loading' && <Skeleton label="正在读取分类文档" />}
+      {state.status === 'loading' && <Skeleton label={tr('docs.loadingCategoryDocs')} />}
       {state.status === 'error' && <BrowseError message={state.message} retry={retry} />}
       {state.status === 'ready' && (
         <>
           {state.data.items.length ? (
             <DocRows {...props} docs={state.data.items} />
           ) : (
-            <p className="px-2 py-2 text-body-small text-ink2">此分类没有文档。</p>
+            <p className="px-2 py-2 text-body-small text-ink2">{tr('docs.emptyCategory')}</p>
           )}
           <DocPagination
-            label="分类文档分页"
+            label={tr('docs.categoryPagination')}
             page={query.docsPage}
             totalPages={state.data.totalPages}
             previous={state.data.hasPrev ? href(query.docsPage - 1) : undefined}
@@ -185,6 +188,7 @@ function jumpToSameDocument(event: MouseEvent<HTMLAnchorElement>, sameDoc: boole
 }
 
 function SearchResults(props: BrowseProps) {
+  const tr = useUiText();
   const { space, query, docId, onNavigate, revision } = props;
   const titles = useCallback(
     (token: string, signal: AbortSignal) =>
@@ -203,9 +207,11 @@ function SearchResults(props: BrowseProps) {
 
   return (
     <div className="space-y-4">
-      <section aria-label="标题与路径" className="space-y-1.5">
-        <h3 className="label px-2">标题与路径</h3>
-        {titlesRead.state.status === 'loading' && <Skeleton label="正在搜索标题和路径" lines={2} />}
+      <section aria-label={tr('docs.titlesAndPaths')} className="space-y-1.5">
+        <h3 className="label px-2">{tr('docs.titlesAndPaths')}</h3>
+        {titlesRead.state.status === 'loading' && (
+          <Skeleton label={tr('docs.searchingTitlesAndPaths')} lines={2} />
+        )}
         {titlesRead.state.status === 'error' && (
           <BrowseError message={titlesRead.state.message} retry={titlesRead.retry} />
         )}
@@ -214,10 +220,10 @@ function SearchResults(props: BrowseProps) {
             {titlesData.items.length ? (
               <DocRows {...props} docs={titlesData.items} />
             ) : (
-              <p className="px-2 text-caption text-ink2">没有匹配的标题或路径。</p>
+              <p className="px-2 text-caption text-ink2">{tr('docs.noTitleOrPathMatch')}</p>
             )}
             <DocPagination
-              label="标题搜索分页"
+              label={tr('docs.titlePagination')}
               page={query.docsPage}
               totalPages={titlesData.totalPages}
               previous={titlesData.hasPrev ? href(query.docsPage - 1) : undefined}
@@ -226,9 +232,11 @@ function SearchResults(props: BrowseProps) {
           </>
         )}
       </section>
-      <section aria-label="正文命中" className="space-y-1.5">
-        <h3 className="label px-2">正文命中</h3>
-        {sectionsRead.state.status === 'loading' && <Skeleton label="正在搜索正文" lines={2} />}
+      <section aria-label={tr('docs.contentMatches')} className="space-y-1.5">
+        <h3 className="label px-2">{tr('docs.contentMatches')}</h3>
+        {sectionsRead.state.status === 'loading' && (
+          <Skeleton label={tr('docs.searchingContent')} lines={2} />
+        )}
         {sectionsRead.state.status === 'error' && (
           <BrowseError message={sectionsRead.state.message} retry={sectionsRead.retry} />
         )}
@@ -267,11 +275,11 @@ function SearchResults(props: BrowseProps) {
                 ))}
               </ul>
             ) : (
-              <p className="px-2 text-caption text-ink2">没有匹配的正文。</p>
+              <p className="px-2 text-caption text-ink2">{tr('docs.noContentMatch')}</p>
             )}
             {sectionsData.hits.length === DOC_SEARCH_LIMIT && (
               <p className="px-2 text-caption text-ink2">
-                当前显示前 {DOC_SEARCH_LIMIT} 条正文命中。
+                {tr('docs.contentMatchesLimit', { value: DOC_SEARCH_LIMIT })}
               </p>
             )}
             {sectionsData.hint && (
@@ -285,6 +293,7 @@ function SearchResults(props: BrowseProps) {
 }
 
 function DocSearchForm({ space, query, docId, guard, onNavigate }: BrowseProps) {
+  const tr = useUiText();
   const router = useRouter();
   const [value, setValue] = useState(query.q);
   const search = (event: FormEvent<HTMLFormElement>) => {
@@ -302,22 +311,22 @@ function DocSearchForm({ space, query, docId, guard, onNavigate }: BrowseProps) 
   return (
     <form
       role="search"
-      aria-label="搜索空间内文档"
+      aria-label={tr('docs.searchInSpace')}
       className="flex min-w-0 items-center gap-1"
       onSubmit={search}
     >
-      <Field aria-label="搜索文档" className="min-w-0 flex-1">
+      <Field aria-label={tr('docs.searchDocuments')} className="min-w-0 flex-1">
         <Input
           icon="search"
           type="search"
-          placeholder="搜索文档"
+          placeholder={tr('docs.searchDocuments')}
           maxLength={200}
           value={value}
           onChange={(event) => setValue(event.target.value)}
           trailing={
             <IconButton
               name="search"
-              aria-label="搜索"
+              aria-label={tr('common.searchAction')}
               type="submit"
               className="border-0 text-ink2"
             />
@@ -329,9 +338,10 @@ function DocSearchForm({ space, query, docId, guard, onNavigate }: BrowseProps) 
 }
 
 export function DocNavigation(props: BrowseProps) {
+  const tr = useUiText();
   const { space, docId, query } = props;
   return (
-    <nav aria-label="文档目录" className="min-w-0 space-y-3">
+    <nav aria-label={tr('docs.directory')} className="min-w-0 space-y-3">
       <DocSearchForm key={query.q} {...props} />
       {query.q ? (
         <div className="space-y-3">
@@ -340,7 +350,7 @@ export function DocNavigation(props: BrowseProps) {
             scroll={false}
             className="inline-flex min-h-11 items-center gap-2 px-2 text-caption text-teal-d min-[1280px]:min-h-8"
           >
-            <Icon name="back" size={12} /> 返回浏览
+            <Icon name="back" size={12} /> {tr('docs.backToBrowse')}
           </Link>
           <SearchResults {...props} />
         </div>
@@ -365,7 +375,7 @@ export function DocNavigation(props: BrowseProps) {
                 )}
               >
                 <Icon name={view === 'tree' ? 'folder' : 'list'} size={14} />
-                {view === 'tree' ? '目录' : '分类'}
+                {view === 'tree' ? tr('common.directory') : tr('docs.category')}
               </Link>
             ))}
           </div>

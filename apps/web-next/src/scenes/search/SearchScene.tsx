@@ -20,11 +20,12 @@
  */
 'use client';
 
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { SearchType } from '@agent-chamber/shared';
-import { navigationSequence } from '../../components/shell-navigation';
 import { useShellSearchInputRegistration } from '../../components/shell-search-context';
 import { docSectionHash, docSpaceHref } from '../../lib/docs-routes';
 import { EMPTY_EXPERIENCE_QUERY, experienceDirectoryHref } from '../../lib/experience-routes';
@@ -63,10 +64,18 @@ import {
 const RESULT_ROW =
   'block min-h-11 min-w-0 border border-line bg-paper/60 px-3 py-3 transition-colors hover:border-teal focus-visible:border-teal sm:px-4';
 const TYPE_LABEL: Record<SearchType, string> = {
-  all: '全部',
-  messages: '消息',
-  tasks: '任务',
-  docs: '文档',
+  get all() {
+    return uiText('common.all');
+  },
+  get messages() {
+    return uiText('common.message');
+  },
+  get tasks() {
+    return uiText('common.task');
+  },
+  get docs() {
+    return uiText('common.document');
+  },
 };
 
 /** PostgreSQL headline markers are data, never an HTML/Markdown rendering instruction. */
@@ -92,8 +101,8 @@ function SearchText({ value, fallback }: { value: string | null; fallback: strin
 
 function SearchTime({ value, className }: { value: string; className?: string }) {
   const date = new Date(value);
-  const full = date.toLocaleString('zh-CN', { hour12: false });
-  const short = date.toLocaleString('zh-CN', {
+  const full = date.toLocaleString(uiLocale(), { hour12: false });
+  const short = date.toLocaleString(uiLocale(), {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -108,13 +117,14 @@ function SearchTime({ value, className }: { value: string; className?: string })
 }
 
 function MessageRow({ message }: { message: SearchMessageRecord }) {
+  const tr = useUiText();
   const sender =
     message.senderType === 'human'
-      ? '用户'
+      ? tr('common.user')
       : message.senderType === 'agent'
-        ? 'Agent'
+        ? tr('common.agent')
         : message.senderType === 'system'
-          ? '系统'
+          ? tr('common.system')
           : message.senderType;
   return (
     <li>
@@ -122,11 +132,13 @@ function MessageRow({ message }: { message: SearchMessageRecord }) {
         prefetch={false}
         href={topicMessageHref(message.topicId, message.id)}
         className={RESULT_ROW}
-        aria-label={`打开消息：${message.contentSnippet || message.senderName}`}
+        aria-label={tr('search.openMessage', {
+          value: message.contentSnippet || message.senderName,
+        })}
       >
         <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-caption text-ink2">
           <span className="break-words font-medium text-ink">{message.senderName}</span>
-          {message.senderDeletedAt && <Tag>已删除</Tag>}
+          {message.senderDeletedAt && <Tag>{tr('common.deleted')}</Tag>}
           <span>{sender}</span>
           <SearchTime className="ml-auto shrink-0" value={message.createdAt} />
         </span>
@@ -139,6 +151,7 @@ function MessageRow({ message }: { message: SearchMessageRecord }) {
 }
 
 function TaskRow({ task }: { task: SearchTaskRecord }) {
+  const tr = useUiText();
   const priority = task.priority.toUpperCase();
   const priorityTone = priority === 'P0' ? 'rose' : priority === 'P1' ? 'amber' : 'line';
   const content = (
@@ -154,9 +167,9 @@ function TaskRow({ task }: { task: SearchTaskRecord }) {
         </span>
       )}
       <span className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-caption text-ink2">
-        {task.hasAssignee && <span>已分配</span>}
+        {task.hasAssignee && <span>{tr('search.assigned')}</span>}
         <SearchTime value={task.createdAt} />
-        {!task.boardId && <span className="text-mute-strong">任务详情不可用</span>}
+        {!task.boardId && <span className="text-mute-strong">{tr('search.taskUnavailable')}</span>}
       </span>
     </>
   );
@@ -167,7 +180,7 @@ function TaskRow({ task }: { task: SearchTaskRecord }) {
           prefetch={false}
           href={boardTaskHref(task.boardId, task.id)}
           className={RESULT_ROW}
-          aria-label={`打开任务：${task.title}`}
+          aria-label={tr('search.openTask', { value: task.title })}
         >
           {content}
         </Link>
@@ -184,10 +197,11 @@ function docRows(rows: { hit: SearchDocRecord; additionalHits?: number }[]) {
     const sameTitle = rows.filter((row) => row.hit.spaceId && row.hit.docTitle === hit.docTitle);
     const samePath = sameTitle.filter((row) => row.hit.docPath === hit.docPath);
     // 检索投影没有空间名，同路径或多段命中时使用可见的列表序号，不朗读 UUID 和整段摘要。
-    const ordinal = hit.spaceId && samePath.length > 1 ? `第${index + 1}条` : '';
+    const ordinal =
+      hit.spaceId && samePath.length > 1 ? uiText('search.itemNumber', { value: index + 1 }) : '';
     const label = [hit.docTitle, sameTitle.length > 1 && hit.docPath, ordinal]
       .filter(Boolean)
-      .join('，');
+      .join(uiText('common.comma'));
     return (
       <DocRow
         key={`${hit.docId}:${hit.position}:${index}`}
@@ -211,6 +225,7 @@ function DocRow({
   label: string;
   ordinal: string;
 }) {
+  const tr = useUiText();
   const content = (
     <>
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -219,7 +234,9 @@ function DocRow({
         </span>
         {ordinal && <span className="shrink-0 text-caption text-ink2">{ordinal}</span>}
         {additionalHits > 0 && (
-          <span className="shrink-0 text-caption text-teal-d">另有{additionalHits}段命中</span>
+          <span className="shrink-0 text-caption text-teal-d">
+            {tr('search.extraMatches', { value: additionalHits })}
+          </span>
         )}
       </span>
       <span
@@ -239,7 +256,7 @@ function DocRow({
         </span>
       )}
       {!hit.spaceId && (
-        <span className="mt-2 block text-caption text-mute-strong">文档归属不可用</span>
+        <span className="mt-2 block text-caption text-mute-strong">{tr('search.docUnknown')}</span>
       )}
     </>
   );
@@ -250,7 +267,7 @@ function DocRow({
           prefetch={false}
           href={docSpaceHref(hit.spaceId, undefined, hit.docId, docSectionHash(hit.position))}
           className={RESULT_ROW}
-          aria-label={`打开文档：${label}`}
+          aria-label={tr('search.openDocument', { value: label })}
         >
           {content}
         </Link>
@@ -272,6 +289,7 @@ function PreviewSection({
   onShowAll?: () => void;
   children: ReactNode;
 }) {
+  const tr = useUiText();
   return (
     <section className="space-y-3" aria-label={title}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -281,7 +299,7 @@ function PreviewSection({
         </h2>
         {onShowAll && (
           <Button size="sm" variant="ghost" icon="arrow" onClick={onShowAll}>
-            查看全部
+            {tr('search.viewAll')}
           </Button>
         )}
       </div>
@@ -301,6 +319,7 @@ function docPreviews(docs: SearchDocRecord[]) {
 }
 
 export default function SearchScene() {
+  const tr = useUiText();
   const router = useRouter();
   const params = useSearchParams();
   const query = useMemo(() => parseSearchQuery(params), [params]);
@@ -438,12 +457,12 @@ export default function SearchScene() {
     if (page.total > 0 && page.items.length === 0)
       return (
         <EmptyState
-          title="这一页没有结果"
-          description={`第 ${page.page} 页没有可显示的内容，可以回到第 1 页或上一页继续浏览。`}
+          title={tr('search.emptyPage')}
+          description={tr('search.emptyPageHint', { value: page.page })}
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <Button size="sm" onClick={() => changePage(1)}>
-                回第1页
+                {tr('search.goFirst')}
               </Button>
               {page.page > 1 && (
                 <Button
@@ -451,7 +470,7 @@ export default function SearchScene() {
                   variant="ghost"
                   onClick={() => changePage(Math.max(1, Math.min(page.page - 1, page.totalPages)))}
                 >
-                  上一页
+                  {tr('common.previous')}
                 </Button>
               )}
             </div>
@@ -461,11 +480,11 @@ export default function SearchScene() {
     if (page.total === 0)
       return (
         <EmptyState
-          title={type === 'messages' ? '没有找到消息' : '没有找到任务'}
-          description={`没有与“${query.q}”匹配的${TYPE_LABEL[type]}，请修改关键词后重试。`}
+          title={type === 'messages' ? tr('search.noMessagesFound') : tr('search.noTasks')}
+          description={tr('search.tryAnother', { value: query.q, value2: TYPE_LABEL[type] })}
           action={
             <Button size="sm" onClick={modifyQuery}>
-              修改关键词
+              {tr('search.changeQuery')}
             </Button>
           }
         />
@@ -481,7 +500,7 @@ export default function SearchScene() {
         <ul className="space-y-2">{rows}</ul>
         {page.totalPages > 1 && (
           <nav
-            aria-label={`${TYPE_LABEL[type]}搜索结果分页`}
+            aria-label={tr('search.resultPagination', { value: TYPE_LABEL[type] })}
             className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"
           >
             <Button
@@ -491,10 +510,10 @@ export default function SearchScene() {
               disabled={!page.hasPrev || loading}
               onClick={() => changePage(Math.max(1, query.page - 1))}
             >
-              上一页
+              {tr('common.previous')}
             </Button>
             <span className="mono text-caption text-ink2">
-              第{query.page}/{page.totalPages}页
+              {tr('search.resultPage', { value: query.page, value2: page.totalPages })}
             </span>
             <Button
               size="sm"
@@ -503,7 +522,7 @@ export default function SearchScene() {
               disabled={!page.hasNext || loading}
               onClick={() => changePage(query.page + 1)}
             >
-              下一页
+              {tr('common.next')}
             </Button>
           </nav>
         )}
@@ -516,11 +535,11 @@ export default function SearchScene() {
     if (allEmpty)
       return (
         <EmptyState
-          title="没有找到结果"
-          description={`消息、任务和文档中都没有与“${query.q}”匹配的内容，请修改关键词或前往经验库。`}
+          title={tr('search.noResults')}
+          description={tr('search.emptyHint', { value: query.q })}
           action={
             <Button size="sm" onClick={modifyQuery}>
-              修改关键词
+              {tr('search.changeQuery')}
             </Button>
           }
         />
@@ -530,7 +549,7 @@ export default function SearchScene() {
       <div className="space-y-6">
         {!!messages?.items.length && (
           <PreviewSection
-            title="消息"
+            title={tr('common.message')}
             total={messages.total}
             onShowAll={
               messages.total > Math.min(3, messages.items.length)
@@ -545,7 +564,7 @@ export default function SearchScene() {
         )}
         {!!tasks?.items.length && (
           <PreviewSection
-            title="任务"
+            title={tr('common.task')}
             total={tasks.total}
             onShowAll={
               tasks.total > Math.min(3, tasks.items.length)
@@ -560,7 +579,7 @@ export default function SearchScene() {
         )}
         {!!previews.length && (
           <PreviewSection
-            title="文档"
+            title={tr('common.document')}
             onShowAll={
               previews.length > 3 || previews.some(({ additionalHits }) => additionalHits > 0)
                 ? () => navigate('docs', 1, true)
@@ -579,15 +598,17 @@ export default function SearchScene() {
     return (
       <>
         <p className="mb-3 text-body-small text-ink2">
-          {docs.length < 20 ? `共${docs.length}段命中` : '前20段命中（可能还有更多）'}
+          {docs.length < 20
+            ? tr('search.matchingSections', { value: docs.length })
+            : tr('search.topSections')}
         </p>
         {docs.length === 0 ? (
           <EmptyState
-            title="没有找到文档"
-            description={`没有与“${query.q}”匹配的文档段落，请修改关键词后重试。`}
+            title={tr('search.noDocs')}
+            description={tr('search.noDocsHint', { value: query.q })}
             action={
               <Button size="sm" onClick={modifyQuery}>
-                修改关键词
+                {tr('search.changeQuery')}
               </Button>
             }
           />
@@ -600,36 +621,54 @@ export default function SearchScene() {
 
   const contentFor = (type: SearchType) =>
     type === 'all' ? allContent() : type === 'docs' ? docsContent() : pagedContent(type);
-  const resultHeading = query.type === 'all' ? '搜索总览' : `${TYPE_LABEL[query.type]}搜索结果`;
-  const allStatus = `消息 ${messages?.total ?? 0} · 任务 ${tasks?.total ?? 0} · ${docs?.length === 20 ? '文档前20段（可能更多）' : `文档 ${docs?.length ?? 0} 段命中`}`;
+  const resultHeading =
+    query.type === 'all'
+      ? tr('search.summary')
+      : tr('search.searchResults', { value: TYPE_LABEL[query.type] });
+  const allStatus = tr('search.resultsSummary', {
+    value: messages?.total ?? 0,
+    value2: tasks?.total ?? 0,
+    value3:
+      docs?.length === 20
+        ? tr('search.docTop')
+        : tr('search.docMatches', { value: docs?.length ?? 0 }),
+  });
   const statusText = loading
-    ? '正在搜索，请稍候。'
+    ? tr('search.searchPending')
     : search.state.status === 'error'
-      ? '搜索未完成，请重试。'
+      ? tr('search.searchRetry')
       : query.type === 'messages' && messages
         ? messages.total === 0
-          ? '消息共0条。'
-          : `消息共${messages.total}条，第${query.page}/${messages.totalPages}页。`
+          ? tr('search.zeroMessages')
+          : tr('search.messageSummary', {
+              value: messages.total,
+              value2: query.page,
+              value3: messages.totalPages,
+            })
         : query.type === 'tasks' && tasks
           ? tasks.total === 0
-            ? '任务共0条。'
-            : `任务共${tasks.total}条，第${query.page}/${tasks.totalPages}页。`
+            ? tr('search.zeroTasksFound')
+            : tr('search.taskSummary', {
+                value: tasks.total,
+                value2: query.page,
+                value3: tasks.totalPages,
+              })
           : query.type === 'docs' && docs
             ? docs.length < 20
-              ? `共${docs.length}段命中。`
-              : '前20段命中，可能还有更多。'
+              ? tr('search.sectionsSummary', { value: docs.length })
+              : tr('search.sectionLimit')
             : allStatus;
 
   return (
     <div className="min-w-0 space-y-5" data-testid="search-scene">
-      <SectionTitle seq={navigationSequence('/search')} title="Search 全局搜索" sub="SEARCH" />
+      <SectionTitle title={tr('nav.search')} />
       <div>
         <Input
           ref={setSearchInput}
           type="search"
-          aria-label="全局搜索关键词"
+          aria-label={tr('search.keyword')}
           data-global-search-input="true"
-          placeholder="搜索消息、任务或文档"
+          placeholder={tr('search.placeholder')}
           icon="search"
           maxLength={SEARCH_QUERY_MAX_LENGTH}
           enterKeyHint="search"
@@ -647,8 +686,8 @@ export default function SearchScene() {
             draft ? (
               <IconButton
                 name="close"
-                aria-label="清空搜索"
-                title="清空搜索"
+                aria-label={tr('search.clearSearch')}
+                title={tr('search.clearSearch')}
                 className="h-11 w-11 border-0"
                 onClick={clear}
               />
@@ -660,10 +699,8 @@ export default function SearchScene() {
       {!query.q ? (
         <div className="border-l border-line px-4 py-6">
           <Icon name="search" size={22} className="mb-3 text-teal-d" />
-          <h2 className="font-display text-subtitle font-normal text-ink">从一个关键词开始</h2>
-          <p className="mt-2 max-w-xl text-body-small text-ink2">
-            搜索你有权访问的消息、任务和文档。
-          </p>
+          <h2 className="font-display text-subtitle font-normal text-ink">{tr('search.start')}</h2>
+          <p className="mt-2 max-w-xl text-body-small text-ink2">{tr('search.searchHelp')}</p>
         </div>
       ) : (
         <>
@@ -676,20 +713,20 @@ export default function SearchScene() {
                 ref={errorContainer}
                 tabIndex={-1}
                 className="outline-none"
-                aria-label="搜索错误"
+                aria-label={tr('search.searchError')}
               >
                 <ErrorState
-                  title="搜索失败"
+                  title={tr('common.searchFailed')}
                   description={search.state.message}
                   onRetry={retrySearch}
-                  retryLabel="重试搜索"
+                  retryLabel={tr('search.retrySearch')}
                 />
               </div>
             ) : loading ? (
-              <Skeleton lines={5} label="正在读取搜索结果" />
+              <Skeleton lines={5} label={tr('search.loadingResults')} />
             ) : (
               <Tabs
-                label="搜索结果类型"
+                label={tr('search.resultType')}
                 value={query.type}
                 onChange={(id) => navigate(id as SearchType, 1, true)}
                 items={(['all', 'messages', 'tasks', 'docs'] as const).map((type) => ({
@@ -723,8 +760,8 @@ export default function SearchScene() {
             className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 border-l-2 border-teal bg-teal/5 px-3 py-2 text-ink2 hover:bg-teal/10"
           >
             <Icon name="exp" size={16} className="text-teal-d" />
-            <span className="font-medium text-ink">在经验库中继续搜索</span>
-            <span className="text-caption">查找带有实战上下文的经验条目</span>
+            <span className="font-medium text-ink">{tr('search.searchExperiences')}</span>
+            <span className="text-caption">{tr('search.experienceHint')}</span>
           </Link>
         </>
       )}

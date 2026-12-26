@@ -15,10 +15,12 @@
  * =============================================================================
  */
 'use client';
+import { useUiText } from '../i18n/client';
 import { remoteLinkFragment } from '../lib/remote-link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { resolveSafeNext } from '@agent-chamber/shared';
+import LanguageSelect from '../components/LanguageSelect';
 import { useAuth } from '../components/auth/AuthProvider';
 import { authErrorMessage } from '../lib/auth-api';
 import { resolveDuration } from '../theme/resolve';
@@ -108,6 +110,7 @@ function LoginFeedback({ submitting }: { submitting: boolean }) {
 
 /** Real authentication and accessible DOM own meaning; the spatial scene is a disposable enhancement. */
 export default function LoginPage({ next }: { next: string | null }) {
+  const tr = useUiText();
   const router = useRouter();
   const auth = useAuth();
   const reducedMotion = useReducedMotion();
@@ -122,7 +125,8 @@ export default function LoginPage({ next }: { next: string | null }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Keep the failure, not its translation. Changing the display language must not resubmit.
+  const [error, setError] = useState<{ cause: unknown } | 'changed' | null>(null);
   const [persistenceWarning, setPersistenceWarning] = useState<string | null>(null);
   const target = resolveSafeNext(next);
   const navigation = useRef({ router, target });
@@ -186,16 +190,15 @@ export default function LoginPage({ next }: { next: string | null }) {
       if (!mounted.current) return;
       if (!result) {
         controller.fail();
-        setError('登录已取消或会话已在其他标签页变更，请重新确认后再试。');
+        setError('changed');
         return;
       }
-      if (!result.persisted)
-        setPersistenceWarning('登录已成功，但浏览器无法保存会话；刷新后需要重新登录。');
+      if (!result.persisted) setPersistenceWarning(tr('login.loginNotSaved'));
       controller.succeed();
     } catch (cause) {
       if (!mounted.current) return;
       controller.fail();
-      setError(authErrorMessage(cause));
+      setError({ cause });
     } finally {
       if (requestRef.current === request) requestRef.current = null;
     }
@@ -221,7 +224,7 @@ export default function LoginPage({ next }: { next: string | null }) {
   if (auth.status === 'authenticated' && !attempted.current) {
     return (
       <main className="min-h-dvh grid place-items-center bg-bg">
-        <Loading label="会话已验证，正在进入工作台" />
+        <Loading label={tr('login.sessionReady')} />
       </main>
     );
   }
@@ -234,6 +237,11 @@ export default function LoginPage({ next }: { next: string | null }) {
       data-login-success={successVisible ? (animateSuccess ? 'motion' : 'static') : undefined}
     >
       <LoginSpaceScene celebrate={animateSuccess} />
+      {formInteractive && (
+        <div className="absolute top-3 right-4 z-20 sm:top-5 sm:right-6">
+          <LanguageSelect />
+        </div>
+      )}
 
       {successVisible && (
         <>
@@ -248,7 +256,7 @@ export default function LoginPage({ next }: { next: string | null }) {
             }
           >
             {!animateSuccess && <Logo size={80} />}
-            登录成功，正在进入工作台。
+            {tr('login.loginSuccess')}
           </div>
           {persistenceWarning && (
             <p
@@ -267,9 +275,9 @@ export default function LoginPage({ next }: { next: string | null }) {
             variant="ghost"
             size="sm"
             onClick={() => timelineRef.current?.skip()}
-            aria-label="跳过成功动画"
+            aria-label={tr('login.skipSuccess')}
           >
-            跳过动画
+            {tr('login.skip')}
           </Button>
         </div>
       )}
@@ -348,7 +356,7 @@ export default function LoginPage({ next }: { next: string | null }) {
               aria-hidden="true"
               className="h-px flex-1 bg-linear-to-r from-transparent to-teal/70"
             />
-            <span className="pl-[0.15em]">人与智能体的协作空间</span>
+            <span className="pl-[0.15em]">{tr('login.tagline')}</span>
             <span
               aria-hidden="true"
               className="h-px flex-1 bg-linear-to-l from-transparent to-teal/70"
@@ -371,7 +379,7 @@ export default function LoginPage({ next }: { next: string | null }) {
                 'border-line shadow-[inset_0_1px_0_var(--color-strong),0_10px_24px_-20px_var(--color-lift-shadow)]',
                 phase === 'error' && 'login-panel-error border-rose',
               )}
-              aria-label="账号登录"
+              aria-label={tr('login.signInHeading')}
             >
               {!successVisible && <LoginFeedback submitting={phase === 'submitting'} />}
               <div className="login-form-transition">
@@ -395,7 +403,7 @@ export default function LoginPage({ next }: { next: string | null }) {
                 >
                   <fieldset disabled={!formInteractive} className="contents">
                     <div className="space-y-5">
-                      <Field label="邮箱">
+                      <Field label={tr('common.email')}>
                         <Input
                           name="email"
                           type="email"
@@ -411,7 +419,7 @@ export default function LoginPage({ next }: { next: string | null }) {
                           error={Boolean(error)}
                         />
                       </Field>
-                      <Field label="密码">
+                      <Field label={tr('login.password')}>
                         <Input
                           name="password"
                           type={showPassword ? 'text' : 'password'}
@@ -420,7 +428,7 @@ export default function LoginPage({ next }: { next: string | null }) {
                           value={password}
                           onChange={(event) => setPassword(event.target.value)}
                           icon="lock"
-                          placeholder="请输入密码"
+                          placeholder={tr('login.enterPassword')}
                           className="text-step-15"
                           wrapperClassName="login-entry min-h-11"
                           error={Boolean(error)}
@@ -428,7 +436,9 @@ export default function LoginPage({ next }: { next: string | null }) {
                             <IconButton
                               className="border-transparent hover:border-transparent"
                               name={showPassword ? 'eye-off' : 'eye'}
-                              aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                              aria-label={
+                                showPassword ? tr('login.hidePassword') : tr('login.showPassword')
+                              }
                               aria-pressed={showPassword}
                               onClick={() => setShowPassword((visible) => !visible)}
                             />
@@ -443,15 +453,15 @@ export default function LoginPage({ next }: { next: string | null }) {
                       icon="arrow"
                       className="login-submit mt-6 w-full active:scale-[.985] [&>span]:min-h-[46px] [&>span]:py-0 [&>span]:text-step-15"
                       loading={phase === 'submitting' || successVisible}
-                      loadingLabel="正在登录"
+                      loadingLabel={tr('login.signingIn')}
                     >
-                      登录
+                      {tr('login.signIn')}
                     </Button>
                   </fieldset>
                 </form>
                 {phase === 'submitting' && (
                   <p role="status" className="sr-only">
-                    正在向 Chamber 验证凭据，请勿重复提交。
+                    {tr('login.checkingCredentials')}
                   </p>
                 )}
                 {error && (
@@ -464,13 +474,17 @@ export default function LoginPage({ next }: { next: string | null }) {
                   >
                     <div className="flex items-center gap-2 text-body-small text-rose">
                       <Icon name="alert" size={14} />
-                      登录失败
+                      {tr('login.signInFailed')}
                     </div>
-                    <p className="text-body-small text-ink2 mt-2">{error}</p>
+                    <p className="text-body-small text-ink2 mt-2">
+                      {error === 'changed'
+                        ? tr('login.loginChanged')
+                        : authErrorMessage(error.cause)}
+                    </p>
                   </div>
                 )}
                 <p className="mt-5 text-center text-body-small text-ink2">
-                  如需开通账号，请联系管理员。
+                  {tr('login.requestAccount')}
                 </p>
               </div>
             </section>

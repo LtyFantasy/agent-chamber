@@ -3,6 +3,8 @@
  * 编辑人类账号的设备发现范围。目录只提供可排除的项目，不授予会话操作或 Agent 权限。
  * 与 remote-api、use-remote 和 tests/remote.test.tsx 同步维护。
  */
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useState } from 'react';
 import {
   discoveryHarnesses,
@@ -49,7 +51,7 @@ function knownProjects(discovery: Discovery) {
     if (projectId) projects.set(projectId.toLowerCase(), label);
   }
   for (const id of discovery.excludedProjects)
-    if (!projects.has(id)) projects.set(id, '暂未上报的项目');
+    if (!projects.has(id)) projects.set(id, uiText('remote.unreportedProjects'));
   return projects;
 }
 
@@ -68,6 +70,7 @@ export function DiscoveryEditor({
   save: (policy: DiscoveryPolicy) => void;
   back: () => void;
 }) {
+  const tr = useUiText();
   // 编辑期间保留原 revision。若另一端已改动，禁止用新版本号提交旧选择。
   const [revision] = useState(discovery.revision);
   const [mode, setMode] = useState(discovery.mode);
@@ -91,26 +94,26 @@ export function DiscoveryEditor({
   return (
     <>
       {discovery.hasSelection && (
-        <Field label="发现方式">
+        <Field label={tr('remote.discoveryMode')}>
           <Select
             disabled={disabled}
             value={mode}
             onChange={(e) => setMode(e.target.value === 'selected' ? 'selected' : 'all')}
           >
-            <option value="selected">仅最初授权的客户端和目录</option>
-            <option value="all">自动发现所有项目</option>
+            <option value="selected">{tr('remote.originalClientsAndFolders')}</option>
+            <option value="all">{tr('remote.discoverAllProjects')}</option>
           </Select>
         </Field>
       )}
       {!all ? (
-        <p>只同步配对时指定的工作区。切换到自动发现后可按客户端和项目设置例外。</p>
+        <p>{tr('remote.fixedDiscoveryHint')}</p>
       ) : (
         <>
           <p className={discovery.mode === 'selected' ? 'border-l-2 border-amber pl-3' : undefined}>
-            自动发现已开启客户端的所有项目，包括以后新建的项目。
+            {tr('remote.allProjectsHint')}
           </p>
           <section className="space-y-2">
-            <h3 className="text-ink font-medium">客户端</h3>
+            <h3 className="text-ink font-medium">{tr('remote.clients')}</h3>
             {discoveryHarnesses.map((id) => (
               <Toggle
                 key={id}
@@ -122,29 +125,27 @@ export function DiscoveryEditor({
               />
             ))}
             {!clients.includes('claude-code') && (
-              <p className="text-mute-strong">
-                连接器会为当前用户配置 Claude Code hooks。关闭后停止接入并移除连接器添加的配置。
-              </p>
+              <p className="text-mute-strong">{tr('remote.claudeHookToggle')}</p>
             )}
             {clients.length === discoveryHarnesses.length && (
-              <p className="border-l-2 border-amber pl-3">
-                全部客户端已关闭，此设备的会话将不可见。
-              </p>
+              <p className="border-l-2 border-amber pl-3">{tr('remote.allClientsOff')}</p>
             )}
           </section>
           <section className="border-t border-line pt-3 space-y-2">
-            <h3 className="text-ink font-medium">项目 · 已排除 {excluded.length} 个</h3>
+            <h3 className="text-ink font-medium">
+              {tr('remote.projectsExcluded', { value: excluded.length })}
+            </h3>
             {!projects.size ? (
-              <p>设备上报项目后，可在这里逐个排除。</p>
+              <p>{tr('remote.excludeWhenReported')}</p>
             ) : (
               <>
-                <p>关闭项目后，所有客户端都会排除这个目录。</p>
+                <p>{tr('remote.projectExclusionHint')}</p>
                 {projects.size > 8 && (
                   <Input
                     type="search"
                     icon="search"
-                    aria-label="查找项目"
-                    placeholder="项目名或标识"
+                    aria-label={tr('remote.findProject')}
+                    placeholder={tr('remote.projectNameOrId')}
                     value={query}
                     onChange={(e) => {
                       setQuery(e.target.value);
@@ -153,7 +154,7 @@ export function DiscoveryEditor({
                   />
                 )}
                 <div className="max-h-60 overflow-y-auto overscroll-contain pr-1">
-                  {!visible.length && <p>没有匹配的项目。</p>}
+                  {!visible.length && <p>{tr('remote.noMatchingProjects')}</p>}
                   {visible.slice(0, limit).map(([id, label]) => (
                     <div key={id} className="flex items-center gap-3 py-1.5">
                       <div className="flex-1 min-w-0">
@@ -172,7 +173,7 @@ export function DiscoveryEditor({
                   ))}
                   {visible.length > limit && (
                     <Button size="sm" onClick={() => setLimit(limit + 30)}>
-                      显示更多项目
+                      {tr('remote.moreProjects')}
                     </Button>
                   )}
                 </div>
@@ -188,20 +189,20 @@ export function DiscoveryEditor({
                 setExcluded([]);
               }}
             >
-              恢复全部客户端和项目
+              {tr('remote.restoreClientsProjects')}
             </Button>
           )}
         </>
       )}
-      <p className="text-mute-strong">排除会话会清除它的草稿并解除 Agent 绑定。云端记录保留。</p>
+      <p className="text-mute-strong">{tr('remote.excludeSessionWarning')}</p>
       {error ? (
         <p role="alert">{error}</p>
       ) : (
-        !busy && stale && <p role="alert">此设备的设置已在别处更改。请返回设备列表重新核对。</p>
+        !busy && stale && <p role="alert">{tr('remote.deviceSettingsConflict')}</p>
       )}
       <div className="sticky -bottom-6 -mx-2 flex flex-wrap justify-end gap-2 border-t border-line bg-paper-raised px-2 py-3">
         <Button disabled={busy} onClick={back}>
-          返回设备
+          {tr('remote.backToDevices')}
         </Button>
         <Button
           variant="primary"
@@ -216,7 +217,7 @@ export function DiscoveryEditor({
             })
           }
         >
-          保存范围
+          {tr('remote.saveScope')}
         </Button>
       </div>
     </>

@@ -67,7 +67,7 @@ it('shows the static role=img fallback on controlled 2D null and cleans global l
   const remove = jest.spyOn(window, 'removeEventListener');
   document.documentElement.style.setProperty('--color-bg', '#f2f4f5');
   const view = render(<ThemeProvider><Background /></ThemeProvider>);
-  const fallback = screen.getByRole('img', { name: 'Animus 静态碎片与连接网格背景' });
+  const fallback = screen.getByRole('img', { name: '几何网格背景' });
   expect(fallback).toBeInTheDocument();
   expect(fallback.querySelector('g[stroke="var(--color-grid)"]')).toHaveAttribute('fill', 'none');
   expect(add).not.toHaveBeenCalledWith('resize', expect.any(Function));

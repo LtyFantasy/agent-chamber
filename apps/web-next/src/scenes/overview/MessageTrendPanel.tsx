@@ -1,5 +1,7 @@
 'use client';
 
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useState } from 'react';
 import {
   MESSAGE_TREND_MAX_OFFSET,
@@ -20,17 +22,28 @@ import {
 } from '../../ui';
 
 const windows = [
-  { id: '7d', label: '近 7 天' },
-  { id: '24h', label: '近 24 小时' },
+  {
+    id: '7d',
+    get label() {
+      return uiText('common.lastWeek');
+    },
+  },
+  {
+    id: '24h',
+    get label() {
+      return uiText('common.lastDay');
+    },
+  },
 ];
 
 function TrendReadings({ data }: { data: DashboardMessageTrend }) {
+  const tr = useUiText();
   const daily = data.window === '7d';
   const format = (value: string) => value.slice(0, daily ? 10 : 16).replace('T', ' ');
   // 日视图列出首末两个自然日；小时视图明确给出排他的右边界，覆盖最后一整小时。
   const period = daily
     ? `${format(data.from)} — ${format(data.buckets[data.buckets.length - 1].start)} UTC`
-    : `${format(data.from)} — ${format(data.to)} UTC（不含终点）`;
+    : tr('overview.utcRange', { value: format(data.from), value2: format(data.to) });
   const points = data.buckets.map(({ start, agent, human }) => ({
     label: `${format(start)} UTC`,
     tick: daily ? start.slice(5, 10) : start.slice(11, 16),
@@ -41,21 +54,21 @@ function TrendReadings({ data }: { data: DashboardMessageTrend }) {
   const agent = data.buckets.reduce((sum, bucket) => sum + bucket.agent, 0);
   const summary = [
     {
-      label: 'Agent 发言',
+      label: tr('overview.agentMessages'),
       value: agent,
       metric: 'agent',
       source: 'SUM(buckets.agent)',
       provenance: 'derived',
     },
     {
-      label: '人类发言',
+      label: tr('overview.humanMessages'),
       value: human,
       metric: 'human',
       source: 'SUM(buckets.human)',
       provenance: 'derived',
     },
     {
-      label: '双方均发言的话题',
+      label: tr('overview.jointTopics'),
       value: data.mixedTopicCount,
       metric: 'mixed',
       source: 'mixedTopicCount',
@@ -66,7 +79,9 @@ function TrendReadings({ data }: { data: DashboardMessageTrend }) {
     <div className="min-w-0">
       <div className="mb-4 flex flex-wrap justify-between gap-2 text-caption text-ink2">
         <span className="mono">{period}</span>
-        {data.offset === 0 && <span>截至 {data.asOf.slice(0, 16).replace('T', ' ')} UTC</span>}
+        {data.offset === 0 && (
+          <span>{tr('overview.asOfUtc', { value: data.asOf.slice(0, 16).replace('T', ' ') })}</span>
+        )}
       </div>
       <div className="grid min-w-0 gap-5 lg:grid-cols-4">
         <div
@@ -78,14 +93,13 @@ function TrendReadings({ data }: { data: DashboardMessageTrend }) {
             <ComparisonChart
               key={data.from}
               points={points}
-              primaryLabel="Agent"
-              secondaryLabel="人类"
-              label="逐时段查看发言数"
-              unit=" 条"
+              primaryLabel={tr('common.agent')}
+              secondaryLabel={tr('common.human')}
+              label={tr('overview.inspectMessages')}
             />
           ) : (
             <p className="grid min-h-28 place-items-center border-y border-line text-body-small text-mute">
-              这个时段没有发言。
+              {tr('overview.noMessages')}
             </p>
           )}
         </div>
@@ -99,7 +113,7 @@ function TrendReadings({ data }: { data: DashboardMessageTrend }) {
                 data-source={`message-trend.${source}`}
                 className="font-display text-title font-light tabular-nums text-ink"
               >
-                {value.toLocaleString('zh-CN')}
+                {value.toLocaleString(uiLocale())}
               </dd>
             </div>
           ))}
@@ -111,6 +125,7 @@ function TrendReadings({ data }: { data: DashboardMessageTrend }) {
 
 /** 这个面板独立切窗、鉴权重试与取消。统计失败时，原有 Overview 快照仍可操作。 */
 export function MessageTrendPanel() {
+  const tr = useUiText();
   const { user } = useAuth();
   const [window, setWindow] = useState<MessageTrendWindow>('7d');
   const [offset, setOffset] = useState(0);
@@ -122,12 +137,11 @@ export function MessageTrendPanel() {
   return (
     <Panel
       role="region"
-      aria-label="话题发言趋势"
-      title="话题发言趋势"
-      code="MESSAGE THROUGHPUT"
+      aria-label={tr('common.topicMessageTrend')}
+      title={tr('common.topicMessageTrend')}
       right={
         <FilterGroup
-          label="趋势窗口"
+          label={tr('overview.trendWindow')}
           items={windows}
           value={window}
           onChange={(id) => {
@@ -137,28 +151,34 @@ export function MessageTrendPanel() {
         />
       }
     >
-      {state.status === 'loading' && <Loading label="正在读取发言趋势" variant="shimmer" />}
+      {state.status === 'loading' && (
+        <Loading label={tr('overview.loadingTrend')} variant="shimmer" />
+      )}
       {state.status === 'error' && (
-        <ErrorState title="发言趋势未取到" description={state.message} onRetry={retry} />
+        <ErrorState
+          title={tr('overview.trendUnavailable')}
+          description={state.message}
+          onRetry={retry}
+        />
       )}
       {state.status === 'ready' && <TrendReadings data={state.data} />}
       <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">
         {offset > 0 && (
           <Button size="sm" variant="ghost" onClick={() => setOffset(0)}>
-            回到当前
+            {tr('overview.present')}
           </Button>
         )}
         <IconButton
           name="back"
-          aria-label="上一时段"
-          title="上一时段"
+          aria-label={tr('overview.previousPeriod')}
+          title={tr('overview.previousPeriod')}
           disabled={offset >= MESSAGE_TREND_MAX_OFFSET}
           onClick={() => setOffset((n) => Math.min(MESSAGE_TREND_MAX_OFFSET, n + 1))}
         />
         <IconButton
           name="arrow"
-          aria-label="下一时段"
-          title="下一时段"
+          aria-label={tr('overview.nextPeriod')}
+          title={tr('overview.nextPeriod')}
           disabled={offset === 0}
           onClick={() => setOffset((n) => Math.max(0, n - 1))}
         />

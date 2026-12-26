@@ -1,3 +1,5 @@
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { withAuthRetry } from '../../lib/auth-retry';
@@ -43,7 +45,7 @@ async function readTaskWindow(
   for (let index = 1; ; index += 1) {
     for (const task of page.items) items.set(task.id, task);
     if (index >= lastPage || !page.hasNext) return { ...page, items: [...items.values()] };
-    if (signal.aborted) throw new HttpError('aborted', '请求已取消。');
+    if (signal.aborted) throw new HttpError('aborted', uiText('common.canceled'));
     page = await read(index + 1);
   }
 }
@@ -58,6 +60,7 @@ export function BoardTaskFeed({
   onOpenTask,
   onAccessDenied,
 }: BoardTaskFeedProps) {
+  const tr = useUiText();
   const columnId = column?.id;
   const { q, status, milestone, label } = filter;
   const { getAccessToken, refreshAccessToken } = useAuth();
@@ -106,15 +109,15 @@ export function BoardTaskFeed({
         }
         const missing = error instanceof HttpError && error.status === 404;
         const message = missing
-          ? '当前任务列表不可用。'
+          ? tr('boards.taskListUnavailable')
           : error instanceof HttpError
             ? error.message
-            : '读取任务失败，请重试。';
+            : tr('boards.taskLoadFailed');
         setResult((previous) => ({
           request,
           revision: refreshRevision,
           data: missing ? undefined : previous?.data,
-          error: replacing && !missing ? `任务列表暂未更新。${message}` : message,
+          error: replacing && !missing ? tr('boards.staleTaskList', { value: message }) : message,
         }));
       },
     );
@@ -136,7 +139,7 @@ export function BoardTaskFeed({
   const pending = result?.request !== request || result.revision !== refreshRevision;
   const data = result?.data;
   const error = pending ? undefined : result?.error;
-  const heading = column?.name ?? '筛选结果';
+  const heading = column?.name ?? tr('boards.filterResults');
   const count = data?.total ?? column?.taskCount;
   return (
     <section
@@ -153,8 +156,8 @@ export function BoardTaskFeed({
             role="img"
             aria-label={
               column.mappedStatus
-                ? `映射状态：${taskStatusLabel(column.mappedStatus)}`
-                : '无映射状态'
+                ? tr('boards.mappedStatus', { value: taskStatusLabel(column.mappedStatus) })
+                : tr('boards.noMappedStatus')
             }
             className={cn('mt-1 size-1.5 shrink-0', statusColor(column.mappedStatus))}
           />
@@ -168,7 +171,7 @@ export function BoardTaskFeed({
         {count !== undefined && (
           <span
             className="mono ml-auto shrink-0 text-caption text-ink2"
-            aria-label={`${count} 项任务`}
+            aria-label={tr('boards.taskCount', { value: count })}
           >
             {String(count).padStart(2, '0')}
           </span>
@@ -176,7 +179,7 @@ export function BoardTaskFeed({
       </header>
       <div
         role={column ? 'region' : undefined}
-        aria-label={column ? `${column.name}任务` : undefined}
+        aria-label={column ? tr('boards.tasksInColumn', { value: column.name }) : undefined}
         tabIndex={column ? 0 : undefined}
         className={cn(
           'min-w-0 px-1 pt-3 pb-2',
@@ -185,7 +188,7 @@ export function BoardTaskFeed({
       >
         {!!data?.items.length && (
           <ul
-            aria-label={column ? undefined : '匹配任务'}
+            aria-label={column ? undefined : tr('boards.matchingTasks')}
             className={cn('grid gap-3', !column && 'sm:grid-cols-2 xl:grid-cols-3')}
           >
             {data.items.map((task) => (
@@ -205,12 +208,12 @@ export function BoardTaskFeed({
           data?.total === 0 &&
           (column ? (
             <p className="border border-dashed border-line2 py-4 text-center text-caption text-ink2">
-              本列暂无任务
+              {tr('boards.emptyColumn')}
             </p>
           ) : (
             <EmptyState
-              title="没有匹配的任务"
-              description="可以使用较短的关键词，或调整筛选条件。"
+              title={tr('boards.noMatchingTasks')}
+              description={tr('boards.searchHint')}
             />
           ))}
         {error && (
@@ -220,19 +223,19 @@ export function BoardTaskFeed({
           >
             <p>{error}</p>
             <Button size="sm" onClick={() => setRequest({ page: data ? request.page : 1 })}>
-              重试
+              {tr('common.retry')}
             </Button>
           </div>
         )}
-        {pending && <Loading variant="dots" className="my-3" label={`正在读取${heading}任务`} />}
+        {pending && <Loading variant="dots" className="my-3" label={tr('boards.loadingColumnTasks', { value: heading })} />}
         {!pending && !error && data?.hasNext && (
           <Button
             size="sm"
             className="mt-3"
-            aria-label={column ? `加载更多${column.name}任务` : '加载更多匹配任务'}
+            aria-label={column ? tr('boards.loadMoreColumnTasks', { value: column.name }) : tr('boards.loadMoreMatchingTasks')}
             onClick={() => setRequest({ page: data.page + 1 })}
           >
-            加载更多
+            {tr('common.loadMore')}
           </Button>
         )}
       </div>

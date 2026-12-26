@@ -15,10 +15,11 @@
  * [关联代码] src/components/ActorPicker.tsx — 唯一消费方；src/lib/entities-api.ts — admin 目录契约。
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const suggestionFields = fieldsFor('操作者候选');
+const suggestionFields = fieldsFor(() => uiText('api.actorOptions'));
 
 /** 每类候选的取数上限：与老 Web 一致（20），够翻一屏且不拖慢键盘搜索。 */
 export const ACTOR_SUGGESTION_LIMIT = 20;
@@ -47,7 +48,7 @@ interface DirectoryItem {
 
 function parseDirectoryItems(payload: unknown, subject: string, hintOf: (raw: Record<string, unknown>) => string): DirectoryItem[] {
   const raw = requireRecord(payload, subject);
-  if (!Array.isArray(raw.items)) throw suggestionFields.invalid(`${subject}.items 不是数组`);
+  if (!Array.isArray(raw.items)) throw suggestionFields.invalid(uiText('common.invalidList', { value: subject }));
   return raw.items.map((item, index) => {
     const record = requireRecord(item, subject, `${subject}.items[${index}] `);
     return {
@@ -61,14 +62,15 @@ function parseDirectoryItems(payload: unknown, subject: string, hintOf: (raw: Re
 /** `/agents` 的读出字段：status 可能缺失（历史行），只做展示，不参与筛选。 */
 function agentHint(raw: Record<string, unknown>): string {
   const status = raw.status;
-  return typeof status === 'string' ? `Agent · ${status}` : 'Agent';
+  const agent = uiText('common.agent');
+  return typeof status === 'string' ? `${agent} · ${status}` : agent;
 }
 
 function humanHint(raw: Record<string, unknown>): string {
   const email = raw.email;
   const role = raw.role;
   const parts = [typeof email === 'string' ? email : null, typeof role === 'string' ? role : null].filter(Boolean);
-  return parts.length > 0 ? parts.join(' · ') : '人类';
+  return parts.length > 0 ? parts.join(' · ') : uiText('common.human');
 }
 
 /**
@@ -106,8 +108,8 @@ export async function searchActors(
       }),
     ]);
     return [
-      ...parseDirectoryItems(humans, '人类目录', humanHint).map((item) => ({ ...item, kind: 'human' as const })),
-      ...parseDirectoryItems(agents, 'Agent 目录', agentHint).map((item) => ({ ...item, kind: 'agent' as const })),
+      ...parseDirectoryItems(humans, uiText('api.people'), humanHint).map((item) => ({ ...item, kind: 'human' as const })),
+      ...parseDirectoryItems(agents, uiText('api.agentDirectory'), agentHint).map((item) => ({ ...item, kind: 'agent' as const })),
     ];
   }
 
@@ -124,6 +126,6 @@ export async function searchActors(
   });
   return [
     ...selfOption,
-    ...parseDirectoryItems(agents, 'Agent 目录', agentHint).map((item) => ({ ...item, kind: 'agent' as const })),
+    ...parseDirectoryItems(agents, uiText('api.agentDirectory'), agentHint).map((item) => ({ ...item, kind: 'agent' as const })),
   ];
 }

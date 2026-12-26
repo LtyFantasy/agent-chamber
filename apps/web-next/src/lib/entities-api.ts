@@ -18,6 +18,7 @@
  *   □ 校验是否仍拒绝「缺字段」而不是回落默认值
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   ADMIN_ENTITY_KINDS,
   ADMIN_ENTITY_KIND_FILTERS,
@@ -41,7 +42,7 @@ export const ADMIN_ENTITIES_PAGE_SIZE = 20;
 /** 角色闭集：直接取 shared 的 UserRole 枚举值，运行期再收窄一次。 */
 const ROLES: readonly string[] = Object.values(UserRole);
 
-const fields = fieldsFor('实体目录');
+const fields = fieldsFor(() => uiText('api.entities'));
 
 /**
  * 人类条目的前端投影：shared 契约不变，只把序列化后的时间收窄成 `string|null`。
@@ -86,12 +87,13 @@ export function isEntityKindFilter(value: string): value is AdminEntityKindFilte
 
 /** 校验单个目录条目；`label` 只用于把失败定位到 `items[3]`。 */
 export function parseEntityRecord(value: unknown, label: string): EntityRecord {
-  const raw = requireRecord(value, '实体目录', `${label} `);
+  const raw = requireRecord(value, uiText('api.entities'), `${label} `);
   const at = (key: string) => `${label}.${key}`;
   const kind = fields.string(raw, 'kind', at('kind')) as AdminEntityKind;
   if (kind === ADMIN_ENTITY_KINDS.HUMAN) {
     const role = fields.string(raw, 'role', at('role'));
-    if (!ROLES.includes(role)) throw fields.invalid(`${at('role')} 不在 admin/editor 闭集内`);
+    if (!ROLES.includes(role))
+      throw fields.invalid(uiText('api.invalidRole', { value: at('role') }));
     return {
       kind,
       id: fields.string(raw, 'id', at('id')),
@@ -126,12 +128,12 @@ export function parseEntityRecord(value: unknown, label: string): EntityRecord {
       messageCount: fields.count(raw, 'messageCount', at('messageCount')),
     };
   }
-  throw fields.invalid(`${at('kind')} 不是 human/agent`);
+  throw fields.invalid(uiText('api.unknownEntityType', { value: at('kind') }));
 }
 
 /** 校验三类计数（Tabs 数据源）；与当前 kind 无关，恒为全量口径。 */
 export function parseKindCounts(value: unknown): AdminEntityKindCounts {
-  const raw = requireRecord(value, '实体目录', 'kindCounts ');
+  const raw = requireRecord(value, uiText('api.entities'), 'kindCounts ');
   return {
     all: fields.count(raw, 'all', 'kindCounts.all'),
     human: fields.count(raw, 'human', 'kindCounts.human'),
@@ -141,9 +143,9 @@ export function parseKindCounts(value: unknown): AdminEntityKindCounts {
 
 /** 校验分页信封（items + 4 个计数 + 2 个布尔 + kindCounts）。 */
 export function parseEntityPage(value: unknown): EntityPage {
-  const raw = requireRecord(value, '实体目录', '分页信封 ');
+  const raw = requireRecord(value, uiText('api.entities'), uiText('api.pagination'));
   const items = raw.items;
-  if (!Array.isArray(items)) throw fields.invalid('items 不是数组');
+  if (!Array.isArray(items)) throw fields.invalid(uiText('common.invalidItems'));
   return {
     items: items.map((item, index) => parseEntityRecord(item, `items[${index}]`)),
     total: fields.count(raw, 'total'),
@@ -193,7 +195,7 @@ export async function fetchEntityDetail(
     await httpRequest({ method: 'GET', path, accessToken, signal }),
     'entity',
   );
-  if (entity.id !== id) throw fields.invalid('详情 ID 与所选实体不符');
+  if (entity.id !== id) throw fields.invalid(uiText('api.entityMismatch'));
   return entity;
 }
 
@@ -216,16 +218,16 @@ export async function fetchAgentActivity(
   const path = `/agents/${encodeURIComponent(id)}/stats?${params}`;
   const raw = requireRecord(
     await httpRequest({ method: 'GET', path, accessToken, signal }),
-    'Agent 消息趋势',
+    uiText('api.agentMessageTrend'),
   );
   if (raw.agentId !== id || !Array.isArray(raw.dailyActivity))
-    throw fields.invalid('Agent 统计与所选实体不符或缺少每日活动');
+    throw fields.invalid(uiText('api.agentStatsMismatch'));
   const counts = new Map<string, number>();
   for (const item of raw.dailyActivity) {
-    const row = requireRecord(item, '每日活动');
+    const row = requireRecord(item, uiText('api.dailyActivity'));
     const date = fields.string(row, 'date');
     if (!days.includes(date) || counts.has(date))
-      throw fields.invalid('每日活动日期重复或超出请求区间');
+      throw fields.invalid(uiText('api.dailyRangeInvalid'));
     counts.set(date, fields.count(row, 'messageCount'));
   }
   return days.map((date) => ({ date, messageCount: counts.get(date) ?? 0 }));

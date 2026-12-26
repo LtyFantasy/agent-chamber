@@ -67,14 +67,14 @@ afterEach(() => jest.useRealTimers());
 
 it('restores semantic URL state with the ledger visible, then swaps to recall results and back without auto POST', async () => {
   renderWorkbench();
-  expect(await screen.findByRole('tablist', { name: 'Memory 账本归属' })).toBeInTheDocument();
+  expect(await screen.findByRole('tablist', { name: '记忆账本归属' })).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: '按需召回，不自动消耗配额' })).toBeNull();
   expect(recallMock).not.toHaveBeenCalled();
   expect(nominationsMock).toHaveBeenCalled();
-  fireEvent.submit(screen.getByRole('search', { name: 'Memory 搜索工具' }));
+  fireEvent.submit(screen.getByRole('search', { name: '记忆搜索工具' }));
   await waitFor(() => expect(recallMock).toHaveBeenCalledTimes(1));
   await screen.findByText(/召回主张/);
-  expect(screen.queryByRole('tablist', { name: 'Memory 账本归属' })).toBeNull();
+  expect(screen.queryByRole('tablist', { name: '记忆账本归属' })).toBeNull();
   const [, projectId, input] = recallMock.mock.calls[0];
   expect(projectId).toBe(PROJECT_ID);
   expect(input).toEqual({
@@ -85,7 +85,7 @@ it('restores semantic URL state with the ledger visible, then swaps to recall re
   expect(input.contextIdentity).not.toContain(input.query);
   expect(screen.queryByText(/排序权重 0/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '返回账本' }));
-  expect(await screen.findByRole('tablist', { name: 'Memory 账本归属' })).toBeInTheDocument();
+  expect(await screen.findByRole('tablist', { name: '记忆账本归属' })).toBeInTheDocument();
   expect(screen.queryByText(/召回主张/)).toBeNull();
 });
 
@@ -94,8 +94,8 @@ it('aborts and discards a late recall when the project changes, without auto-sub
   recallMock.mockReturnValue(pending.promise);
   projectsMock.mockResolvedValue(memoryProjectPage({ items: [memoryProject(), memoryProject({ id: PROJECT_ID_2, name: 'Second', slug: 'second' })], total: 2 }));
   const view = renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
-  fireEvent.submit(screen.getByRole('search', { name: 'Memory 搜索工具' }));
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
+  fireEvent.submit(screen.getByRole('search', { name: '记忆搜索工具' }));
   await waitFor(() => expect(recallMock).toHaveBeenCalledTimes(1));
   const signal = recallMock.mock.calls[0][3];
   currentParams = new URLSearchParams(`project=${PROJECT_ID_2}&q=new+question`);
@@ -110,11 +110,22 @@ it('aborts and discards a late recall when the project changes, without auto-sub
 it('distinguishes all-filtered zero results and preserves the trust frame', async () => {
   recallMock.mockResolvedValue(memoryRecall({ items: [], emptyReason: 'all_filtered', filteredByPermission: true }));
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
-  fireEvent.submit(screen.getByRole('search', { name: 'Memory 搜索工具' }));
-  expect(await screen.findByRole('heading', { name: '匹配内容全部被权限过滤' })).toBeInTheDocument();
-  expect(screen.getByText(/这不是“没有记忆”/)).toBeInTheDocument();
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
+  fireEvent.submit(screen.getByRole('search', { name: '记忆搜索工具' }));
+  expect(await screen.findByRole('heading', { name: '匹配内容均未显示' })).toBeInTheDocument();
+  expect(screen.getByText(/必要时申请权限/)).toBeInTheDocument();
+  expect(screen.queryByText(/群摘要/)).toBeNull();
   expect(screen.getByText('recall_test_1', { exact: false })).toBeInTheDocument();
+});
+
+it('explains unmapped hits without asking for source permissions', async () => {
+  recallMock.mockResolvedValue(memoryRecall({ items: [], emptyReason: 'all_filtered', engineDataSuspect: true }));
+  renderWorkbench();
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
+  fireEvent.submit(screen.getByRole('search', { name: '记忆搜索工具' }));
+  expect(await screen.findByText(/引擎自动生成的群摘要/)).toBeInTheDocument();
+  expect(screen.getByText(/回到账本查看提名状态/)).toBeInTheDocument();
+  expect(screen.queryByText(/申请权限|因来源权限被过滤/)).toBeNull();
 });
 
 it('keeps successful aggregate routes visible with per-route failure, real counts and the 100-row cap', async () => {
@@ -148,22 +159,22 @@ it('validates the engine triple and preserves every draft field after a failed c
   targetsMock.mockResolvedValue([{ id: TOPIC_ID, label: 'Readable topic' }]);
   createMock.mockRejectedValue(new HttpError('network', 'offline'));
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'Draft project' } });
-  fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'draft-project' } });
+  fireEvent.change(screen.getByLabelText('短标识'), { target: { value: 'draft-project' } });
   fireEvent.change(screen.getByLabelText('引擎'), { target: { value: 'hument' } });
   fireEvent.click(screen.getByText('已有引擎绑定三键'));
-  fireEvent.change(screen.getByLabelText('Workspace ID'), { target: { value: 'workspace-only' } });
+  fireEvent.change(screen.getByLabelText('工作区 ID'), { target: { value: 'workspace-only' } });
   expect(screen.getByRole('button', { name: '创建项目' })).toBeDisabled();
   expect(screen.getByText(/三键必须全部填写或全部留空/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('引擎'), { target: { value: 'none' } });
   fireEvent.change(await screen.findByLabelText('可读目标'), { target: { value: TOPIC_ID } });
   fireEvent.click(screen.getByRole('button', { name: '添加绑定' }));
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
   expect(await screen.findByText(/草稿已保留/)).toBeInTheDocument();
   expect(screen.getByLabelText('项目名称')).toHaveValue('Draft project');
-  expect(screen.getByLabelText('Slug')).toHaveValue('draft-project');
+  expect(screen.getByLabelText('短标识')).toHaveValue('draft-project');
   expect(screen.getAllByText('Readable topic').length).toBeGreaterThan(0);
   expect(createMock).toHaveBeenCalledTimes(1);
 });
@@ -174,13 +185,13 @@ it('refreshes the project list before selecting a successfully created project',
   createMock.mockResolvedValue(created);
   projectsMock.mockResolvedValueOnce(memoryProjectPage()).mockResolvedValueOnce(memoryProjectPage({ items: [memoryProject(), created], total: 2 }));
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'Created' } });
-  fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'created' } });
+  fireEvent.change(screen.getByLabelText('短标识'), { target: { value: 'created' } });
   fireEvent.change(await screen.findByLabelText('可读目标'), { target: { value: TOPIC_ID } });
   fireEvent.click(screen.getByRole('button', { name: '添加绑定' }));
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
   await waitFor(() => expect(mockPush).toHaveBeenCalledWith(expect.stringContaining(`project=${PROJECT_ID_2}`), { scroll: false }));
   expect(projectsMock).toHaveBeenCalledTimes(2);
   expect(createMock).toHaveBeenCalledWith('token', {
@@ -196,13 +207,13 @@ it('does not let default-first restoration race the selection of a project creat
   targetsMock.mockResolvedValue([{ id: TOPIC_ID, label: 'Readable topic' }]);
   createMock.mockResolvedValue(created);
   renderWorkbench();
-  expect(await screen.findByRole('heading', { name: '还没有 Memory 项目' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: '还没有记忆项目' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'First created' } });
-  fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'first-created' } });
+  fireEvent.change(screen.getByLabelText('短标识'), { target: { value: 'first-created' } });
   fireEvent.change(await screen.findByLabelText('可读目标'), { target: { value: TOPIC_ID } });
   fireEvent.click(screen.getByRole('button', { name: '添加绑定' }));
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
   await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`/memory?project=${PROJECT_ID_2}`, { scroll: false }));
   expect(mockReplace).not.toHaveBeenCalled();
 });
@@ -212,7 +223,7 @@ it('keeps the ledger dominant when semantic recall is disabled by the engine', a
     engine: 'none', engineAvailability: { engine: 'none', available: false, reason: 'project_engine_unbound' },
   })] }));
   renderWorkbench();
-  expect(await screen.findByRole('tablist', { name: 'Memory 账本归属' })).toBeInTheDocument();
+  expect(await screen.findByRole('tablist', { name: '记忆账本归属' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '召回' })).toBeDisabled();
   expect(screen.getByText(/引擎不可用，账本仍可阅读/)).toBeInTheDocument();
   expect(screen.queryByRole('heading', { name: '按需召回，不自动消耗配额' })).toBeNull();
@@ -253,9 +264,9 @@ it('queries active nomination routes and defensively excludes withdrawn+failed r
 
 it('debounces trimmed URL writes for 300ms, preserves a trailing-space draft and never auto-recalls', async () => {
   const view = renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   jest.useFakeTimers();
-  const input = screen.getByRole('searchbox', { name: '搜索 Memory' });
+  const input = screen.getByRole('searchbox', { name: '搜索记忆' });
   fireEvent.change(input, { target: { value: 'owner ruling ' } });
   act(() => jest.advanceTimersByTime(500));
   expect(mockReplace).not.toHaveBeenCalled();
@@ -287,7 +298,7 @@ it('keeps project details collapsed and labels a none engine as a local ledger',
     engine: 'none', engineAvailability: { engine: 'none', available: false, reason: 'project_engine_unbound' },
   })] }));
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   expect(screen.getByTestId('memory-project-disclosure')).not.toHaveAttribute('open');
   expect(screen.getByText('本地账本')).toBeInTheDocument();
   expect(screen.queryByText('引擎降级')).toBeNull();
@@ -305,19 +316,19 @@ it('recognizes common secret shapes while allowing ordinary ref-* credential ref
 it('blocks a secret-looking credential before create and reports the field error', async () => {
   targetsMock.mockResolvedValue([{ id: TOPIC_ID, label: 'Readable topic' }]);
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'Secret guard' } });
-  fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'secret-guard' } });
+  fireEvent.change(screen.getByLabelText('短标识'), { target: { value: 'secret-guard' } });
   fireEvent.change(screen.getByLabelText('引擎'), { target: { value: 'hument' } });
   fireEvent.click(screen.getByText('已有引擎绑定三键'));
-  fireEvent.change(screen.getByLabelText('Workspace ID'), { target: { value: 'workspace' } });
-  fireEvent.change(screen.getByLabelText('Actor ID'), { target: { value: 'actor' } });
-  fireEvent.change(screen.getByLabelText('Credential Ref'), { target: { value: 'sk-do-not-send' } });
+  fireEvent.change(screen.getByLabelText('工作区 ID'), { target: { value: 'workspace' } });
+  fireEvent.change(screen.getByLabelText('操作者 ID'), { target: { value: 'actor' } });
+  fireEvent.change(screen.getByLabelText('凭据引用'), { target: { value: 'sk-do-not-send' } });
   fireEvent.change(await screen.findByLabelText('可读目标'), { target: { value: TOPIC_ID } });
   fireEvent.click(screen.getByRole('button', { name: '添加绑定' }));
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
-  expect(await screen.findByText('Credential Ref 看起来是真实密钥，已阻止提交。请改用 ref-* 等非机密引用名。')).toBeInTheDocument();
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
+  expect(await screen.findByText('内容疑似密钥，已阻止提交。请改填 ref-* 等凭据引用。')).toBeInTheDocument();
   expect(createMock).not.toHaveBeenCalled();
 });
 
@@ -326,18 +337,18 @@ it('sends an exact Hument triple payload, sanitizes failures and preserves every
   targetsMock.mockResolvedValue([{ id: TOPIC_ID, label: 'Readable topic' }]);
   createMock.mockRejectedValue(new HttpError('http', secretFailure, 500));
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'Hument draft' } });
-  fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'hument-draft' } });
+  fireEvent.change(screen.getByLabelText('短标识'), { target: { value: 'hument-draft' } });
   fireEvent.change(screen.getByLabelText('引擎'), { target: { value: 'hument' } });
   fireEvent.click(screen.getByText('已有引擎绑定三键'));
-  fireEvent.change(screen.getByLabelText('Workspace ID'), { target: { value: 'workspace-1' } });
-  fireEvent.change(screen.getByLabelText('Actor ID'), { target: { value: 'actor-1' } });
-  fireEvent.change(screen.getByLabelText('Credential Ref'), { target: { value: 'ref-safe-production' } });
+  fireEvent.change(screen.getByLabelText('工作区 ID'), { target: { value: 'workspace-1' } });
+  fireEvent.change(screen.getByLabelText('操作者 ID'), { target: { value: 'actor-1' } });
+  fireEvent.change(screen.getByLabelText('凭据引用'), { target: { value: 'ref-safe-production' } });
   fireEvent.change(await screen.findByLabelText('可读目标'), { target: { value: TOPIC_ID } });
   fireEvent.click(screen.getByRole('button', { name: '添加绑定' }));
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
   expect(await screen.findByText(/服务暂时无法完成创建/)).toBeInTheDocument();
   expect(screen.queryByText(new RegExp(secretFailure))).toBeNull();
   expect(createMock).toHaveBeenCalledWith('token', {
@@ -345,11 +356,11 @@ it('sends an exact Hument triple payload, sanitizes failures and preserves every
     engineWorkspaceId: 'workspace-1', engineActorId: 'actor-1', engineCredentialRef: 'ref-safe-production',
   }, expect.any(AbortSignal));
   expect(screen.getByLabelText('项目名称')).toHaveValue('Hument draft');
-  expect(screen.getByLabelText('Slug')).toHaveValue('hument-draft');
+  expect(screen.getByLabelText('短标识')).toHaveValue('hument-draft');
   expect(screen.getByLabelText('引擎')).toHaveValue('hument');
-  expect(screen.getByLabelText('Workspace ID')).toHaveValue('workspace-1');
-  expect(screen.getByLabelText('Actor ID')).toHaveValue('actor-1');
-  expect(screen.getByLabelText('Credential Ref')).toHaveValue('ref-safe-production');
+  expect(screen.getByLabelText('工作区 ID')).toHaveValue('workspace-1');
+  expect(screen.getByLabelText('操作者 ID')).toHaveValue('actor-1');
+  expect(screen.getByLabelText('凭据引用')).toHaveValue('ref-safe-production');
   expect(screen.getByRole('button', { name: '移除绑定 Readable topic' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
   expect(await screen.findByTestId('memory-draft-close-confirmation')).toBeInTheDocument();
@@ -370,7 +381,7 @@ it('keeps governance-only workbench rows free of full content and disables recal
   expect(document.body.textContent).not.toContain('SECRET CONTENT');
   expect(screen.getAllByRole('link', { name: '查看账本元数据' })[0]).toHaveClass('min-h-11', 'inline-flex');
   expect(screen.getByRole('button', { name: '召回' })).toBeDisabled();
-  fireEvent.submit(screen.getByRole('search', { name: 'Memory 搜索工具' }));
+  fireEvent.submit(screen.getByRole('search', { name: '记忆搜索工具' }));
   expect(recallMock).not.toHaveBeenCalled();
 });
 
@@ -378,8 +389,8 @@ it('blocks duplicate Enter synchronously without aborting the first recall', asy
   const pending = deferred<Awaited<ReturnType<typeof recallMemory>>>();
   recallMock.mockReturnValue(pending.promise);
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
-  const input = screen.getByRole('searchbox', { name: '搜索 Memory' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
+  const input = screen.getByRole('searchbox', { name: '搜索记忆' });
   fireEvent.keyDown(input, { key: 'Enter' });
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(recallMock).toHaveBeenCalledTimes(1);
@@ -390,8 +401,8 @@ it.each(['success', 'failure'] as const)('returning to the ledger aborts and ign
   const pending = deferred<Awaited<ReturnType<typeof recallMemory>>>();
   recallMock.mockReturnValue(pending.promise);
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
-  fireEvent.keyDown(screen.getByRole('searchbox', { name: '搜索 Memory' }), { key: 'Enter' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
+  fireEvent.keyDown(screen.getByRole('searchbox', { name: '搜索记忆' }), { key: 'Enter' });
   const signal = recallMock.mock.calls[0][3];
   fireEvent.click(screen.getByRole('button', { name: '返回账本' }));
   expect(signal.aborted).toBe(true);
@@ -401,7 +412,7 @@ it.each(['success', 'failure'] as const)('returning to the ledger aborts and ign
   });
   expect(screen.queryByText(/LATE RESULT/)).toBeNull();
   expect(screen.queryByText('本次召回未完成')).toBeNull();
-  expect(await screen.findByRole('tablist', { name: 'Memory 账本归属' })).toBeInTheDocument();
+  expect(await screen.findByRole('tablist', { name: '记忆账本归属' })).toBeInTheDocument();
 });
 
 it('allows a changed draft to supersede the first request and ignores its later response', async () => {
@@ -409,8 +420,8 @@ it('allows a changed draft to supersede the first request and ignores its later 
   const second = deferred<Awaited<ReturnType<typeof recallMemory>>>();
   recallMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
-  const input = screen.getByRole('searchbox', { name: '搜索 Memory' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
+  const input = screen.getByRole('searchbox', { name: '搜索记忆' });
   fireEvent.keyDown(input, { key: 'Enter' });
   fireEvent.change(input, { target: { value: 'second query' } });
   fireEvent.keyDown(input, { key: 'Enter' });
@@ -429,8 +440,8 @@ it('allows a changed draft to supersede the first request and ignores its later 
 
 it('uses readable recall titles/body, folded diagnostics and sources, and focuses the ready heading', async () => {
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
-  fireEvent.submit(screen.getByRole('search', { name: 'Memory 搜索工具' }));
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
+  fireEvent.submit(screen.getByRole('search', { name: '记忆搜索工具' }));
   const resultHeading = await screen.findByRole('heading', { name: '召回结果' });
   await waitFor(() => expect(resultHeading).toHaveFocus());
   expect(screen.getByRole('heading', { name: '召回主张' })).toHaveClass('text-subtitle', 'tracking-normal');
@@ -531,22 +542,22 @@ it('requires inline confirmation before auto-registering Hument and invalidates 
   targetsMock.mockResolvedValue([{ id: TOPIC_ID, label: 'Readable topic' }]);
   createMock.mockResolvedValue(created);
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   expect(screen.getByLabelText('引擎')).toHaveValue('none');
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'Auto Hument' } });
-  fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'auto-hument' } });
+  fireEvent.change(screen.getByLabelText('短标识'), { target: { value: 'auto-hument' } });
   fireEvent.change(await screen.findByLabelText('可读目标'), { target: { value: TOPIC_ID } });
   fireEvent.click(screen.getByRole('button', { name: '添加绑定' }));
   fireEvent.change(screen.getByLabelText('引擎'), { target: { value: 'hument' } });
   const submit = screen.getByRole('button', { name: '创建项目并注册 Hument 工作区' });
   expect(submit).toBeInTheDocument();
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
   expect(await screen.findByTestId('memory-registration-confirmation')).toBeInTheDocument();
   expect(createMock).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: 'Auto Hument edited' } });
   await waitFor(() => expect(screen.queryByTestId('memory-registration-confirmation')).toBeNull());
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
   const confirmRegistration = await screen.findByRole('button', { name: '确认注册并创建' });
   fireEvent.click(confirmRegistration);
   await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
@@ -554,7 +565,7 @@ it('requires inline confirmation before auto-registering Hument and invalidates 
 
 it('uses the same dirty-close confirmation for X and cancel', async () => {
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'Dirty' } });
   fireEvent.click(screen.getByRole('button', { name: '关闭对话框' }));
@@ -573,13 +584,13 @@ it('keeps a pending dialog open with visible close feedback', async () => {
   createMock.mockReturnValue(pending.promise);
   projectsMock.mockResolvedValueOnce(memoryProjectPage()).mockResolvedValueOnce(memoryProjectPage({ items: [memoryProject(), created], total: 2 }));
   renderWorkbench();
-  await screen.findByRole('tablist', { name: 'Memory 账本归属' });
+  await screen.findByRole('tablist', { name: '记忆账本归属' });
   fireEvent.click(screen.getByRole('button', { name: '新建项目' }));
   fireEvent.change(await screen.findByLabelText('项目名称'), { target: { value: 'Pending' } });
-  fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'pending' } });
+  fireEvent.change(screen.getByLabelText('短标识'), { target: { value: 'pending' } });
   fireEvent.change(await screen.findByLabelText('可读目标'), { target: { value: TOPIC_ID } });
   fireEvent.click(screen.getByRole('button', { name: '添加绑定' }));
-  fireEvent.submit(screen.getByRole('form', { name: '创建 Memory 项目' }));
+  fireEvent.submit(screen.getByRole('form', { name: '创建记忆项目' }));
   fireEvent.click(screen.getByRole('button', { name: '取消' }));
   expect(await screen.findByText(/创建仍在处理中，暂时不能关闭/)).toBeInTheDocument();
   expect(screen.getByRole('dialog')).toBeInTheDocument();

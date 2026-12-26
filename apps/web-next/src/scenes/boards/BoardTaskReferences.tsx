@@ -1,5 +1,7 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
@@ -28,7 +30,7 @@ export function useTaskReferencePage<T>(ids: readonly string[], read: ReferenceR
   const readPage = useCallback(
     async (token: string, signal: AbortSignal): Promise<TaskReferenceRows<T>> => {
       const responses = await Promise.allSettled(pageIds.map((id) => read(token, id, signal)));
-      if (signal.aborted) throw new HttpError('aborted', '请求已取消');
+      if (signal.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
       const entries = responses.map((response, index) => {
         if (response.status === 'fulfilled') {
           return [pageIds[index], { value: response.value, failed: false }] as const;
@@ -57,14 +59,15 @@ export function TaskReferencePager({
   pageCount: number;
   setPage: (page: number) => void;
 }) {
+  const tr = useUiText();
   if (pageCount <= 1) return null;
   return (
-    <nav aria-label={`${label}分页`} className="flex flex-wrap items-center justify-end gap-2">
+    <nav aria-label={tr('boards.referencePagination', { value: label })} className="flex flex-wrap items-center justify-end gap-2">
       <span className="mono text-caption">
         {page} / {pageCount}
       </span>
       <Button variant="ghost" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>
-        上一组
+        {tr('boards.previousGroup')}
       </Button>
       <Button
         variant="ghost"
@@ -72,24 +75,26 @@ export function TaskReferencePager({
         disabled={page >= pageCount}
         onClick={() => setPage(page + 1)}
       >
-        下一组
+        {tr('boards.nextGroup')}
       </Button>
     </nav>
   );
 }
 
 export function TaskReferenceRetry({ label, retry }: { label: string; retry: () => void }) {
+  const tr = useUiText();
   return (
     <div role="alert" className="flex flex-wrap items-center gap-x-1 text-caption text-ink2">
-      <span>{label}暂不可用。</span>
+      <span>{tr('boards.referenceUnavailable', { value: label })}</span>
       <Button variant="ghost" size="sm" onClick={retry}>
-        重试
+        {tr('common.retry')}
       </Button>
     </div>
   );
 }
 
 function TaskTopicLink({ id, guard }: { id: string; guard: ExitGuard }) {
+  const tr = useUiText();
   const router = useRouter();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readBoardTaskTopic(token, id, signal),
@@ -97,12 +102,12 @@ function TaskTopicLink({ id, guard }: { id: string; guard: ExitGuard }) {
   );
   const { state, retry } = useAuthenticatedRead(read);
   return (
-    <section className="min-w-0 space-y-1" aria-label="关联话题">
-      <h4 className="label text-caption text-ink">关联话题</h4>
+    <section className="min-w-0 space-y-1" aria-label={tr('common.relatedTopic')}>
+      <h4 className="label text-caption text-ink">{tr('common.relatedTopic')}</h4>
       {state.status === 'loading' ? (
-        <Loading variant="dots" label="正在读取关联话题" />
+        <Loading variant="dots" label={tr('boards.loadingLinkedTopics')} />
       ) : state.status === 'error' ? (
-        <TaskReferenceRetry label="关联话题" retry={retry} />
+        <TaskReferenceRetry label={tr('common.relatedTopic')} retry={retry} />
       ) : state.data ? (
         <Link
           prefetch={false}
@@ -125,13 +130,14 @@ function TaskTopicLink({ id, guard }: { id: string; guard: ExitGuard }) {
           <Icon name="arrow" size={14} className="shrink-0" />
         </Link>
       ) : (
-        <p className="text-caption">此话题无法查看。</p>
+        <p className="text-caption">{tr('boards.topicHidden')}</p>
       )}
     </section>
   );
 }
 
 function TaskDocumentPreview({ id, close }: { id: string; close: () => void }) {
+  const tr = useUiText();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readBoardTaskDocumentPreview(token, id, signal),
     [id],
@@ -139,10 +145,10 @@ function TaskDocumentPreview({ id, close }: { id: string; close: () => void }) {
   const { state, retry } = useAuthenticatedRead(read);
   const doc = state.status === 'ready' ? state.data : null;
   return (
-    <Modal open onClose={close} title="文档预览">
-      {state.status === 'loading' && <Loading variant="dots" label="正在读取文档预览" />}
-      {state.status === 'error' && <TaskReferenceRetry label="文档预览" retry={retry} />}
-      {state.status === 'ready' && !doc && <p>此文档无法查看。</p>}
+    <Modal open onClose={close} title={tr('boards.documentPreview')}>
+      {state.status === 'loading' && <Loading variant="dots" label={tr('boards.loadingPreview')} />}
+      {state.status === 'error' && <TaskReferenceRetry label={tr('boards.documentPreview')} retry={retry} />}
+      {state.status === 'ready' && !doc && <p>{tr('boards.documentHidden')}</p>}
       {doc && (
         <article className="min-w-0 space-y-3 text-body-small text-ink2 [overflow-wrap:anywhere]">
           <header>
@@ -150,11 +156,11 @@ function TaskDocumentPreview({ id, close }: { id: string; close: () => void }) {
             <p className="mono text-caption">{doc.path}</p>
           </header>
           {doc.mode === 'full' ? (
-            <Suspense fallback={<Loading variant="dots" label="正在显示文档" />}>
+            <Suspense fallback={<Loading variant="dots" label={tr('boards.displayingDocument')} />}>
               <BoardTaskDescription>{doc.content}</BoardTaskDescription>
             </Suspense>
           ) : (
-            <section className="space-y-2" aria-label="文档大纲">
+            <section className="space-y-2" aria-label={tr('boards.documentOutline')}>
               {doc.summary && <p className="whitespace-pre-wrap">{doc.summary}</p>}
               {doc.headings.some((item) => item.heading) ? (
                 <ul className="list-disc space-y-1 pl-5">
@@ -163,7 +169,7 @@ function TaskDocumentPreview({ id, close }: { id: string; close: () => void }) {
                   )}
                 </ul>
               ) : (
-                <p className="text-caption">暂无可预览的大纲。</p>
+                <p className="text-caption">{tr('boards.noOutline')}</p>
               )}
             </section>
           )}
@@ -174,15 +180,16 @@ function TaskDocumentPreview({ id, close }: { id: string; close: () => void }) {
 }
 
 function TaskDocumentLinks({ ids }: { ids: string[] }) {
+  const tr = useUiText();
   const { pageIds, state, retry, ...pager } = useTaskReferencePage(ids, readBoardTaskDocument);
   const [preview, setPreview] = useState<string | null>(null);
   const documents = state.status === 'ready' ? state.data : null;
   const failed =
     state.status === 'error' || [...(documents?.values() ?? [])].some((doc) => doc.failed);
   return (
-    <section className="min-w-0 space-y-1" aria-label="关联文档">
-      <h4 className="label text-caption text-ink">关联文档</h4>
-      {state.status === 'loading' && <Loading variant="dots" label="正在读取关联文档" />}
+    <section className="min-w-0 space-y-1" aria-label={tr('boards.linkedDocs')}>
+      <h4 className="label text-caption text-ink">{tr('boards.linkedDocs')}</h4>
+      {state.status === 'loading' && <Loading variant="dots" label={tr('boards.loadingLinkedDocs')} />}
       {documents && (
         <ul className="divide-y divide-line">
           {pageIds.map((id) => {
@@ -206,7 +213,7 @@ function TaskDocumentLinks({ ids }: { ids: string[] }) {
                   </Button>
                 ) : (
                   <span className="text-caption">
-                    {entry?.failed ? '读取文档失败' : '此文档无法查看'}
+                    {entry?.failed ? tr('boards.documentLoadFailed') : tr('boards.cannotViewDocument')}
                   </span>
                 )}
               </li>
@@ -214,8 +221,8 @@ function TaskDocumentLinks({ ids }: { ids: string[] }) {
           })}
         </ul>
       )}
-      {failed && <TaskReferenceRetry label="关联文档" retry={retry} />}
-      <TaskReferencePager label="关联文档" {...pager} />
+      {failed && <TaskReferenceRetry label={tr('boards.linkedDocs')} retry={retry} />}
+      <TaskReferencePager label={tr('boards.linkedDocs')} {...pager} />
       {preview && <TaskDocumentPreview id={preview} close={() => setPreview(null)} />}
     </section>
   );

@@ -1,5 +1,7 @@
 'use client';
 
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useCallback, useState } from 'react';
 import type { MemoryFormationState, MemoryNominationStatus } from '@agent-chamber/shared';
@@ -30,34 +32,34 @@ import { Button, EmptyState, ErrorState, FilterGroup, Loading, Tabs, Tag } from 
 
 interface AggregateRoute {
   id: string;
-  label: string;
-  filter: { status?: MemoryNominationStatus; formationState?: MemoryFormationState };
+  filter: { status: MemoryNominationStatus; formationState?: MemoryFormationState };
   data: MemoryNominationPage | null;
-  error: string | null;
+  failed: boolean;
 }
 interface AggregateResult {
   routes: AggregateRoute[];
 }
 
 function routeTotal(route: AggregateRoute, tab: MemoryTab): number | undefined {
-  if (route.error || !route.data) return undefined;
+  if (route.failed || !route.data) return undefined;
   if (route.data.items.some((row) => memoryTabForRow(row) !== tab)) return undefined;
   return route.data.total;
 }
 
 const NOMINATION_ROUTES = MEMORY_FORMATION_FILTERS.map((state) => ({
   id: state,
-  label: MEMORY_FORMATION_LABEL[state],
   filter: { status: 'active' as const, formationState: state },
 }));
-const INACTIVE_ROUTES: Array<{
-  id: string;
-  label: string;
-  filter: { status: MemoryNominationStatus };
-}> = [
-  { id: 'superseded', label: '已被更正', filter: { status: 'superseded' } },
-  { id: 'withdrawn', label: '未达成', filter: { status: 'withdrawn' } },
+const INACTIVE_ROUTES: Array<{ id: string; filter: { status: MemoryNominationStatus } }> = [
+  { id: 'superseded', filter: { status: 'superseded' } },
+  { id: 'withdrawn', filter: { status: 'withdrawn' } },
 ];
+
+function routeLabel({ filter }: Pick<AggregateRoute, 'filter'>) {
+  return filter.formationState
+    ? MEMORY_FORMATION_LABEL[filter.formationState]
+    : MEMORY_STATUS_LABEL[filter.status];
+}
 
 function useMemoryLedger(projectId: string, page: number) {
   const [revision, setRevision] = useState(0);
@@ -85,7 +87,7 @@ function useMemoryLedger(projectId: string, page: number) {
           ),
         ),
       );
-      if (signal.aborted) throw new HttpError('aborted', '请求已取消');
+      if (signal.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
       // A 401 must escape allSettled so withAuthRetry can rotate once; other failures stay route-local.
       const unauthorized = settled.find(
         (result) =>
@@ -98,12 +100,7 @@ function useMemoryLedger(projectId: string, page: number) {
         routes: settled.map((result, index) => ({
           ...definitions[index],
           data: result.status === 'fulfilled' ? result.value : null,
-          error:
-            result.status === 'fulfilled'
-              ? null
-              : result.reason instanceof HttpError
-                ? result.reason.message
-                : '读取失败',
+          failed: result.status === 'rejected',
         })),
       };
     },
@@ -114,12 +111,16 @@ function useMemoryLedger(projectId: string, page: number) {
 }
 
 function Nominator({ row }: { row: MemoryNomination }) {
+  const tr = useUiText();
   const name =
-    row.nominatorName ?? (row.nominatorType === 'system' ? '系统' : row.nominatorId.slice(0, 8));
+    row.nominatorName ??
+    (row.nominatorType === 'system' ? tr('common.system') : row.nominatorId.slice(0, 8));
   return (
     <>
       {name}
-      {row.nominatorDeletedAt && <span className="ml-1 text-mute-strong">（已删除）</span>}
+      {row.nominatorDeletedAt && (
+        <span className="ml-1 text-mute-strong">{tr('common.deletedSuffix')}</span>
+      )}
     </>
   );
 }
@@ -133,8 +134,9 @@ function MetadataTable({
   projectId: string;
   from: string | null;
 }) {
+  const tr = useUiText();
   return (
-    <div className="max-w-full" role="region" aria-label="仅元数据账本">
+    <div className="max-w-full" role="region" aria-label={tr('memory.metadataLedger')}>
       <ul className="space-y-3 md:hidden">
         {rows.map((row) => (
           <li key={row.id} className="border border-line bg-paper/60 p-3 text-body-small text-ink2">
@@ -144,12 +146,12 @@ function MetadataTable({
               <Tag>{MEMORY_FORMATION_LABEL[row.formationState]}</Tag>
             </div>
             <p className="mt-2">
-              提名者：
+              {tr('memory.nominatorLabel')}
               <Nominator row={row} />
             </p>
             <p className="mt-1">
               <time dateTime={row.createdAt}>
-                {new Date(row.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                {new Date(row.createdAt).toLocaleString(uiLocale(), { hour12: false })}
               </time>
             </p>
             <Link
@@ -157,7 +159,7 @@ function MetadataTable({
               className="mt-2 inline-flex min-h-11 items-center text-teal-d hover:underline"
               href={memoryDetailHref(row.id, projectId, null, from)}
             >
-              查看账本元数据
+              {tr('memory.viewMetadata')}
             </Link>
           </li>
         ))}
@@ -166,12 +168,12 @@ function MetadataTable({
         <table className="w-full min-w-[44rem] border-collapse text-left text-caption">
           <thead>
             <tr className="border-b border-line text-mute-strong">
-              <th className="p-2">类别</th>
-              <th className="p-2">账本状态</th>
-              <th className="p-2">形成态</th>
-              <th className="p-2">提名者</th>
-              <th className="p-2">创建时间</th>
-              <th className="p-2">详情</th>
+              <th className="p-2">{tr('memory.category')}</th>
+              <th className="p-2">{tr('memory.ledgerStatus')}</th>
+              <th className="p-2">{tr('memory.formationStatus')}</th>
+              <th className="p-2">{tr('memory.nominator')}</th>
+              <th className="p-2">{tr('common.createdAt')}</th>
+              <th className="p-2">{tr('memory.details')}</th>
             </tr>
           </thead>
           <tbody>
@@ -185,7 +187,7 @@ function MetadataTable({
                 </td>
                 <td className="p-2">
                   <time dateTime={row.createdAt}>
-                    {new Date(row.createdAt).toLocaleString('zh-CN', { hour12: false })}
+                    {new Date(row.createdAt).toLocaleString(uiLocale(), { hour12: false })}
                   </time>
                 </td>
                 <td className="p-2">
@@ -194,7 +196,7 @@ function MetadataTable({
                     className="inline-flex min-h-11 items-center text-teal-d hover:underline"
                     href={memoryDetailHref(row.id, projectId, null, from)}
                   >
-                    查看账本元数据
+                    {tr('memory.viewMetadata')}
                   </Link>
                 </td>
               </tr>
@@ -217,26 +219,25 @@ function LedgerRow({
   from: string | null;
   onOpenDetail: (id: string) => void;
 }) {
+  const tr = useUiText();
   if (row.projection === 'metadata')
     return (
       <li className="border border-line bg-input p-3" data-testid="memory-metadata-row">
         <div className="flex flex-wrap items-center gap-2">
-          <Tag tone="amber">来源不可见 · 仅元数据</Tag>
+          <Tag tone="amber">{tr('memory.sourceHidden')}</Tag>
           <Tag>{row.category}</Tag>
           <span className="text-caption">
             {MEMORY_STATUS_LABEL[row.status]} / {MEMORY_FORMATION_LABEL[row.formationState]}
           </span>
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-caption text-ink2">
-            正文、主题与来源已隐去；权限恢复后才能阅读。
-          </span>
+          <span className="text-caption text-ink2">{tr('memory.contentHidden')}</span>
           <Link
             prefetch={false}
             className="inline-flex min-h-11 items-center text-teal-d hover:underline"
             href={memoryDetailHref(row.id, projectId, null, from)}
           >
-            查看账本元数据
+            {tr('memory.viewMetadata')}
           </Link>
         </div>
       </li>
@@ -265,22 +266,24 @@ function LedgerRow({
           <Tag tone="teal">{row.category}</Tag>
           <Tag>{MEMORY_STATUS_LABEL[row.status]}</Tag>
           <Tag>{MEMORY_FORMATION_LABEL[row.formationState]}</Tag>
-          {row.deferred && <Tag tone="amber">引擎延后</Tag>}
+          {row.deferred && <Tag tone="amber">{tr('memory.engineDeferred')}</Tag>}
         </span>
         <span className="mt-3 block break-words font-display text-subtitle leading-snug text-ink">
           {row.subject}
         </span>
-        <span className="mt-1 block text-caption text-ink2">范围：{row.scope}</span>
+        <span className="mt-1 block text-caption text-ink2">
+          {tr('memory.scopeLabel', { value: row.scope })}
+        </span>
         <span className="mt-3 line-clamp-3 block whitespace-pre-wrap break-words text-body-small text-ink2">
-          {row.contentExcerpt || '后端未能生成摘要；打开账本可阅读冻结正文。'}
+          {row.contentExcerpt || tr('memory.summaryUnavailable')}
         </span>
         <span className="mt-auto flex flex-wrap gap-x-3 gap-y-1 pt-3 text-caption text-mute-strong">
           <span>
-            提名者：
+            {tr('memory.nominatorLabel')}
             <Nominator row={row} />
           </span>
           <time dateTime={row.createdAt}>
-            {new Date(row.createdAt).toLocaleString('zh-CN', { hour12: false })}
+            {new Date(row.createdAt).toLocaleString(uiLocale(), { hour12: false })}
           </time>
         </span>
       </Link>
@@ -299,11 +302,12 @@ function PageControls({
   pageSize: number;
   onPage: (page: number) => void;
 }) {
+  const tr = useUiText();
   const pagination = memoryPagination(total, page, pageSize);
   if (pagination.totalPages <= 1) return null;
   return (
     <nav
-      aria-label="已记住账本分页"
+      aria-label={tr('memory.savedPages')}
       className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4"
     >
       <Button
@@ -313,10 +317,14 @@ function PageControls({
         disabled={!pagination.hasPrev}
         onClick={() => onPage(page - 1)}
       >
-        上一页
+        {tr('common.previous')}
       </Button>
       <span className="mono text-caption">
-        第 {page} / {pagination.totalPages} 页 · 共 {total} 条
+        {tr('common.paginationTotal', {
+          value: page,
+          value2: pagination.totalPages,
+          value3: total,
+        })}
       </span>
       <Button
         size="sm"
@@ -325,7 +333,7 @@ function PageControls({
         disabled={!pagination.hasNext}
         onClick={() => onPage(page + 1)}
       >
-        下一页
+        {tr('common.next')}
       </Button>
     </nav>
   );
@@ -342,6 +350,7 @@ export function MemoryLedger({
   onNavigate: (next: MemoryWorkbenchQuery, push?: boolean) => void;
   onOpenDetail: (id: string) => void;
 }) {
+  const tr = useUiText();
   const ledger = useMemoryLedger(project.id, query.page);
   const literalQuery = query.mode === 'literal' ? query.q : '';
   const from = memoryDetailFrom({ ...query, project: project.id });
@@ -375,11 +384,11 @@ export function MemoryLedger({
   function body(tab: MemoryTab) {
     if (tab === 'committed') {
       if (ledger.remembered.state.status === 'loading')
-        return <Loading label="正在读取已记住账本" />;
+        return <Loading label={tr('memory.loadingSaved')} />;
       if (ledger.remembered.state.status === 'error')
         return (
           <ErrorState
-            title="已记住账本读取失败"
+            title={tr('memory.savedLoadFailed')}
             description={ledger.remembered.state.message}
             onRetry={ledger.retry}
           />
@@ -392,22 +401,18 @@ export function MemoryLedger({
         <div className="space-y-4">
           {literalQuery && (
             <p role="status" className="text-caption text-ink2">
-              字面过滤只匹配当前第 {page.page} 页的 {page.items.length} 条，不是全库搜索。
+              {tr('memory.literalPageHint', { value: page.page, value2: page.items.length })}
             </p>
           )}
           {!rows.length ? (
             <EmptyState
-              title={literalQuery ? '当前页没有字面匹配' : '还没有已记住的主张'}
-              description={
-                literalQuery
-                  ? '清除关键词或翻页继续查找；当前过滤不会请求引擎。'
-                  : '形成完成且仍生效的账本行会出现在这里。'
-              }
+              title={literalQuery ? tr('memory.noLiteralMatches') : tr('memory.noSavedClaims')}
+              description={literalQuery ? tr('memory.filterHint') : tr('memory.savedHint')}
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {literalQuery && (
                     <Button size="sm" onClick={() => onNavigate({ ...query, q: '', page: 1 })}>
-                      清除关键词
+                      {tr('memory.clearKeyword')}
                     </Button>
                   )}
                   {page.total > 0 && page.items.length === 0 && (
@@ -416,7 +421,7 @@ export function MemoryLedger({
                       variant="ghost"
                       onClick={() => onNavigate({ ...query, page: 1 })}
                     >
-                      回第 1 页
+                      {tr('memory.firstPage')}
                     </Button>
                   )}
                 </div>
@@ -446,11 +451,12 @@ export function MemoryLedger({
         </div>
       );
     }
-    if (ledger.aggregate.state.status === 'loading') return <Loading label="正在分路读取账本" />;
+    if (ledger.aggregate.state.status === 'loading')
+      return <Loading label={tr('memory.loadingLedger')} />;
     if (ledger.aggregate.state.status === 'error')
       return (
         <ErrorState
-          title="聚合账本读取失败"
+          title={tr('memory.aggregateFailed')}
           description={ledger.aggregate.state.message}
           onRetry={ledger.retry}
         />
@@ -460,12 +466,16 @@ export function MemoryLedger({
       tab === 'nominations' && query.formation !== 'all'
         ? routes.filter((route) => route.id === query.formation)
         : routes;
-    const failed = relevantRoutes.filter((route) => route.error);
+    const failed = relevantRoutes.filter((route) => route.failed);
     if (relevantRoutes.length > 0 && failed.length === relevantRoutes.length) {
       return (
         <ErrorState
-          title={query.formation !== 'all' ? '该分类暂不可读' : '当前账本分类暂不可读'}
-          description="相关分路全部读取失败，无法据此判断是否为空。"
+          title={
+            query.formation !== 'all'
+              ? tr('memory.categoryUnavailable')
+              : tr('memory.ledgerCategoryUnavailable')
+          }
+          description={tr('memory.allSectionsFailed')}
           onRetry={ledger.retry}
         />
       );
@@ -487,44 +497,49 @@ export function MemoryLedger({
             className="border border-amber/50 bg-amber/5 p-3 text-body-small text-ink2"
           >
             <p>
-              {failed.length} 路读取失败，其余结果仍可阅读：
-              {failed.map((route) => route.label).join('、')}
+              {tr('memory.failedSections', { value: failed.length })}
+              {failed.map((route) => routeLabel(route)).join(' · ')}
             </p>
             <Button size="sm" variant="ghost" className="mt-2" onClick={ledger.retry}>
-              重试失败与全部读取
+              {tr('memory.retrySections')}
             </Button>
           </div>
         )}
         {capped.length > 0 && (
           <p role="status" className="text-caption text-ink2">
-            每路最多加载 100 条：
+            {tr('memory.sectionLimit')}
             {capped
-              .map(
-                (route) =>
-                  `${route.label} 共 ${route.data?.total} 条，当前 ${route.data?.items.length} 条`,
+              .map((route) =>
+                tr('memory.sectionTotals', {
+                  value: routeLabel(route),
+                  value2: route.data?.total,
+                  value3: route.data?.items.length,
+                }),
               )
-              .join('；')}
-            。这里不伪造完整分页。
+              .join(' · ')}
+            {tr('memory.partialPagination')}
           </p>
         )}
         <p className="text-caption text-ink2">
-          当前窗口 {rows.length} 条；Tab 计数来自各路服务端 total。
-          {literalQuery && '字面过滤仅作用于这些已加载行。'}
+          {tr('memory.loadedCount', {
+            value: rows.length,
+            value2: literalQuery && tr('memory.loadedOnly'),
+          })}
         </p>
         {tab === 'nominations' && (
           <FilterGroup
-            label="提名形成态筛选"
+            label={tr('memory.filterFormation')}
             value={query.formation}
             onChange={(formation) =>
               onNavigate({ ...query, formation: formation as MemoryWorkbenchQuery['formation'] })
             }
             items={[
-              { id: 'all', label: '全部', count: countFor('nominations') },
+              { id: 'all', label: tr('common.all'), count: countFor('nominations') },
               ...NOMINATION_ROUTES.map((route) => {
                 const loaded = aggregate?.routes.find((item) => item.id === route.id);
                 return {
                   id: route.id,
-                  label: route.label,
+                  label: routeLabel(route),
                   count: loaded ? routeTotal(loaded, 'nominations') : undefined,
                 };
               }),
@@ -538,30 +553,26 @@ export function MemoryLedger({
               className="border border-amber/60 p-4 text-body text-ink2"
               data-testid="memory-partial-empty"
             >
-              <p>部分分类暂不可读；已加载 0 条。</p>
-              <p className="mt-1 text-body-small">
-                成功的分路没有可显示行，但不能据此断言整个分类为空。
-              </p>
+              <p>{tr('memory.partialEmpty')}</p>
+              <p className="mt-1 text-body-small">{tr('memory.partialEmptyHint')}</p>
             </div>
           ) : (
             <EmptyState
               title={
                 literalQuery || query.formation !== 'all'
-                  ? '当前窗口没有匹配行'
+                  ? tr('memory.noLoadedMatches')
                   : tab === 'nominations'
-                    ? '没有提名记录'
-                    : '没有已失效主张'
+                    ? tr('memory.noNominations')
+                    : tr('memory.noInactiveClaims')
               }
               description={
-                literalQuery
-                  ? '这是当前已加载窗口内的零匹配，不是全库检索结果。'
-                  : '符合此 Tab 互斥归属条件的账本行会显示在这里。'
+                literalQuery ? tr('memory.loadedSearchHint') : tr('memory.tabMembership')
               }
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {literalQuery && (
                     <Button size="sm" onClick={() => onNavigate({ ...query, q: '' })}>
-                      清除关键词
+                      {tr('memory.clearKeyword')}
                     </Button>
                   )}
                   {query.formation !== 'all' && (
@@ -570,7 +581,7 @@ export function MemoryLedger({
                       variant="ghost"
                       onClick={() => onNavigate({ ...query, formation: 'all' })}
                     >
-                      清除形成态筛选
+                      {tr('memory.clearFormationFilter')}
                     </Button>
                   )}
                 </div>
@@ -597,24 +608,29 @@ export function MemoryLedger({
   }
 
   return (
-    <section aria-label="Chamber 账本三视图">
+    <section aria-label={tr('memory.ledgerViews')}>
       {!project.canReadContent && (
         <p
           role="status"
           className="mb-4 border-l-2 border-amber bg-amber/5 px-3 py-2 text-body-small text-ink2"
         >
-          当前账号是治理观察者：整页仅显示元数据，正文与召回不可用。
+          {tr('memory.observerHint')}
         </p>
       )}
       <Tabs
-        label="Memory 账本归属"
+        label={tr('memory.ledgerCategory')}
         value={query.tab}
         onChange={(id) =>
           onNavigate({ ...query, tab: id as MemoryTab, page: 1, formation: 'all' }, true)
         }
         items={(['committed', 'nominations', 'inactive'] as const).map((tab) => ({
           id: tab,
-          label: tab === 'committed' ? '已记住' : tab === 'nominations' ? '提名记录' : '已失效',
+          label:
+            tab === 'committed'
+              ? tr('memory.saved')
+              : tab === 'nominations'
+                ? tr('memory.nominations')
+                : tr('memory.inactive'),
           count: countFor(tab),
           content: body(tab),
         }))}

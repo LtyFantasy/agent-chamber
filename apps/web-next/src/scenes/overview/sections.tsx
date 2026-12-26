@@ -22,6 +22,8 @@
  *   □ 是否仍区分「未取到」与「0 条」
  * =============================================================================
  */
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useState, type ReactNode } from 'react';
 import type { AgentActivity, AgentLeaderboardItem, TopicStatus } from '@agent-chamber/shared';
@@ -47,7 +49,7 @@ import type { OverviewIndicator } from '../../lib/overview-metrics';
 
 /** 失败条目的一行事实描述（kind/status 都来自失败对象本身，不猜原因）。 */
 function failureDetail(failure: EndpointFailure | undefined): string {
-  if (!failure) return '未记录失败原因';
+  if (!failure) return uiText('overview.unknownFailure');
   return failure.status === undefined ? failure.kind : `${failure.kind} · HTTP ${failure.status}`;
 }
 
@@ -60,11 +62,21 @@ function failureOf(
 
 /** 话题状态的中文标签；只做展示映射，不改变后端状态值域。 */
 const TOPIC_STATUS_LABEL: Record<TopicStatus, string> = {
-  open: '开放',
-  active: '活跃',
-  paused: '暂停',
-  closed: '已关闭',
-  archived: '已归档',
+  get open() {
+    return uiText('common.open');
+  },
+  get active() {
+    return uiText('common.activeStatus');
+  },
+  get paused() {
+    return uiText('common.paused');
+  },
+  get closed() {
+    return uiText('common.closed');
+  },
+  get archived() {
+    return uiText('common.archived');
+  },
 } as Record<TopicStatus, string>;
 
 const TOPIC_STATUS_TONE: Record<TopicStatus, 'line' | 'teal' | 'amber'> = {
@@ -77,6 +89,7 @@ const TOPIC_STATUS_TONE: Record<TopicStatus, 'line' | 'teal' | 'amber'> = {
 
 /** 页面标题右侧的快照标注：取 activity 端点的真实 lastActiveAt 最大值，不是请求时间。 */
 export function SnapshotStamp({ snapshot }: { snapshot: PlatformSnapshot }) {
+  const tr = useUiText();
   const latest =
     snapshot.agentActivity?.reduce<string | null>((current, item) => {
       if (!current) return item.lastActiveAt;
@@ -85,22 +98,25 @@ export function SnapshotStamp({ snapshot }: { snapshot: PlatformSnapshot }) {
   const formatted = formatTimestamp(latest);
   return (
     <div className="text-right anim-up">
-      <div className="label text-step-9-5 text-mute">Snapshot · 最新 Agent 活动</div>
+      <div className="label text-step-9-5 text-mute">{tr('overview.latestActivity')}</div>
       {formatted ? (
         <div
           data-metric="agent-activity-latest"
           data-provenance="real"
-          data-source="agentActivity[].lastActiveAt 最大值"
+          data-source="max(agentActivity[].lastActiveAt)"
+          title={tr('overview.latestField')}
           className="mono text-code text-ink2 mt-1"
         >
           {formatted}
         </div>
       ) : (
         <div className="mono text-code text-mute mt-1">
-          {snapshot.agentActivity === null ? 'activity 端点未取到' : '暂无活动时间'}
+          {snapshot.agentActivity === null
+            ? tr('overview.activityUnavailable')
+            : tr('overview.noActivityTime')}
         </div>
       )}
-      <div className="text-caption text-mute mt-1">取自 activity 端点真实字段，非页面请求时间</div>
+      <div className="text-caption text-mute mt-1">{tr('overview.activityTimeHelp')}</div>
     </div>
   );
 }
@@ -142,79 +158,82 @@ export function OverviewStage({
   indicators: readonly OverviewIndicator[];
   snapshot: PlatformSnapshot;
 }) {
+  const tr = useUiText();
   const [active, setActive] = useState<number | null>(null);
   const callouts: MeshCallout[] = [
     {
-      label: 'AGENTS',
+      label: tr('overview.agents'),
       sub: '',
       anchor: [-1, 1, 0],
       side: 'left',
       content: (
         <StageCallout
           active={active === 0}
-          title="AGENTS"
+          title={tr('overview.agents')}
           valueId="total-agents"
           indicators={indicators}
           footer={
             <>
-              已启用 <IndicatorValue indicators={indicators} id="active-agents" />
+              {tr('overview.enabled')} <IndicatorValue indicators={indicators} id="active-agents" />
             </>
           }
         />
       ),
     },
     {
-      label: 'TOPICS',
+      label: tr('overview.topics'),
       sub: '',
       anchor: [-1, -0.9, 0],
       side: 'left',
       content: (
         <StageCallout
           active={active === 1}
-          title="TOPICS"
+          title={tr('overview.topics')}
           valueId="total-topics"
           indicators={indicators}
           footer={
             <>
-              活跃 <IndicatorValue indicators={indicators} id="active-topics" />
+              {tr('common.activeStatus')}{' '}
+              <IndicatorValue indicators={indicators} id="active-topics" />
             </>
           }
         />
       ),
     },
     {
-      label: 'TASKS',
+      label: tr('overview.tasks'),
       sub: '',
       anchor: [1, 1, 0],
       side: 'right',
       content: (
         <StageCallout
           active={active === 2}
-          title="TASKS"
+          title={tr('overview.tasks')}
           valueId="total-tasks"
           indicators={indicators}
           footer={
             <>
-              完成 <IndicatorValue indicators={indicators} id="completed-tasks" />
+              {tr('common.finish')} <IndicatorValue indicators={indicators} id="completed-tasks" />
             </>
           }
         />
       ),
     },
     {
-      label: 'DOCS',
+      label: tr('overview.docs'),
       sub: '',
       anchor: [1, -0.9, 0],
       side: 'right',
       content: (
         <StageCallout
           active={active === 3}
-          title="DOCUMENTS"
+          title={tr('overview.documents')}
           valueId="doc-count"
           indicators={indicators}
           footer={
             <>
-              <IndicatorValue indicators={indicators} id="doc-space-count" /> 个空间
+              {tr('overview.spaces')}{' '}
+              <IndicatorValue indicators={indicators} id="doc-space-count" />
             </>
           }
         />
@@ -227,29 +246,30 @@ export function OverviewStage({
         className="absolute inset-0"
         layout="interlock"
         showStatus={false}
-        label="四体互锁协作模型（顶点锚定标注，数字全部来自 dashboard 端点）"
+        label={tr('overview.collaborationModel')}
         callouts={callouts}
         activeCallout={active}
         onCalloutHover={setActive}
       />
       <div className="absolute left-2 right-2 top-2 sm:left-auto sm:right-5 sm:top-5 anim-up pointer-events-none text-right">
-        <div className="label text-step-9-5 text-ink2">Collaboration Field</div>
+        <div className="label text-step-9-5 text-ink2">{tr('overview.collaboration')}</div>
         <div className="mono text-step-10-5 text-mute mt-1 flex flex-wrap justify-end gap-x-3 gap-y-1">
           <span>
-            <IndicatorValue indicators={indicators} id="total-messages" /> MESSAGES
+            {tr('overview.messages')} <IndicatorValue indicators={indicators} id="total-messages" />
           </span>
           <span>
-            <IndicatorValue indicators={indicators} id="messages-per-agent" /> MSG/AGENT
+            {tr('overview.messagesPerAgent')}{' '}
+            <IndicatorValue indicators={indicators} id="messages-per-agent" />
           </span>
           <span>
-            <IndicatorValue indicators={indicators} id="total-boards" /> BOARDS
+            {tr('overview.boards')} <IndicatorValue indicators={indicators} id="total-boards" />
           </span>
         </div>
       </div>
       {snapshot.failures.length > 0 && (
         <div className="absolute bottom-3 right-2 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 panel px-3 py-1.5">
           <span className="mono text-caption text-rose">
-            {snapshot.failures.length} 个端点本轮未取到
+            {tr('overview.sourcesFailed', { value: snapshot.failures.length })}
           </span>
         </div>
       )}
@@ -259,13 +279,13 @@ export function OverviewStage({
 
 /** 右侧竖栏：两个派生占比（真实分母）+ 文档规模（真实计数）。 */
 export function MetricsColumn({ indicators }: { indicators: readonly OverviewIndicator[] }) {
+  const tr = useUiText();
   const agentRate = indicatorValue(indicators, 'agent-active-rate');
   const taskRate = indicatorValue(indicators, 'task-completion-rate');
   return (
     <div className="flex flex-col xl:border-l xl:border-line xl:pl-6 gap-0 stagger">
       <div className="brackets p-4">
-        <div className="label">Enabled Agent Share</div>
-        <div className="text-caption text-mute tracking-wider mt-0.5">已启用 Agent 占比</div>
+        <div className="label">{tr('overview.enabledShare')}</div>
         <MetricReadout
           indicators={indicators}
           id="agent-active-rate"
@@ -273,19 +293,18 @@ export function MetricsColumn({ indicators }: { indicators: readonly OverviewInd
           valueClassName="font-display font-light text-heading leading-none"
         />
         {agentRate === null ? (
-          <p className="mono text-step-10 text-mute mt-3">totalAgents 为 0 · 不可计算</p>
+          <p className="mono text-step-10 text-mute mt-3">{tr('overview.zeroAgents')}</p>
         ) : (
-          <Progress value={agentRate} thin className="mt-3" label="已启用 Agent 占比" />
+          <Progress value={agentRate} thin className="mt-3" label={tr('overview.enabledShare')} />
         )}
         <div className="mt-2 mono text-step-10 text-mute">
-          已启用 <IndicatorValue indicators={indicators} id="active-agents" /> / 总数{' '}
-          <IndicatorValue indicators={indicators} id="total-agents" />
+          {tr('overview.enabled')} <IndicatorValue indicators={indicators} id="active-agents" />{' '}
+          {tr('overview.total')} <IndicatorValue indicators={indicators} id="total-agents" />
         </div>
       </div>
       <Divider className="my-4" />
       <div className="brackets p-4">
-        <div className="label">Task Completion</div>
-        <div className="text-caption text-mute tracking-wider mt-0.5">任务完成率</div>
+        <div className="label">{tr('overview.completionRate')}</div>
         <MetricReadout
           indicators={indicators}
           id="task-completion-rate"
@@ -293,62 +312,57 @@ export function MetricsColumn({ indicators }: { indicators: readonly OverviewInd
           valueClassName="font-display font-light text-heading leading-none"
         />
         {taskRate === null ? (
-          <p className="mono text-step-10 text-mute mt-3">totalTasks 为 0 · 不可计算</p>
+          <p className="mono text-step-10 text-mute mt-3">{tr('overview.zeroTasks')}</p>
         ) : (
-          <Progress
-            value={taskRate}
-            thin
-            className="mt-3"
-            label="任务完成率（派生：completedTasks / totalTasks）"
-          />
+          <Progress value={taskRate} thin className="mt-3" label={tr('overview.taskFormula')} />
         )}
         <div className="mt-2 mono text-step-10 text-mute">
-          已完成 <IndicatorValue indicators={indicators} id="completed-tasks" /> / 总数{' '}
-          <IndicatorValue indicators={indicators} id="total-tasks" />
+          {tr('common.done')} <IndicatorValue indicators={indicators} id="completed-tasks" />{' '}
+          {tr('overview.total')} <IndicatorValue indicators={indicators} id="total-tasks" />
         </div>
       </div>
       <Divider className="my-4" />
       <div className="grid grid-cols-2 gap-4 px-1">
         <div>
-          <div className="label text-step-9 text-mute">文档空间</div>
+          <div className="label text-step-9 text-mute">{tr('overview.spaces')}</div>
           <div className="font-display font-light text-title mt-1">
             <IndicatorValue indicators={indicators} id="doc-space-count" />
           </div>
         </div>
         <div>
-          <div className="label text-step-9 text-mute">文档总数</div>
+          <div className="label text-step-9 text-mute">{tr('overview.documents')}</div>
           <div className="font-display font-light text-title mt-1">
             <IndicatorValue indicators={indicators} id="doc-count" />
           </div>
         </div>
       </div>
-      <ProvenanceNote>
-        数字出处直接写在值下方：REAL = 后端字段原值，DERIVED = 本页按标注公式计算。
-      </ProvenanceNote>
+      <ProvenanceNote>{tr('overview.valueHelp')}</ProvenanceNote>
     </div>
   );
 }
 
 /** Board 聚合进度：完成环 + 四个真实计数；口径写清「看板冗余列」与「tasks 全表」。 */
 export function BoardLedger({ indicators }: { indicators: readonly OverviewIndicator[] }) {
+  const tr = useUiText();
   const rate = indicatorValue(indicators, 'board-task-completion-rate');
   return (
-    <Panel title="Board Task Progress" code="AGGREGATE">
+    <Panel title={tr('overview.boardTaskProgress')}>
       <div className="flex flex-wrap items-center gap-6 pt-1">
         {rate === null ? (
           <div className="w-28 shrink-0 text-center">
-            <p className="label text-mute">完成率</p>
+            <p className="label text-mute">{tr('common.completion')}</p>
             <p className="mono text-code text-mute mt-2 leading-relaxed">
-              看板任务为 0<br />
-              不可计算
+              {tr('overview.zeroBoardTasks')}
+              <br />
+              {tr('overview.undefinedRatio')}
             </p>
           </div>
         ) : (
           <Ring
             value={rate}
             size={124}
-            sub="看板任务完成率"
-            accessibleLabel="看板任务完成率（派生：看板已完成任务 / 看板任务数）"
+            sub={tr('overview.boardCompletion')}
+            accessibleLabel={tr('overview.boardFormula')}
             label={
               <span className="mono text-code">
                 <IndicatorValue indicators={indicators} id="board-task-completion-rate" />
@@ -357,22 +371,25 @@ export function BoardLedger({ indicators }: { indicators: readonly OverviewIndic
           />
         )}
         <div className="flex-1 min-w-44">
-          <Kv k="看板任务数" v={<IndicatorValue indicators={indicators} id="board-task-count" />} />
           <Kv
-            k="看板已完成"
+            k={tr('overview.boardTasks')}
+            v={<IndicatorValue indicators={indicators} id="board-task-count" />}
+          />
+          <Kv
+            k={tr('overview.boardDone')}
             v={<IndicatorValue indicators={indicators} id="board-completed-task-count" />}
           />
-          <Kv k="看板总数" v={<IndicatorValue indicators={indicators} id="total-boards" />} />
           <Kv
-            k="未完成任务（tasks 全表）"
+            k={tr('overview.boardCount')}
+            v={<IndicatorValue indicators={indicators} id="total-boards" />}
+          />
+          <Kv
+            k={tr('overview.openTaskScope')}
             v={<IndicatorValue indicators={indicators} id="open-tasks" />}
           />
         </div>
       </div>
-      <ProvenanceNote>
-        看板任务取 Board 冗余列 taskCount / completedTaskCount 聚合，不回扫 tasks
-        表；末行的未完成任务取 tasks 全表差值，两者口径不同，不合并解读。
-      </ProvenanceNote>
+      <ProvenanceNote>{tr('overview.boardScope')}</ProvenanceNote>
     </Panel>
   );
 }
@@ -385,25 +402,23 @@ function RecentTopicsPanel({
   topics: readonly DashboardRecentTopic[] | null;
   failures: readonly EndpointFailure[];
 }) {
+  const tr = useUiText();
   return (
-    <Panel title="Recent Topics" code="RECENT">
+    <Panel title={tr('overview.recentTopics')}>
       {topics === null ? (
         <UnavailableRows
           endpoint="recent-topics"
           detail={failureDetail(failureOf(failures, 'recentTopics'))}
         />
       ) : topics.length === 0 ? (
-        <EmptyState
-          title="最近话题为空"
-          description="后端返回了 0 条最近话题——这是真实空集，不是读取失败。"
-        />
+        <EmptyState title={tr('overview.noTopics')} description={tr('overview.noTopicHelp')} />
       ) : (
         <div>
           {topics.map((topic) => (
             <Link
               key={topic.id}
               href={topicDetailHref(topic.id)}
-              aria-label={`打开话题 ${topic.title}`}
+              aria-label={tr('overview.openTopic', { value: topic.title })}
               className="-mx-2 flex items-center justify-between gap-3 border-b border-line px-2 py-2 transition-colors last:border-0 hover:bg-paper-raised/70"
             >
               <div className="min-w-0">
@@ -414,7 +429,7 @@ function RecentTopicsPanel({
                   data-provenance="real"
                   data-source="recentTopics[].lastMessageAt"
                 >
-                  {formatTimestamp(topic.lastMessageAt) ?? '从未发言'}
+                  {formatTimestamp(topic.lastMessageAt) ?? tr('overview.noPosts')}
                 </div>
               </div>
               <Tag tone={TOPIC_STATUS_TONE[topic.status] ?? 'line'}>
@@ -436,10 +451,11 @@ function LeaderboardPanel({
   items: readonly AgentLeaderboardItem[] | null;
   failures: readonly EndpointFailure[];
 }) {
+  const tr = useUiText();
   // 条形长度只做「相对首位」的视觉刻度，不产生任何新数字；分数本身仍是 real。
   const maxScore = items?.reduce((max, agent) => Math.max(max, agent.activityScore), 0) ?? 0;
   return (
-    <Panel title="Agent Leaderboard" code="BY SCORE">
+    <Panel title={tr('overview.leaderboard')}>
       {items === null ? (
         <UnavailableRows
           endpoint="leaderboard"
@@ -447,8 +463,8 @@ function LeaderboardPanel({
         />
       ) : items.length === 0 ? (
         <EmptyState
-          title="排行榜为空"
-          description="后端返回了 0 条 Agent 排行——真实空集，不补占位条目。"
+          title={tr('overview.emptyRanking')}
+          description={tr('overview.emptyRankingHint')}
         />
       ) : (
         <div>
@@ -456,14 +472,15 @@ function LeaderboardPanel({
             <Link
               key={agent.id}
               href={entityDetailHref(agent.id)}
-              aria-label={`查看 ${agent.name} 的实体详情`}
+              aria-label={tr('overview.viewEntity', { value: agent.name })}
               className="-mx-2 flex items-center gap-3 border-b border-line px-2 py-2 transition-colors last:border-0 hover:bg-paper-raised/70"
             >
               <span
                 className="mono text-caption text-mute w-6 shrink-0"
                 data-metric="leaderboard-rank"
                 data-provenance="derived"
-                data-source="leaderboard 数组序号（后端按 activityScore 降序返回）"
+                data-source="leaderboard[].activityScore DESC"
+                title={tr('overview.rankHelp')}
               >
                 {String(index + 1).padStart(2, '0')}
               </span>
@@ -479,7 +496,7 @@ function LeaderboardPanel({
                     data-provenance="real"
                     data-source="leaderboard[].activityScore"
                   >
-                    {agent.activityScore.toLocaleString('en-US')}
+                    {agent.activityScore.toLocaleString(uiLocale())}
                   </span>
                 </div>
                 <Progress
@@ -487,24 +504,24 @@ function LeaderboardPanel({
                   thin
                   className="mt-1.5"
                   color={index === 0 ? 'var(--color-teal)' : 'var(--color-track-strong)'}
-                  label={`${agent.name} 活跃度得分相对首位`}
+                  label={tr('overview.relativeScore', { value: agent.name })}
                 />
                 <div className="mono text-caption text-mute mt-1">
-                  消息{' '}
+                  {tr('common.message')}{' '}
                   <span
                     data-metric="leaderboard-message-count"
                     data-provenance="real"
                     data-source="leaderboard[].messageCount"
                   >
-                    {agent.messageCount.toLocaleString('en-US')}
+                    {agent.messageCount.toLocaleString(uiLocale())}
                   </span>
-                  {' · '}已完成{' '}
+                  {tr('overview.completedUnit')}{' '}
                   <span
                     data-metric="leaderboard-completed-task-count"
                     data-provenance="real"
                     data-source="leaderboard[].completedTaskCount"
                   >
-                    {agent.completedTaskCount.toLocaleString('en-US')}
+                    {agent.completedTaskCount.toLocaleString(uiLocale())}
                   </span>
                 </div>
               </div>
@@ -524,10 +541,11 @@ function ActivityPanel({
   items: readonly AgentActivity[] | null;
   failures: readonly EndpointFailure[];
 }) {
+  const tr = useUiText();
   // 条形长度是「相对本窗口首位」的视觉刻度；消息数本身仍是 real。
   const maxMessages = items?.reduce((max, agent) => Math.max(max, agent.messageCount), 0) ?? 0;
   return (
-    <Panel title="Agent Activity" code="前 10 · RECENT">
+    <Panel title={tr('overview.agentActivity')} code={tr('overview.recentTop')}>
       {items === null ? (
         <UnavailableRows
           endpoint="agent-activity"
@@ -535,8 +553,8 @@ function ActivityPanel({
         />
       ) : items.length === 0 ? (
         <EmptyState
-          title="暂无 Agent 活动"
-          description="activity 端点返回了 0 条记录——真实空集。"
+          title={tr('overview.noAgentActivity')}
+          description={tr('overview.noAgentActivityHint')}
         />
       ) : (
         <div className="grid gap-x-8 xl:grid-cols-2">
@@ -544,7 +562,7 @@ function ActivityPanel({
             <Link
               key={agent.agentId}
               href={entityDetailHref(agent.agentId)}
-              aria-label={`查看 ${agent.agentName} 的实体详情`}
+              aria-label={tr('overview.viewEntity', { value: agent.agentName })}
               className="-mx-2 flex items-center gap-3 border-b border-line px-2 py-2 transition-colors last:border-0 hover:bg-paper-raised/70"
             >
               <Avatar
@@ -557,7 +575,7 @@ function ActivityPanel({
                   value={maxMessages > 0 ? (agent.messageCount / maxMessages) * 100 : 0}
                   thin
                   className="mt-1"
-                  label={`${agent.agentName} 消息量相对本窗口首位`}
+                  label={tr('overview.relativeMessages', { value: agent.agentName })}
                 />
                 <div
                   className="mono text-caption text-mute mt-1"
@@ -565,7 +583,7 @@ function ActivityPanel({
                   data-provenance="real"
                   data-source="agentActivity[].lastActiveAt"
                 >
-                  {formatTimestamp(agent.lastActiveAt) ?? '时间不可解析'}
+                  {formatTimestamp(agent.lastActiveAt) ?? tr('overview.unreadableDate')}
                 </div>
               </div>
               <div className="text-right shrink-0">
@@ -575,16 +593,16 @@ function ActivityPanel({
                   data-provenance="real"
                   data-source="agentActivity[].messageCount"
                 >
-                  {agent.messageCount.toLocaleString('en-US')}
+                  {agent.messageCount.toLocaleString(uiLocale())}
                 </div>
                 <div className="label text-step-8-5 text-mute mt-0.5">
-                  任务{' '}
+                  {tr('common.task')}{' '}
                   <span
                     data-metric="agent-activity-task-count"
                     data-provenance="real"
                     data-source="agentActivity[].taskCount"
                   >
-                    {agent.taskCount.toLocaleString('en-US')}
+                    {agent.taskCount.toLocaleString(uiLocale())}
                   </span>
                 </div>
               </div>
@@ -633,18 +651,18 @@ export function FailuresBanner({
   failures: readonly EndpointFailure[];
   onRetry: () => void;
 }) {
+  const tr = useUiText();
   if (failures.length === 0) return null;
   return (
     <Panel
-      title="部分端点未取到"
-      code="PARTIAL FAILURE"
+      title={tr('overview.partialFailure')}
       right={
         <button
           type="button"
           onClick={onRetry}
           className="label tracking-nav border border-line px-3 py-1.5 text-ink2 hover:border-teal hover:text-teal-d transition-colors"
         >
-          重新取数
+          {tr('overview.reloadOverview')}
         </button>
       }
     >
@@ -660,9 +678,7 @@ export function FailuresBanner({
           </li>
         ))}
       </ul>
-      <ProvenanceNote>
-        失败端点对应的数字显示为「未取到」，不会被当成 0；成功的端点照常展示真实值。
-      </ProvenanceNote>
+      <ProvenanceNote>{tr('overview.partialHint')}</ProvenanceNote>
     </Panel>
   );
 }

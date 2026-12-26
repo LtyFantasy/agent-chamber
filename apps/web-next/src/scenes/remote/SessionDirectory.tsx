@@ -2,6 +2,8 @@
  * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.19、§12.31
  * 目录中的查找、分组、记忆和翻页仅改变呈现。打开、新建和协作由不同的显式操作触发。
  */
+import { localFormatter } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import {
   useEffect,
   useImperativeHandle,
@@ -104,14 +106,17 @@ function ClientMark({ name }: { name: string }) {
 }
 
 function Activity({ active, pending }: { active: number; pending: number }) {
+  const tr = useUiText();
   if (!active && !pending) return null;
   return (
     <span className="inline-flex shrink-0 items-center gap-2 text-label font-medium">
-      {active > 0 && <span className="text-teal-d">{active} 执行中</span>}
+      {active > 0 && (
+        <span className="text-teal-d">{tr('remote.activeBadge', { value: active })}</span>
+      )}
       {pending > 0 && (
         <span className="inline-flex items-center gap-1 text-ink2">
           <span aria-hidden className="size-1.5 rounded-full bg-amber" />
-          {pending} 待处理
+          {tr('remote.pendingBadge', { value: pending })}
         </span>
       )}
     </span>
@@ -120,14 +125,17 @@ function Activity({ active, pending }: { active: number; pending: number }) {
 
 // 目录用紧凑的状态文字给标题留出空间。离线时不能把旧快照当成正在执行。
 function RowStatus({ row }: { row: DirectoryRow }) {
+  const tr = useUiText();
   if (row.session.archivedWorkspace)
-    return <span className="shrink-0 text-label text-mute-strong">替换前 · 只读</span>;
+    return (
+      <span className="shrink-0 text-label text-mute-strong">{tr('remote.beforeReplacement')}</span>
+    );
   const state = row.session.phase;
   const pending = state === 'input' || state === 'approval';
   if (!row.device.online || !(pending || state === 'error' || state === 'active')) {
     return (
       <span className="text-label shrink-0 text-mute-strong">
-        {row.device.online ? sessionPhase(row.session) : '离线'}
+        {row.device.online ? sessionPhase(row.session) : tr('common.offline')}
       </span>
     );
   }
@@ -147,14 +155,18 @@ function RowStatus({ row }: { row: DirectoryRow }) {
   );
 }
 
-const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
-const shortDate = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' });
+const clock = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }),
+);
+const shortDate = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit' }),
+);
 function stamp(value: string) {
   const date = new Date(value);
   if (!Number.isFinite(date.valueOf())) return '—';
   return date.toDateString() === new Date().toDateString()
-    ? clock.format(date)
-    : shortDate.format(date);
+    ? clock().format(date)
+    : shortDate().format(date);
 }
 
 // 会话操作和选择分开。菜单跟随列表滚动，靠近下沿时向上展开。
@@ -163,6 +175,7 @@ function SessionActions({
   bind,
   rename,
 }: Pick<Props, 'bind' | 'rename'> & { row: DirectoryRow }) {
+  const tr = useUiText();
   const { session, device } = row;
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -202,9 +215,9 @@ function SessionActions({
       <button
         type="button"
         ref={trigger}
-        aria-label="更多会话操作"
+        aria-label={tr('remote.moreSessionActions')}
         aria-description={session.title}
-        title="更多会话操作"
+        title={tr('remote.moreSessionActions')}
         aria-expanded={!!side}
         className={cn(
           'flex size-11 cursor-pointer items-center justify-center gap-1 text-mute-strong hover:text-teal-d focus-visible:-outline-offset-2 motion-safe:transition-opacity',
@@ -230,7 +243,7 @@ function SessionActions({
       {side && (
         <div
           role="group"
-          aria-label="会话操作"
+          aria-label={tr('remote.sessionActions')}
           className={cn(
             'absolute right-2 z-10 w-36 rounded-xl border border-line bg-paper p-1 shadow-lift',
             side === 'above' ? 'bottom-full' : 'top-full',
@@ -246,7 +259,7 @@ function SessionActions({
               }}
             >
               <Icon name="edit" />
-              重命名会话
+              {tr('remote.renameSession')}
             </button>
           )}
           <button
@@ -258,7 +271,7 @@ function SessionActions({
             }}
           >
             <Icon name="users" />
-            会话协作
+            {tr('remote.sessionCollaboration')}
           </button>
         </div>
       )}
@@ -277,6 +290,7 @@ function SessionRow({
 }: Pick<Props, 'selected' | 'lastViewed' | 'commands' | 'select' | 'bind' | 'rename'> & {
   row: DirectoryRow;
 }) {
+  const tr = useUiText();
   const { session: s, device: d, project } = row;
   const recent = !selected && lastViewed === s.id;
   const native = s.archivedWorkspace ? undefined : s.capabilities.native;
@@ -304,7 +318,7 @@ function SessionRow({
             className="min-w-0 flex-1 truncate font-medium text-body leading-snug text-ink"
             title={s.title}
           >
-            {s.title || '未命名会话'}
+            {s.title || tr('remote.untitledSession')}
           </bdi>
           <time
             className="shrink-0 mono text-label text-mute-strong"
@@ -321,7 +335,9 @@ function SessionRow({
           </bdi>
           {d.online && native?.subagents && <SubagentSummary session={s} />}
           {(draft || recent) && (
-            <span className="shrink-0 text-teal-d">{draft ? '草稿' : '上次打开'}</span>
+            <span className="shrink-0 text-teal-d">
+              {draft ? tr('remote.draft') : tr('remote.lastOpened')}
+            </span>
           )}
           <span className="ml-auto shrink-0">
             <RowStatus row={row} />
@@ -348,6 +364,7 @@ export function SessionDirectory({
   create,
   ...rowProps
 }: Props) {
+  const tr = useUiText();
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
   // 归档在每次进入目录时默认收起，不写进设备折叠偏好。
@@ -469,9 +486,9 @@ export function SessionDirectory({
           >
             {more > 0
               ? more > PAGE_SIZE
-                ? '再显示 ' + PAGE_SIZE + ' 条 · 剩余 ' + more + ' 条'
-                : '查看其余 ' + more + ' 条'
-              : '收起更多会话'}
+                ? tr('remote.showMoreCount', { value: PAGE_SIZE, value2: more })
+                : tr('remote.showAllRemaining', { value: more })
+              : tr('remote.collapseMore')}
             <span className={more > 0 ? '' : 'rotate-180'}>
               <Chevron open />
             </span>
@@ -508,10 +525,14 @@ export function SessionDirectory({
                   )}
                   <StatusDot status={device.online ? 'online' : 'offline'} pulse={false} size={7} />
                   {!device.online && (
-                    <span className="text-label shrink-0 text-mute-strong">离线</span>
+                    <span className="text-label shrink-0 text-mute-strong">
+                      {tr('common.offline')}
+                    </span>
                   )}
                   <span className="ml-auto shrink-0 mono text-code text-mute-strong">
-                    {!count && archiveCount ? '归档 ' + archiveCount : count}
+                    {!count && archiveCount
+                      ? tr('remote.archivedCount', { value: archiveCount })
+                      : count}
                   </span>
                 </span>
                 {!open && device.online && <Activity active={active} pending={pending} />}
@@ -519,17 +540,15 @@ export function SessionDirectory({
             </button>
             <IconButton
               name="settings"
-              aria-label={'管理设备 ' + label}
-              title="管理此设备"
+              aria-label={tr('remote.manageDeviceByName', { value: label })}
+              title={tr('remote.manageThisDevice')}
               className={actions}
               onClick={() => manage(device.id)}
             />
           </div>
           {open && !groups.length && (
             <p className="px-4 py-3 text-label text-mute-strong">
-              {device.online
-                ? '暂未同步工作区，请检查设备的发现范围。'
-                : '设备离线，暂无已同步工作区。'}
+              {device.online ? tr('remote.workspacesNotSynced') : tr('remote.offlineNoWorkspaces')}
             </p>
           )}
           {open &&
@@ -563,7 +582,7 @@ export function SessionDirectory({
                           </bdi>
                           <span className="shrink-0 mono text-label text-mute-strong">
                             {!rows.length && archived.length
-                              ? '归档 ' + archived.length
+                              ? tr('remote.archivedCount', { value: archived.length })
                               : rows.length}
                           </span>
                         </span>
@@ -577,9 +596,9 @@ export function SessionDirectory({
                         name="plus"
                         size={17}
                         className={cn(actions, 'text-teal-d')}
-                        aria-label={'在 ' + label + ' 的 ' + client + ' 新建会话'}
+                        aria-label={tr('remote.newOnClient', { value: label, value2: client })}
                         disabled={createDisabled}
-                        title={'新建 ' + client + ' 会话'}
+                        title={tr('remote.newClientSession', { value: client })}
                         onClick={() => create(key)}
                       />
                     )}
@@ -588,7 +607,7 @@ export function SessionDirectory({
                     <>
                       {!rows.length && !archived.length && (
                         <p className="pl-8 pr-3 pb-3 text-label text-mute-strong">
-                          {canCreate ? '暂无会话，可在此新建。' : '暂无会话'}
+                          {canCreate ? tr('remote.createHere') : tr('remote.noSessions')}
                         </p>
                       )}
                       {renderRows(rows, key)}
@@ -604,7 +623,7 @@ export function SessionDirectory({
                             onClick={() => fold(archiveKey, true)}
                           >
                             <Icon name="archive" size={14} />
-                            <span className="text-code">历史归档</span>
+                            <span className="text-code">{tr('remote.archive')}</span>
                             <span className="mono text-label">{archived.length}</span>
                             <Chevron open={showArchive} />
                           </button>
@@ -626,8 +645,8 @@ export function SessionDirectory({
           type="search"
           icon="search"
           className="max-sm:focus:text-step-18"
-          placeholder="搜索会话、项目、客户端或设备"
-          aria-label="查找会话、工作区或设备"
+          placeholder={tr('remote.searchSessions')}
+          aria-label={tr('remote.findSession')}
           value={search}
           onChange={(e) => searchFor(e.target.value)}
         />
@@ -638,17 +657,17 @@ export function SessionDirectory({
           scrollTop.current = event.currentTarget.scrollTop;
         }}
         role="region"
-        aria-label="会话列表"
+        aria-label={tr('remote.sessionList')}
         tabIndex={0}
         className="overflow-y-auto overscroll-contain flex-1 min-h-11"
       >
         {query && !matches.length ? (
           <EmptyState
-            title="未找到匹配会话"
-            description="换个关键词或设备试试。"
+            title={tr('remote.noMatchingSessions')}
+            description={tr('remote.searchSuggestion')}
             action={
               <Button size="sm" onClick={() => searchFor('')}>
-                清除筛选
+                {tr('common.clearFilters')}
               </Button>
             }
           />
@@ -659,7 +678,12 @@ export function SessionDirectory({
     </>
   );
   return closeDrawer ? (
-    <Drawer open title="切换会话" placement="left-navigation" onClose={closeDrawer}>
+    <Drawer
+      open
+      title={tr('remote.switchSession')}
+      placement="left-navigation"
+      onClose={closeDrawer}
+    >
       <div className="flex min-h-0 flex-1 flex-col [touch-action:pan-y_pinch-zoom]" {...swipe}>
         {content}
       </div>

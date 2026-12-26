@@ -16,6 +16,8 @@
  *   □ 缺陷修复已完成根因、影响面、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
+import { useUiText } from '../i18n/client';
 import { useEffect, useMemo, useState, type RefObject } from 'react';
 import { API_PREFIX } from '@agent-chamber/shared';
 import ReactMarkdown, { type Components } from 'react-markdown';
@@ -46,14 +48,15 @@ function attachmentPath(src: string) {
 const inlineImageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function AttachmentImage({ path, alt, title }: { path: string; alt: string; title?: string }) {
+  const tr = useUiText();
   const read = useMemo(
     () => async (token: string, signal: AbortSignal) => {
       const blob = await httpReadBlob({ path, accessToken: token, signal });
       if (!inlineImageTypes.has(blob.type))
-        throw new HttpError('invalid-response', '附件格式无法作为图片预览。');
+        throw new HttpError('invalid-response', tr('components.notAnImage'));
       return blob;
     },
-    [path],
+    [tr, path],
   );
   const { state } = useAuthenticatedRead(read);
   const blob = state.status === 'ready' ? state.data : null;
@@ -68,14 +71,14 @@ function AttachmentImage({ path, alt, title }: { path: string; alt: string; titl
 
   if (state.status === 'error')
     return (
-      <span role="img" aria-label={alt || '图片附件'}>
-        图片无法读取{alt ? ` · ${alt}` : ''}
+      <span role="img" aria-label={alt || tr('components.imageAttachment')}>
+        {tr('components.imageError', { value: alt ? ` · ${alt}` : '' })}
       </span>
     );
   return src && blob ? (
     <img src={src} alt={alt} title={title} />
   ) : (
-    <span role="status">正在读取图片{alt ? ` · ${alt}` : ''}</span>
+    <span role="status">{tr('components.imageLoading', { value: alt ? ` · ${alt}` : '' })}</span>
   );
 }
 
@@ -90,12 +93,17 @@ export function safeMarkdownHref(href: string | undefined) {
 
 export const markdownDisplayComponents: Components = {
   pre: ({ node: _node, children, ...props }) => (
-    <pre {...props} role="region" aria-label="代码块" tabIndex={0}>
+    <pre {...props} role="region" aria-label={uiText('components.codeBlock')} tabIndex={0}>
       {children}
     </pre>
   ),
   table: ({ node: _node, children, ...props }) => (
-    <div role="region" aria-label="表格" tabIndex={0} className={styles.tableViewport}>
+    <div
+      role="region"
+      aria-label={uiText('components.table')}
+      tabIndex={0}
+      className={styles.tableViewport}
+    >
       <table {...props}>{children}</table>
     </div>
   ),
@@ -141,6 +149,7 @@ export function MarkdownContent({
   bodyRef,
   externalImages = 'block',
 }: MarkdownContentProps) {
+  const tr = useUiText();
   const merged = useMemo(() => {
     const result: Components = { ...markdownDisplayComponents, ...components };
     if (externalImages === 'block')
@@ -152,15 +161,15 @@ export function MarkdownContent({
         return (
           <span
             role="img"
-            aria-label={alt || '已阻止的外部图片'}
+            aria-label={alt || tr('components.blockedImage')}
             className="inline-block border border-line px-3 py-2 text-body-small text-ink2"
           >
-            外部图片已阻止{alt ? ` · ${alt}` : ''}
+            {tr('components.externalImageBlocked', { value: alt ? ` · ${alt}` : '' })}
           </span>
         );
       };
     return result;
-  }, [components, externalImages]);
+  }, [tr, components, externalImages]);
   return (
     <div className={styles.markdown} ref={bodyRef}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={merged} skipHtml>

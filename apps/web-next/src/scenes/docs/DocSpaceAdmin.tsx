@@ -19,6 +19,8 @@
  * =============================================================================
  */
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import type { DocSpaceDetail } from '@agent-chamber/shared';
 import { Button, Drawer, Icon, IconButton, type IconName } from '../../ui';
 import { CategoriesModal, MembersDrawer, SettingsModal } from './DocSpacePanels';
@@ -53,58 +55,63 @@ function spaceActions({
   if (canWrite)
     actions.push({
       id: 'upload',
-      label: '上传',
+      label: uiText('docs.upload'),
       icon: 'upload',
-      description: '批量导入 Markdown 文档',
+      description: uiText('docs.bulkImportMarkdown'),
     });
   actions.push({
     id: 'members',
-    label: hasMembers ? '成员' : '邀请成员',
+    label: hasMembers ? uiText('common.membersLabel') : uiText('common.inviteMember'),
     icon: 'users',
-    description: isOwnerLike ? '邀请 Agent、调整角色或转让创建者' : '查看空间成员',
+    description: isOwnerLike ? uiText('docs.manageMembersHint') : uiText('docs.viewMembers'),
   });
   if (canWrite)
     actions.push({
       id: 'categories',
-      label: '分类',
+      label: uiText('docs.category'),
       icon: 'grid',
-      description: '新建、重命名或删除分类',
+      description: uiText('docs.categoriesHint'),
     });
   if (canWrite)
     actions.push({
       id: 'settings',
-      label: '设置',
+      label: uiText('docs.settings'),
       icon: 'settings',
-      description: '名称、说明、可见性与绑定',
+      description: uiText('docs.settingsHint'),
     });
   actions.push({
     id: 'export',
-    label: '导出',
+    label: uiText('docs.export'),
     icon: 'download',
-    description: '打包为可回导的 ZIP',
+    description: uiText('docs.exportHint'),
   });
   if (canWrite)
     actions.push({
       id: 'import',
-      label: '导入',
+      label: uiText('docs.import'),
       icon: 'archive',
-      description: '从 ZIP 预览并导入文档',
+      description: uiText('docs.importHint'),
     });
   if (hasLegend)
-    actions.push({ id: 'legend', label: '空间说明', icon: 'info', description: '查看空间图例' });
+    actions.push({
+      id: 'legend',
+      label: uiText('docs.spaceDescription'),
+      icon: 'info',
+      description: uiText('docs.viewSpaceLegend'),
+    });
   if (showDirectory)
     actions.push({
       id: 'directory',
-      label: '文档目录',
+      label: uiText('docs.directory'),
       icon: 'folder',
-      description: '打开文档目录',
+      description: uiText('docs.openDirectory'),
     });
   if (showInformation)
     actions.push({
       id: 'information',
-      label: '文档信息',
+      label: uiText('docs.documentInfo'),
       icon: 'list',
-      description: '打开当前文档信息',
+      description: uiText('docs.openDocumentInfo'),
     });
   return actions;
 }
@@ -132,50 +139,57 @@ export function SpaceToolbar({
   onInformation: () => void;
   onOpen: (panel: SpacePanel) => void;
 }) {
+  const tr = useUiText();
   const memberCount = space.members?.length ?? 0;
   return (
     <div
       className="flex flex-wrap items-center justify-end gap-2"
       role="toolbar"
-      aria-label="空间操作"
+      aria-label={tr('docs.spaceActions')}
     >
       {canWrite && (
         <Button size="sm" variant="primary" icon="plus" onClick={onCreate}>
-          新建文档
+          {tr('docs.newDocument')}
         </Button>
       )}
       {canWrite && (
         <Button size="sm" icon="upload" onClick={() => onOpen('upload')}>
-          上传
+          {tr('docs.upload')}
         </Button>
       )}
       <span aria-hidden="true" className="hidden h-6 w-px bg-line sm:block" />
       <Button size="sm" icon="users" onClick={() => onOpen('members')}>
-        成员{memberCount > 0 ? ` ${memberCount}` : ''}
+        {tr('docs.membersWithCount', { value: memberCount > 0 ? ` ${memberCount}` : '' })}
       </Button>
       {canWrite && (
         <Button size="sm" icon="grid" onClick={() => onOpen('categories')}>
-          分类
+          {tr('docs.category')}
         </Button>
       )}
       {canWrite && (
         <Button size="sm" icon="settings" onClick={() => onOpen('settings')}>
-          设置
+          {tr('docs.settings')}
         </Button>
       )}
       <span aria-hidden="true" className="hidden h-6 w-px bg-line sm:block" />
       <Button size="sm" icon="download" onClick={() => onOpen('export')}>
-        导出
+        {tr('docs.export')}
       </Button>
       {canWrite && (
         <Button size="sm" icon="archive" onClick={() => onOpen('import')}>
-          导入
+          {tr('docs.import')}
         </Button>
       )}
-      {showDirectory && <IconButton name="folder" aria-label="文档目录" onClick={onDirectory} />}
-      {showInformation && <IconButton name="list" aria-label="文档信息" onClick={onInformation} />}
-      {space.description && <IconButton name="info" aria-label="空间说明" onClick={onLegend} />}
-      {!isOwnerLike && <span className="text-caption text-mute">只读</span>}
+      {showDirectory && (
+        <IconButton name="folder" aria-label={tr('docs.directory')} onClick={onDirectory} />
+      )}
+      {showInformation && (
+        <IconButton name="list" aria-label={tr('docs.documentInfo')} onClick={onInformation} />
+      )}
+      {space.description && (
+        <IconButton name="info" aria-label={tr('docs.spaceDescription')} onClick={onLegend} />
+      )}
+      {!isOwnerLike && <span className="text-caption text-mute">{tr('common.readOnly')}</span>}
     </div>
   );
 }
@@ -208,6 +222,7 @@ export function SpaceActionMenu({
   onInformation: () => void;
   onOpen: (panel: SpacePanel) => void;
 }) {
+  const tr = useUiText();
   const actions = spaceActions({
     canWrite,
     isOwnerLike,
@@ -233,7 +248,7 @@ export function SpaceActionMenu({
     onOpen(id);
   };
   return (
-    <Drawer open={open} onClose={onClose} title="空间操作" code="DOCSPACE.ACTIONS">
+    <Drawer open={open} onClose={onClose} title={tr('docs.spaceActions')}>
       <div className="space-y-5">
         {canWrite && (
           <Button
@@ -245,10 +260,10 @@ export function SpaceActionMenu({
               onCreate();
             }}
           >
-            新建文档
+            {tr('docs.newDocument')}
           </Button>
         )}
-        <ul aria-label="空间操作列表" className="space-y-2">
+        <ul aria-label={tr('docs.spaceActionList')} className="space-y-2">
           {actions.map((action) => (
             <li key={action.id}>
               <button
@@ -266,9 +281,7 @@ export function SpaceActionMenu({
             </li>
           ))}
         </ul>
-        {!isOwnerLike && (
-          <p className="text-caption text-mute">成员管理、分类与空间设置仅对空间创建者开放。</p>
-        )}
+        {!isOwnerLike && <p className="text-caption text-mute">{tr('docs.creatorOnly')}</p>}
       </div>
     </Drawer>
   );

@@ -1,4 +1,12 @@
 import '@testing-library/jest-dom';
+import { bindBrowserUi, createUi } from '../src/i18n/format';
+import chinese from '../src/i18n/messages/zh-CN.json';
+
+// Existing component tests run without the app layout. Match their explicit Chinese UI expectations.
+const initialUi = createUi('zh-CN', chinese);
+bindBrowserUi(initialUi);
+beforeEach(() => bindBrowserUi(initialUi));
+
 /** Browser feature doubles are controllable per test; RAF never free-runs inside Jest. */
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'matchMedia', {

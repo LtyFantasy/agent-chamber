@@ -19,6 +19,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -190,6 +191,7 @@ export function DocMarkdown({
   /** Relative links resolve to a real document only after the workspace permits leaving the draft. */
   guard?: DocNavigationGuard;
 }) {
+  const tr = useUiText();
   const router = useRouter();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
@@ -203,7 +205,7 @@ export function DocMarkdown({
       if (!doc) return;
       linkRequest.current?.abort();
       if (!path) {
-        toast('此文档链接无法打开。', 'error');
+        toast(tr('docs.linkUnavailable'), 'error');
         return;
       }
       const controller = new AbortController();
@@ -222,7 +224,7 @@ export function DocMarkdown({
           pathCache.current.set(path, id);
         }
         if (!id) {
-          toast('未找到链接指向的文档。', 'error');
+          toast(tr('docs.linkTargetMissing'), 'error');
         } else if (id === doc.id && hash) {
           window.location.hash = hash;
         } else {
@@ -232,10 +234,10 @@ export function DocMarkdown({
           else router.push(href, { scroll: false });
         }
       } catch {
-        if (!signal.aborted) toast('文档链接读取失败，请重试。', 'error');
+        if (!signal.aborted) toast(tr('docs.linkReadFailed'), 'error');
       }
     },
-    [doc, getAccessToken, guard, query, refreshAccessToken, router, toast],
+    [tr, doc, getAccessToken, guard, query, refreshAccessToken, router, toast],
   );
 
   const components = useMemo<Components>(

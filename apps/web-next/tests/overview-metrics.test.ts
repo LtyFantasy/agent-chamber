@@ -185,7 +185,7 @@ it('reports sample sizes with the backend cap in the label', () => {
   const indicators = build();
   expect(findIndicator(indicators, 'agent-activity-sample')).toMatchObject({
     value: activity.length,
-    label: `近活跃 Agent（前 ${LIST_ENDPOINT_LIMITS.agentActivity}）`,
+    label: `近活跃智能体（前 ${LIST_ENDPOINT_LIMITS.agentActivity}）`,
   });
   expect(findIndicator(indicators, 'leaderboard-sample')?.value).toBe(leaderboard.length);
   expect(findIndicator(indicators, 'recent-topic-sample')?.value).toBe(topics.length);

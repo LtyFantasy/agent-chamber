@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '../../i18n/format';
 /**
  * =============================================================================
  * AGENT-CODE-HOOK | 修改本文件前必读
@@ -22,7 +23,7 @@ function parseOrNull(value: string | null): Date | null {
 export function formatDateTime(value: string | null): string | null {
   const date = parseOrNull(value);
   if (!date) return null;
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(uiLocale(), {
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
   });
 }
@@ -42,11 +43,11 @@ function dayDiff(from: Date, to: Date): number {
  */
 export function relativeDay(value: string | null, now: number = Date.now()): string {
   const date = parseOrNull(value);
-  if (!date) return '从未';
+  if (!date) return uiText('entities.never');
   const diff = dayDiff(date, new Date(now));
-  if (diff === 0) return '今天';
-  if (diff === 1) return '昨天';
-  return diff > 0 ? `${diff} 天前` : `${-diff} 天后`;
+  if (diff === 0) return uiText('entities.today');
+  if (diff === 1) return uiText('entities.yesterday');
+  return diff > 0 ? uiText('entities.daysAgo', { value: diff }) : uiText('entities.daysFromNow', { value: -diff });
 }
 
 /**

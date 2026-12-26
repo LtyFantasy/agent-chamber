@@ -27,6 +27,8 @@
  *   □ 详情是否仍是同一份内容（宽屏与 Drawer 未分叉）
  * =============================================================================
  */
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useMemo, useRef, useState } from 'react';
 import { UserRole } from '@agent-chamber/shared';
 import type { StatusKind } from '../../ui';
@@ -63,8 +65,12 @@ import { useProfileRead } from './use-profile-read';
 import { accountAgeDays, formatDateTime, relativeDay } from './formatters';
 
 const ROLE_LABEL: Record<UserRole, string> = {
-  [UserRole.ADMIN]: 'ADMIN',
-  [UserRole.EDITOR]: 'EDITOR',
+  get [UserRole.ADMIN]() {
+    return uiText('entities.admin');
+  },
+  get [UserRole.EDITOR]() {
+    return uiText('entities.editor');
+  },
 };
 
 const ROLE_TONE: Record<UserRole, 'teal' | 'line'> = {
@@ -74,9 +80,15 @@ const ROLE_TONE: Record<UserRole, 'teal' | 'line'> = {
 
 /** 后端 status 是自由字符串：只翻译已知值，其余原样展示，不猜测。 */
 const STATUS_LABEL: Record<string, string> = {
-  active: '启用中',
-  disabled: '已停用',
-  pending: '待激活',
+  get active() {
+    return uiText('entities.active');
+  },
+  get disabled() {
+    return uiText('common.disabled');
+  },
+  get pending() {
+    return uiText('entities.pendingActivation');
+  },
 };
 
 /** 状态文案：未知值直接回显后端字符串，避免把新状态静默显示成「离线」。 */
@@ -98,30 +110,36 @@ const ROW_GRID =
 /** 行的第二行身份信息：Human 用邮箱，Agent 用描述摘要（两者都可能很长，统一截断 + title）。 */
 function identityLine(entity: EntityRecord): string {
   if (entity.kind === 'human') return entity.email;
-  return entity.descriptionSnippet ?? '未填写介绍';
+  return entity.descriptionSnippet ?? uiText('entities.noDescription');
 }
 
 /** Owner / Fleet 列：Human 看名下 Agent 数，Agent 看所有者。 */
 function ownerLine(entity: EntityRecord): string {
-  return entity.kind === 'human' ? `${entity.agentCount} 个 Agent` : entity.ownerName;
+  return entity.kind === 'human'
+    ? uiText('entities.agentCount', { value: entity.agentCount })
+    : entity.ownerName;
 }
 
 /** Activity 列：Human 看最后登录的相对时间，Agent 看真实消息数。 */
 function activityLine(entity: EntityRecord): string {
   return entity.kind === 'human'
     ? relativeDay(entity.lastLoginAt)
-    : `${entity.messageCount} 条消息`;
+    : uiText('entities.messageCount', { value: entity.messageCount });
 }
 
 /** Activity 的完整说明（title/aria 用），避免相对时间被误读成精确值。 */
 function activityTitle(entity: EntityRecord): string {
-  if (entity.kind === 'human') return formatDateTime(entity.lastLoginAt) ?? '从未登录';
-  return `累计发送 ${entity.messageCount} 条消息；最后活跃 ${formatDateTime(entity.lastActiveAt) ?? '未知'}`;
+  if (entity.kind === 'human')
+    return formatDateTime(entity.lastLoginAt) ?? uiText('entities.neverSignedIn');
+  return uiText('entities.activitySummary', {
+    value: entity.messageCount,
+    value2: formatDateTime(entity.lastActiveAt) ?? uiText('common.unknown'),
+  });
 }
 
 /** 角色标签文案：Human 是 ADMIN/EDITOR，Agent 是 AGENT。 */
 function entityRoleLabel(entity: EntityRecord): string {
-  return entity.kind === 'human' ? ROLE_LABEL[entity.role] : 'AGENT';
+  return entity.kind === 'human' ? ROLE_LABEL[entity.role] : uiText('entities.agent');
 }
 
 function entityRoleIcon(entity: EntityRecord): 'bolt' | 'human' | 'bot' {
@@ -169,38 +187,41 @@ export function EntityTable({
   onPage,
   onResetFilters,
 }: EntityTableProps) {
+  const tr = useUiText();
   const lastPage = Math.max(1, totalPages);
   return (
-    <Panel title="Directory" code="ADMIN.ENTITIES">
+    <Panel title={tr('entities.directory')}>
       {failure && (
         <p
           role="alert"
           className="mb-3 border border-rose/40 bg-rose/5 px-3 py-2 text-step-11 text-rose"
         >
-          刷新失败：{failure}；当前显示上一批数据。
+          {tr('entities.refreshFailed', { value: failure })}
         </p>
       )}
       {notice && <div className="mb-3">{notice}</div>}
       <div className={cn(ROW_GRID, 'border-b border-line pb-2 label text-step-9 text-mute-strong')}>
-        <span>Entity</span>
-        <span className="hidden md:block">Role</span>
-        <span className="hidden lg:block">Owner / Fleet</span>
-        <span className="hidden xl:block">Activity</span>
-        <span className="text-right">Status</span>
+        <span>{tr('entities.entity')}</span>
+        <span className="hidden md:block">{tr('entities.role')}</span>
+        <span className="hidden lg:block">{tr('entities.ownerFleet')}</span>
+        <span className="hidden xl:block">{tr('entities.activity')}</span>
+        <span className="text-right">{tr('entities.status')}</span>
       </div>
       {items.length === 0 ? (
         <EmptyState
           className="mt-4"
-          title={emptyReason === 'no-entities' ? '目录还是空的' : '没有匹配的实体'}
+          title={
+            emptyReason === 'no-entities' ? tr('entities.emptyDirectory') : tr('common.noEntities')
+          }
           description={
             emptyReason === 'no-entities'
-              ? '还没有人类账号或 Agent。可以先新建一个人类账号，或由账号所有者注册 Agent。'
-              : '当前类型与搜索条件下没有结果；重置筛选可以回到完整目录。'
+              ? tr('entities.emptyDirectoryHint')
+              : tr('entities.noMatches')
           }
           action={
             emptyReason === 'no-match' ? (
               <Button size="sm" icon="retry" onClick={onResetFilters}>
-                重置筛选
+                {tr('common.resetFilters')}
               </Button>
             ) : undefined
           }
@@ -286,27 +307,27 @@ export function EntityTable({
       {/* 底部工具栏：翻页/刷新/SHOWING 集中在一处，长列表不需要滚回顶部换页。 */}
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
         <span className="mono text-step-11 text-mute-strong">
-          SHOWING {items.length} / {total}
+          {tr('entities.showing')} {items.length} / {total}
         </span>
         <div className="flex items-center gap-2">
           <IconButton
             name="back"
-            aria-label="上一页"
+            aria-label={tr('common.previous')}
             disabled={page <= 1 || refreshing}
             onClick={() => onPage(Math.max(1, page - 1))}
           />
           <span className="mono text-step-11 text-ink2" aria-live="polite">
-            第 {page} / {lastPage} 页
+            {tr('common.pageOf', { value: page, value2: lastPage })}
           </span>
           <IconButton
             name="arrow"
-            aria-label="下一页"
+            aria-label={tr('common.next')}
             disabled={page >= lastPage || refreshing}
             onClick={() => onPage(page + 1)}
           />
           <IconButton
             name="retry"
-            aria-label="刷新实体目录"
+            aria-label={tr('entities.refreshDirectory')}
             active={refreshing}
             disabled={refreshing}
             onClick={onReload}
@@ -351,6 +372,7 @@ export function EntityProfile({
   onEdit,
   onDelete,
 }: EntityProfileProps) {
+  const tr = useUiText();
   const [trail, setTrail] = useState<ProfileLocation[]>(() =>
     root ? [{ id: root.id, fleet: INITIAL_FLEET_VIEW }] : [],
   );
@@ -380,10 +402,16 @@ export function EntityProfile({
   };
 
   const content = (
-    <div ref={focusTarget} tabIndex={-1} role="region" aria-label="详情内容" className="min-w-0">
+    <div
+      ref={focusTarget}
+      tabIndex={-1}
+      role="region"
+      aria-label={tr('entities.details')}
+      className="min-w-0"
+    >
       {relatedId && (
         <Button size="sm" variant="ghost" icon="back" onClick={back} className="mb-3">
-          返回上一实体
+          {tr('entities.previousEntity')}
         </Button>
       )}
       {entity?.kind === 'human' ? (
@@ -406,37 +434,40 @@ export function EntityProfile({
         <AgentDetail entity={entity} onPick={navigate} />
       ) : relatedId ? (
         state.status === 'error' ? (
-          <ErrorState title="关联实体暂不可用" description={state.message} onRetry={retry} />
+          <ErrorState
+            title={tr('entities.relatedUnavailable')}
+            description={state.message}
+            onRetry={retry}
+          />
         ) : (
-          <Loading label="正在读取关联实体" />
+          <Loading label={tr('entities.loadingRelated')} />
         )
       ) : linkFallback?.status === 'error' ? (
         <div className="grid gap-3">
           <ErrorState
-            title="深链实体不可用"
+            title={tr('entities.linkUnavailable')}
             description={linkFallback.message}
             onRetry={linkFallback.retry}
           />
           {onClearLink && (
             <Button size="sm" variant="ghost" onClick={onClearLink}>
-              返回实体目录
+              {tr('entities.backToDirectory')}
             </Button>
           )}
         </div>
       ) : linkFallback?.status === 'loading' ? (
-        <Loading label="正在读取深链实体" />
+        <Loading label={tr('entities.loadingLinkedEntity')} />
       ) : (
         <EmptyState
-          title="未选择实体"
-          description="在左侧目录里选择一位用户或 Agent，这里显示其真实资料与可执行操作。"
+          title={tr('entities.nothingSelected')}
+          description={tr('entities.selectionHint')}
         />
       )}
     </div>
   );
   return wide ? (
     <Panel
-      title="Profile"
-      code="ENTITY.DETAIL"
+      title={tr('entities.profile')}
       teal
       className="xl:sticky xl:top-4"
       data-profile-id={entity?.id}
@@ -466,7 +497,12 @@ function Metrics({ cells }: { cells: readonly { value: string; label: string }[]
 
 /** 弱化的实体 ID：详情以任务为主，但排查时仍需要一个可复制的真实标识。 */
 function EntityId({ id, className }: { id: string; className?: string }) {
-  return <p className={cn('mono text-step-9 text-mute/80 break-all', className)}>ENTITY {id}</p>;
+  const tr = useUiText();
+  return (
+    <p className={cn('mono text-step-9 text-mute/80 break-all', className)}>
+      {tr('entities.entityLabel')} {id}
+    </p>
+  );
 }
 
 function IdentityHeader({
@@ -478,6 +514,7 @@ function IdentityHeader({
   roleLabel: string;
   roleTone: 'teal' | 'line' | 'violet';
 }) {
+  const tr = useUiText();
   return (
     <div className="flex items-center gap-4">
       <Avatar
@@ -501,7 +538,9 @@ function IdentityHeader({
           className="mono text-step-10-5 text-mute-strong truncate"
           title={entity.kind === 'human' ? entity.email : entity.ownerName}
         >
-          {entity.kind === 'human' ? entity.email : `Owner ${entity.ownerName}`}
+          {entity.kind === 'human'
+            ? entity.email
+            : tr('entities.ownerName', { value: entity.ownerName })}
         </div>
       </div>
       <Tag tone={roleTone} className="shrink-0">
@@ -520,6 +559,7 @@ interface HumanDetailProps {
 }
 
 function HumanDetail({ entity, isSelf, onEdit, onDelete, relations }: HumanDetailProps) {
+  const tr = useUiText();
   const age = accountAgeDays(entity.createdAt);
   return (
     <div data-entity-detail={entity.id}>
@@ -530,15 +570,15 @@ function HumanDetail({ entity, isSelf, onEdit, onDelete, relations }: HumanDetai
       />
       <Metrics
         cells={[
-          { value: age === null ? '—' : String(age), label: '账号天数' },
-          { value: String(entity.agentCount), label: '名下 Agent' },
-          { value: relativeDay(entity.lastLoginAt), label: '最后登录' },
+          { value: age === null ? '—' : String(age), label: tr('entities.accountAge') },
+          { value: String(entity.agentCount), label: tr('entities.ownedAgents') },
+          { value: relativeDay(entity.lastLoginAt), label: tr('entities.lastSignIn') },
         ]}
       />
       <Divider className="my-4" />
-      <Kv k="角色" v={ROLE_LABEL[entity.role]} />
+      <Kv k={tr('entities.role')} v={ROLE_LABEL[entity.role]} />
       <Kv
-        k="账号状态"
+        k={tr('entities.accountStatus')}
         v={
           <span className="inline-flex items-center gap-2">
             <StatusDot status={entityStatusKind(entity.status)} />
@@ -546,28 +586,29 @@ function HumanDetail({ entity, isSelf, onEdit, onDelete, relations }: HumanDetai
           </span>
         }
       />
-      <Kv k="创建时间" v={formatDateTime(entity.createdAt) ?? '未知'} />
-      <Kv k="最后登录" v={formatDateTime(entity.lastLoginAt) ?? '从未登录'} />
+      <Kv k={tr('common.createdAt')} v={formatDateTime(entity.createdAt) ?? tr('common.unknown')} />
+      <Kv
+        k={tr('entities.lastSignIn')}
+        v={formatDateTime(entity.lastLoginAt) ?? tr('entities.neverSignedIn')}
+      />
 
       {relations}
 
       {isSelf && (
         <p className="mt-3 border border-amber/40 bg-amber/5 px-3 py-2 text-step-11 text-ink2">
-          这是当前登录账号：平台不允许删除或降级自己；停用自己会导致无法再登录。
+          {tr('entities.selfRestrictions')}
         </p>
       )}
 
       <div className="mt-5 flex flex-wrap gap-3">
         <Button variant="primary" size="sm" onClick={() => onEdit(entity)}>
-          编辑账号
+          {tr('entities.editAccount')}
         </Button>
         <Button size="sm" disabled={isSelf} onClick={() => onDelete(entity)}>
-          删除账号
+          {tr('entities.deleteAccount')}
         </Button>
       </div>
-      <p className="mt-3 text-step-11 text-mute-strong">
-        删除是软删除：账号从目录消失、凭证在同事务内吊销，历史消息与任务不受影响。
-      </p>
+      <p className="mt-3 text-step-11 text-mute-strong">{tr('entities.softDeleteHint')}</p>
       <EntityId id={entity.id} className="mt-3" />
     </div>
   );
@@ -580,11 +621,12 @@ function AgentDetail({
   entity: AgentEntityRecord;
   onPick: (id: string) => void;
 }) {
+  const tr = useUiText();
   return (
     <div data-entity-detail={entity.id}>
-      <IdentityHeader entity={entity} roleLabel="AGENT" roleTone="violet" />
+      <IdentityHeader entity={entity} roleLabel={tr('entities.agent')} roleTone="violet" />
       <p className="mt-4 text-body-small text-ink2 break-words">
-        {entity.descriptionSnippet ?? '这个 Agent 还没有填写介绍。'}
+        {entity.descriptionSnippet ?? tr('common.emptyAgentBio')}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         {entity.capabilities.length > 0 ? (
@@ -594,20 +636,20 @@ function AgentDetail({
             </Tag>
           ))
         ) : (
-          <span className="text-step-11 text-mute">未声明能力标签</span>
+          <span className="text-step-11 text-mute">{tr('entities.noCapabilities')}</span>
         )}
       </div>
       <Metrics
         cells={[
-          { value: String(entity.topicCount), label: '参与 Topic' },
-          { value: String(entity.messageCount), label: '发送消息' },
-          { value: relativeDay(entity.lastActiveAt), label: '最后活跃' },
+          { value: String(entity.topicCount), label: tr('entities.joinedTopics') },
+          { value: String(entity.messageCount), label: tr('common.sendMessage') },
+          { value: relativeDay(entity.lastActiveAt), label: tr('entities.lastActive') },
         ]}
       />
       <Divider className="my-4" />
       <AgentOwner entity={entity} onPick={onPick} />
       <Kv
-        k="状态"
+        k={tr('common.status')}
         v={
           <span className="inline-flex items-center gap-2">
             <StatusDot status={entityStatusKind(entity.status)} />
@@ -615,11 +657,14 @@ function AgentDetail({
           </span>
         }
       />
-      <Kv k="创建时间" v={formatDateTime(entity.createdAt) ?? '未知'} />
-      <Kv k="最后活跃" v={formatDateTime(entity.lastActiveAt) ?? '未知'} />
+      <Kv k={tr('common.createdAt')} v={formatDateTime(entity.createdAt) ?? tr('common.unknown')} />
+      <Kv
+        k={tr('entities.lastActive')}
+        v={formatDateTime(entity.lastActiveAt) ?? tr('common.unknown')}
+      />
       <AgentActivity key={entity.id} id={entity.id} />
       <p className="mt-4 border border-line bg-paper-raised/50 px-3 py-2 text-step-11 text-mute-strong">
-        Agent 的凭证与配置由所属人类管理；当前目录仅提供只读资料。
+        {tr('entities.agentReadOnly')}
       </p>
       <EntityId id={entity.id} className="mt-3" />
     </div>

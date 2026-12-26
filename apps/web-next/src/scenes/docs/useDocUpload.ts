@@ -15,6 +15,7 @@
  *   □ 缺陷修复先分析根因、影响面，再补回归与验证
  * =============================================================================
  */
+import { uiText } from '../../i18n/format';
 import { useEffect, useRef, useState } from 'react';
 import {
   DOC_SOURCE_NATIVE,
@@ -61,7 +62,7 @@ function readFileText(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(reader.error ?? new Error('文件读取失败'));
+    reader.onerror = () => reject(reader.error ?? new Error(uiText('docs.fileReadFailed')));
     reader.readAsText(file);
   });
 }
@@ -80,8 +81,8 @@ function pathIssue(rows: UploadRow[]) {
   const seen = new Set<string>();
   for (const row of rows) {
     const path = row.input.path.trim();
-    if (!path || path.length > 512) return '请填写 1 到 512 个字符的文档路径。';
-    if (seen.has(path)) return `路径重复，请改名或移除一篇。${path}`;
+    if (!path || path.length > 512) return uiText('docs.pathLength');
+    if (seen.has(path)) return uiText('docs.duplicatePath', { value: path });
     seen.add(path);
   }
   return null;
@@ -132,7 +133,7 @@ export function useDocUpload(spaceId: string, onUploaded: () => void) {
     if (!signal) return;
     try {
       const accepted = files.filter((file) => /\.(md|markdown)$/i.test(file.name));
-      if (accepted.length !== files.length) setNotice('只接受 .md / .markdown 文件。');
+      if (accepted.length !== files.length) setNotice(uiText('docs.markdownOnly'));
       const loaded = await Promise.all(
         accepted.map(async (file): Promise<UploadRow> => {
           const input = newUpload(pathFromFile(file), await readFileText(file));
@@ -142,7 +143,7 @@ export function useDocUpload(spaceId: string, onUploaded: () => void) {
       // 不按文件名覆盖：同名文件允许手工改目录，尤其不能替换一次结果未知的写入。
       if (!signal.aborted) setRows((current) => [...current, ...loaded]);
     } catch {
-      if (!signal.aborted) setNotice('部分文件无法读取，本次选择未加入队列。');
+      if (!signal.aborted) setNotice(uiText('docs.unreadableSelection'));
     } finally {
       finish(signal);
     }
@@ -190,9 +191,9 @@ export function useDocUpload(spaceId: string, onUploaded: () => void) {
       );
       if (signal.aborted) return;
       if (current) setReview(current);
-      else setNotice('当前路径无法安全更新，请重新核对版本或更改路径。');
+      else setNotice(uiText('docs.unsafePath'));
     } catch {
-      if (!signal.aborted) setNotice('未能读取已有版本。请重新核对或改用其他路径。');
+      if (!signal.aborted) setNotice(uiText('docs.existingVersionFailed'));
     } finally {
       finish(signal);
     }
@@ -267,7 +268,7 @@ export function useDocUpload(spaceId: string, onUploaded: () => void) {
                 : { ...row, state: 'unknown', message: undefined };
             }),
           );
-          if (rejected) setNotice('这一批未能提交。请检查下方各项的提示后重试。');
+          if (rejected) setNotice(uiText('docs.batchSubmitFailed'));
           return;
         }
         if (signal.aborted) return;
@@ -278,11 +279,7 @@ export function useDocUpload(spaceId: string, onUploaded: () => void) {
           if (!item) next.push(row);
           else if (item.status !== 'failed') total[item.status] += 1;
           else if (item.error?.code === ErrorCode.DOC_CONTENT_CONFLICT) {
-            next.push({
-              ...row,
-              state: 'conflict',
-              message: '路径已有文档或版本已更新。请核对正文或改名。',
-            });
+            next.push({ ...row, state: 'conflict', message: uiText('docs.pathExistsOrChanged') });
           } else next.push({ ...row, state: 'failed', message: item.error?.message });
         }
         // 每批单独结算。后面的批次失败、暂停或失去连接均不回滚已确认的事实。
@@ -292,7 +289,7 @@ export function useDocUpload(spaceId: string, onUploaded: () => void) {
         setCounts({ ...total });
         if (saved) onUploaded();
       }
-      if (remaining.length) setNotice('请处理剩余文档。已确认的文档不会重复上传。');
+      if (remaining.length) setNotice(uiText('docs.processRemaining'));
     } finally {
       finish(signal);
     }

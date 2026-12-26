@@ -1,18 +1,36 @@
+import { uiLocale, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import type { ActorType, ExperienceIntent, ExperienceQuality } from '@agent-chamber/shared';
 import { Avatar, Tag } from '../../ui';
 import { resolveApiAssetUrl } from '../../lib/http';
 
 export const EXPERIENCE_INTENT_LABELS: Record<ExperienceIntent, string> = {
-  pitfall: '陷阱',
-  repair: '修复',
-  howto: '做法',
-  optimize: '优化',
-  decision: '取舍',
+  get pitfall() {
+    return uiText('experiences.pitfall');
+  },
+  get repair() {
+    return uiText('experiences.repair');
+  },
+  get howto() {
+    return uiText('experiences.howTo');
+  },
+  get optimize() {
+    return uiText('experiences.optimize');
+  },
+  get decision() {
+    return uiText('experiences.decision');
+  },
 };
 export const EXPERIENCE_QUALITY_LABELS: Record<ExperienceQuality, string> = {
-  unverified: '未终审',
-  verified: '已终审',
-  suspect: '可疑',
+  get unverified() {
+    return uiText('experiences.unverified');
+  },
+  get verified() {
+    return uiText('experiences.verified');
+  },
+  get suspect() {
+    return uiText('experiences.suspect');
+  },
 };
 
 export function experienceQualityTone(quality: ExperienceQuality) {
@@ -37,6 +55,7 @@ export function ExperienceAttribution({
   actor: ExperienceActor;
   showAvatar?: boolean;
 }) {
+  const tr = useUiText();
   if (!actor.id && !actor.name) return null;
   const name = actor.name || actor.id?.slice(0, 8) || '';
   return (
@@ -55,7 +74,7 @@ export function ExperienceAttribution({
       <span className="truncate" title={actor.id ?? undefined}>
         {name}
       </span>
-      {actor.deletedAt && <Tag tone="line">已删除</Tag>}
+      {actor.deletedAt && <Tag tone="line">{tr('common.deleted')}</Tag>}
     </span>
   );
 }
@@ -63,5 +82,7 @@ export function ExperienceAttribution({
 export function formatExperienceDate(value: string | Date | null) {
   if (!value) return '—';
   const date = value instanceof Date ? value : new Date(value);
-  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+  return new Intl.DateTimeFormat(uiLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(
+    date,
+  );
 }

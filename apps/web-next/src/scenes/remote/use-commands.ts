@@ -1,3 +1,4 @@
+import { uiText } from '../../i18n/format';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { canResumeNative, supportsNative } from '@agent-chamber/remote-protocol';
 import type {
@@ -14,10 +15,18 @@ import { failure } from './use-remote';
 import type { Staged } from './DraftAttachments';
 
 export const compactionLabels = {
-  running: '正在压缩上下文…',
-  completed: '上下文压缩完成。',
-  failed: '上下文压缩失败，请在电脑上查看。',
-  unknown: '压缩结果未知，请先在电脑上核对。',
+  get running() {
+    return uiText('remote.compactingContext');
+  },
+  get completed() {
+    return uiText('remote.compactComplete');
+  },
+  get failed() {
+    return uiText('remote.compactFailed');
+  },
+  get unknown() {
+    return uiText('remote.compactUnknown');
+  },
 };
 
 function compactStatus(op: Operation, session?: RemoteSession) {
@@ -112,7 +121,7 @@ export function receiptLabel(
       const status = compactStatus({ endpointId, request, result }, snapshot?.session);
       if (status) return compactionLabels[status];
       if (result.state === 'unknown') return compactionLabels.unknown;
-      if (result.state === 'accepted') return '已受理压缩请求，等待原生结果。';
+      if (result.state === 'accepted') return uiText('remote.compactAccepted');
     }
   }
   // 受理只说明请求已到设备。按原目标核对原生终态，不从空闲、消息或其他轮次推断。
@@ -139,97 +148,97 @@ export function receiptLabel(
       (latest && latest !== action.expectedTurnId)
     )
       return null;
-    return '该轮次已中断。';
+    return uiText('remote.turnStopped');
   }
   switch (result.state) {
     case 'pending':
-      if (action.kind === 'open' && action.resume) return '正在电脑后台恢复原会话…';
+      if (action.kind === 'open' && action.resume) return uiText('remote.restoringSession');
       if (
         action.kind === 'open' &&
         (snapshot?.session.capabilities.offline || snapshot?.session.capabilities.claude)
       )
-        return '正在读取原会话…';
-      if (action.kind === 'open') return '正在连接原会话…';
+        return uiText('remote.readingSession');
+      if (action.kind === 'open') return uiText('remote.connectingSession');
       if (action.kind === 'send' && action.attachments?.length)
-        return '已上传至 Chamber，等待设备接收并投递原生会话…';
-      return '已提交，等待设备回执…';
+        return uiText('remote.waitingForDelivery');
+      return uiText('remote.waitingForReceipt');
     case 'unknown':
-      if (action.kind === 'open' && action.resume)
-        return '恢复结果未知，请先在电脑上核对，避免重复启动。';
+      if (action.kind === 'open' && action.resume) return uiText('remote.resumeUnknown');
       if (action.kind === 'send' && snapshot?.session.capabilities.claude)
-        return '外部消息送达情况未知。请先在电脑上核对，避免重复发送。';
-      if (action.kind === 'open') return '原会话连接未确认。可以查询回执，重新连接不会重发消息。';
-      return '结果待确认，请先在电脑核对，避免重复操作。';
+        return uiText('remote.externalMessageUnknown');
+      if (action.kind === 'open') return uiText('remote.connectionUnconfirmed');
+      return uiText('remote.resultUnconfirmed');
     case 'rejected':
       switch (result.reason) {
         case 'claude_untrusted':
-          return '请先在电脑的项目目录运行 claude，核对并处理项目信任提示。';
+          return uiText('remote.claudeTrustRequired');
         case 'occupied':
-          if (action.kind === 'send')
-            return '其他客户端正在使用这条会话，消息未发送。请刷新后重新连接。';
-          return '原会话已在运行，请刷新后连接，避免重复启动。';
+          if (action.kind === 'send') return uiText('remote.sessionInUse');
+          return uiText('remote.alreadyRunning');
         case 'history_unavailable':
-          return '暂时无法读取原会话历史，请稍后重新连接。';
+          return uiText('remote.historyUnavailable');
         case 'history_too_large':
-          return '原会话历史过大，电脑端无法载入。请检查 Connector 版本后重新连接。';
+          return uiText('remote.historyTooLarge');
         case 'stale_turn':
           return action.kind === 'send'
-            ? '原轮次已结束或切换，消息未发送。请核对后再发送。'
-            : '原轮次已结束或切换，本次操作未执行。';
+            ? uiText('remote.turnChangedBeforeSend')
+            : uiText('remote.turnChangedBeforeAction');
         case 'access_confirmation_required':
-          return '原生权限已变化，消息未发送。请核对最新权限后再发送。';
+          return uiText('remote.permissionsChanged');
         case 'stale_request':
-          return '这项审批已失效，请查看最新请求。';
+          return uiText('remote.approvalExpired');
         case 'stale_target':
         case 'open_required':
-          return '会话连接已变化，请重新连接原会话。';
+          return uiText('remote.connectionChanged');
         case 'busy':
-          return '设备还在处理上一项操作，请稍后再试。';
+          return uiText('remote.deviceBusy');
         case 'expired':
-          return '操作已过期，请核对会话状态。';
+          return uiText('remote.operationExpired');
         case 'workspace':
-          return '工作区不可用，请在电脑上检查授权。';
+          return uiText('remote.workspaceUnavailable');
         case 'native_rejected':
-          return '原生客户端拒绝了操作，请在电脑上查看。';
+          return uiText('remote.nativeRejected');
         case 'outbox_full':
-          return '设备仍有未同步的消息，请等待同步完成。';
+          return uiText('remote.pendingMessages');
         case 'unsupported':
         case 'unavailable':
         case 'Not dispatched':
-          return '当前状态不支持此操作，设备未执行。';
+          return uiText('remote.actionNotSupported');
         default:
-          return result.reason || '设备未执行，请核对当前轮次。';
+          return result.reason || uiText('remote.deviceDidNotRun');
       }
     case 'accepted':
       if (action.kind === 'send' && snapshot?.session.capabilities.claude)
-        return '已提交外部消息，无法确认 Claude Code 何时读取或执行。';
+        return uiText('remote.externalMessageSubmitted');
       if (action.kind === 'send' && result.delivery === 'native')
-        return '原生客户端已受理，实际发送轮次待确认。';
-      return '设备已受理，执行结果待确认。';
+        return uiText('remote.nativeAccepted');
+      return uiText('remote.deviceAccepted');
     case 'queued':
-      return '已加入原生队列，等待下一轮。';
+      return uiText('remote.queuedForNextTurn');
     case 'applied':
       if (action.kind === 'send' && snapshot?.session.capabilities.claude)
-        return '已提交外部消息，无法确认 Claude Code 何时读取或执行。';
-      if (action.kind === 'stop') return '设备已执行停止请求。';
-      if (action.kind === 'approve') return '设备已处理本次决定。';
-      if (action.kind === 'rename') return '原生会话已改名。';
+        return uiText('remote.externalMessageSubmitted');
+      if (action.kind === 'stop') return uiText('remote.stopExecuted');
+      if (action.kind === 'approve') return uiText('remote.decisionHandled');
+      if (action.kind === 'rename') return uiText('remote.nativeRenamed');
       if (action.kind === 'goal') {
-        if (action.operation === 'cancel') return '已取消原生目标，当前轮次仍可能继续。';
-        return action.operation === 'pause' ? '已暂停原生目标。' : '已继续原生目标。';
+        if (action.operation === 'cancel') return uiText('remote.goalCanceled');
+        return action.operation === 'pause'
+          ? uiText('remote.goalPaused')
+          : uiText('remote.goalResumed');
       }
-      if (action.kind === 'create') return '已创建会话。';
+      if (action.kind === 'create') return uiText('remote.sessionCreated');
       if (action.kind === 'open' && snapshot?.session.capabilities.offline)
-        return '已读取设备历史。';
-      if (action.kind === 'open') return '已连接原会话。';
-      if (action.kind === 'settings') return '设置请求已执行，请核对原生客户端同步的实际设置。';
-      if (action.kind === 'fetch') return '已读取文件。';
-      if (action.kind !== 'send') return '操作已执行。';
+        return uiText('remote.historyLoaded');
+      if (action.kind === 'open') return uiText('remote.originalConnected');
+      if (action.kind === 'settings') return uiText('remote.settingsApplied');
+      if (action.kind === 'fetch') return uiText('remote.fileRead');
+      if (action.kind !== 'send') return uiText('remote.actionCompleted');
       if (result.delivery === 'steer' && result.turnId && result.turnId === action.expectedTurnId)
-        return '已插入指定轮次。';
-      if (result.delivery === 'newTurn' && result.turnId) return '已送入新一轮。';
-      if (result.delivery === 'queue') return '已加入原生队列。';
-      return '设备已接收，落点待确认。';
+        return uiText('remote.steeredToTurn');
+      if (result.delivery === 'newTurn' && result.turnId) return uiText('remote.sentToNewTurn');
+      if (result.delivery === 'queue') return uiText('remote.nativeQueued');
+      return uiText('remote.deliveryUnconfirmed');
   }
 }
 

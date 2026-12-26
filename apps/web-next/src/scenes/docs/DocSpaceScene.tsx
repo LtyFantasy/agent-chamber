@@ -22,6 +22,7 @@
  * =============================================================================
  */
 
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -116,6 +117,7 @@ function CompactSpaceHeader({
   onLegend: () => void;
   onActions: () => void;
 }) {
+  const tr = useUiText();
   return (
     <div className="panel brackets flex min-w-0 items-center gap-0.5 py-2 pl-0.5 pr-1.5">
       <PageBack href={backHref} label={backLabel} className="border-0 bg-transparent" />
@@ -135,13 +137,17 @@ function CompactSpaceHeader({
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
-        {canWrite && <IconButton name="plus" aria-label="新建文档" onClick={onCreate} />}
-        <IconButton name="folder" aria-label="文档目录" onClick={onDirectory} />
-        {reading && activeDoc && (
-          <IconButton name="list" aria-label="文档信息" onClick={onInformation} />
+        {canWrite && (
+          <IconButton name="plus" aria-label={tr('docs.newDocument')} onClick={onCreate} />
         )}
-        {space.description && <IconButton name="info" aria-label="空间说明" onClick={onLegend} />}
-        <IconButton name="menu" aria-label="空间操作" onClick={onActions} />
+        <IconButton name="folder" aria-label={tr('docs.directory')} onClick={onDirectory} />
+        {reading && activeDoc && (
+          <IconButton name="list" aria-label={tr('docs.documentInfo')} onClick={onInformation} />
+        )}
+        {space.description && (
+          <IconButton name="info" aria-label={tr('docs.spaceDescription')} onClick={onLegend} />
+        )}
+        <IconButton name="menu" aria-label={tr('docs.spaceActions')} onClick={onActions} />
       </div>
     </div>
   );
@@ -152,6 +158,7 @@ function SpaceWorkspace({
   docId,
   query,
 }: Omit<SceneProps, 'spaceId'> & { space: DocSpaceDetail }) {
+  const tr = useUiText();
   const router = useRouter();
   const { user, getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
@@ -227,9 +234,9 @@ function SpaceWorkspace({
       );
       setSpace(next);
     } catch (error) {
-      toast(error instanceof HttpError ? error.message : '空间信息刷新失败，请稍后再试。', 'error');
+      toast(error instanceof HttpError ? error.message : tr('docs.refreshSpaceFailed'), 'error');
     }
-  }, [space.id, getAccessToken, refreshAccessToken, toast]);
+  }, [tr, space.id, getAccessToken, refreshAccessToken, toast]);
 
   const loadDoc = useCallback(
     (token: string, signal: AbortSignal) => readSpaceDocument(space.id, docId ?? '', token, signal),
@@ -238,7 +245,7 @@ function SpaceWorkspace({
   const { state, retry } = useAuthenticatedRead(
     docId ? loadDoc : null,
     revision,
-    '文档不存在、无法访问或不在此空间中。',
+    tr('docs.documentUnavailable'),
   );
   const selected = docId && state.status === 'ready' ? state.data : null;
   const displayedDoc = editing?.mode === 'edit' ? editing.doc : selected;
@@ -261,7 +268,7 @@ function SpaceWorkspace({
   const compactHeader = !wideDirectory && Boolean(docId);
   // One level up: reading a document returns to the space root; the space root returns to the library.
   const backHref = docId ? docSpaceHref(space.id, query) : docDirectoryHref(query.spacePage);
-  const backLabel = docId ? '返回空间' : '返回文档空间列表';
+  const backLabel = docId ? tr('docs.backToSpace') : tr('docs.backToSpaces');
 
   const armHistory = useCallback((session: EditorSession) => {
     if (window.history.state?.[HISTORY_GUARD] === session.key) return;
@@ -313,7 +320,7 @@ function SpaceWorkspace({
         }
       };
       if (exitState.current === 'busy') {
-        toast('正在保存或上传，完成后才能离开。', 'info');
+        toast(tr('docs.saveOrUploadInProgress'), 'info');
         return false;
       }
       if (exitState.current === 'dirty') {
@@ -323,7 +330,7 @@ function SpaceWorkspace({
       leave();
       return true;
     },
-    [closeEditor, consumeSentinel, toast],
+    [tr, closeEditor, consumeSentinel, toast],
   );
 
   useEffect(() => {
@@ -365,7 +372,7 @@ function SpaceWorkspace({
           return;
         }
         if (exitState.current === 'busy') {
-          toast('正在处理草稿，完成后才能离开。', 'info');
+          toast(tr('docs.draftInProgress'), 'info');
           if (!targetIsSentinel) armHistory(session);
           return;
         }
@@ -388,7 +395,7 @@ function SpaceWorkspace({
         return;
       }
       if (exitState.current === 'busy') {
-        toast('正在处理草稿，完成后才能离开。', 'info');
+        toast(tr('docs.draftInProgress'), 'info');
         router.replace(session.originUrl);
         return;
       }
@@ -402,7 +409,7 @@ function SpaceWorkspace({
     };
     window.addEventListener('popstate', restoreHistory);
     return () => window.removeEventListener('popstate', restoreHistory);
-  }, [armHistory, closeEditor, router, toast]);
+  }, [tr, armHistory, closeEditor, router, toast]);
 
   useEffect(() => {
     const captureNavigation = (event: MouseEvent) => {
@@ -445,14 +452,13 @@ function SpaceWorkspace({
         return;
       }
 
-      // Shell logout is a button rather than a link. Guard it here without modifying the global Shell.
+      // Use the Shell action marker so translated or user-supplied text cannot bypass or trigger the guard.
       const button = origin.closest<HTMLButtonElement>('button');
       if (!button || logoutReplay.current.has(button)) {
         if (button) logoutReplay.current.delete(button);
         return;
       }
-      const label = button.getAttribute('aria-label') ?? button.textContent?.trim();
-      if (label !== '退出登录') return;
+      if (!button.hasAttribute('data-chamber-logout')) return;
       event.preventDefault();
       event.stopPropagation();
       guard(() => {
@@ -484,7 +490,7 @@ function SpaceWorkspace({
   function saved(result: UpsertDocResult, options: DocSavedOptions = {}) {
     setRevision((value) => value + 1);
     if (options.preserveDraft) {
-      toast('已刷新已保存内容；较新的本地输入仍保留。', 'info');
+      toast(tr('docs.savedContentRefreshed'), 'info');
       return;
     }
     const session = editingRef.current;
@@ -492,10 +498,10 @@ function SpaceWorkspace({
     closeEditor();
     toast(
       options.unchanged
-        ? '内容没有变化，未创建新版本；正在打开真实文档。'
+        ? tr('docs.unchangedContent')
         : creating
-          ? '文档已保存，正在打开真实文档。'
-          : '文档已保存，已刷新当前工作区。',
+          ? tr('docs.savedOpening')
+          : tr('docs.savedRefreshed'),
       options.unchanged ? 'info' : 'success',
     );
     if (creating)
@@ -528,7 +534,6 @@ function SpaceWorkspace({
           <div className="min-w-0 flex-1">
             <SectionTitle
               title={space.name}
-              seq="SEQUENCE 05"
               sub={space.slug}
               right={
                 <SpaceToolbar
@@ -553,9 +558,9 @@ function SpaceWorkspace({
           role="alert"
           className="flex flex-wrap items-center gap-2 border border-amber p-3 text-body-small text-ink2"
         >
-          <span>写权限校验失败，当前保持只读：{ownerRead.state.message}</span>
+          <span>{tr('docs.writeCheckFailed', { value: ownerRead.state.message })}</span>
           <Button size="sm" onClick={ownerRead.retry}>
-            重试权限校验
+            {tr('common.checkPermission')}
           </Button>
         </div>
       )}
@@ -594,18 +599,22 @@ function SpaceWorkspace({
         {!editing && !docId && (
           <div className="panel brackets min-w-0">
             <EmptyState
-              title="选择文档"
+              title={tr('docs.selectDocument')}
               description={
-                space.docCount === 0 ? '这个空间暂无文档。' : '从目录或搜索结果中打开文档。'
+                space.docCount === 0 ? tr('docs.emptySpace') : tr('docs.selectDocumentHint')
               }
             />
           </div>
         )}
         {!editing && docId && state.status === 'loading' && (
-          <Skeleton label="正在读取文档" className="panel brackets p-7" />
+          <Skeleton label={tr('docs.loadingDocument')} className="panel brackets p-7" />
         )}
         {!editing && docId && state.status === 'error' && (
-          <ErrorState title="无法读取文档" description={state.message} onRetry={retry} />
+          <ErrorState
+            title={tr('docs.documentReadFailed')}
+            description={state.message}
+            onRetry={retry}
+          />
         )}
         {!editing && selected && (
           <DocReader
@@ -625,13 +634,17 @@ function SpaceWorkspace({
       <Drawer
         open={!wideDirectory && directoryOpen}
         onClose={() => setDirectoryOpen(false)}
-        title="文档目录"
+        title={tr('docs.directory')}
         backdrop="context"
       >
         <DocNavigation {...browseProps} />
       </Drawer>
       {space.description && (
-        <Modal open={legendOpen} onClose={() => setLegendOpen(false)} title="空间说明">
+        <Modal
+          open={legendOpen}
+          onClose={() => setLegendOpen(false)}
+          title={tr('docs.spaceDescription')}
+        >
           <DocMarkdown content={space.description} query={query} guard={guard} />
         </Modal>
       )}
@@ -666,11 +679,9 @@ function SpaceWorkspace({
           setPendingExit(null);
           pending?.cancel?.();
         }}
-        title="放弃未保存的修改？"
+        title={tr('common.discardChanges')}
       >
-        <p className="text-body-small text-ink2">
-          当前文档草稿尚未保存。继续离开会丢弃这份草稿，此操作不能撤销。
-        </p>
+        <p className="text-body-small text-ink2">{tr('docs.leaveDraftWarning')}</p>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <Button
             variant="ghost"
@@ -680,7 +691,7 @@ function SpaceWorkspace({
               pending?.cancel?.();
             }}
           >
-            继续编辑
+            {tr('common.keepEditing')}
           </Button>
           <Button
             variant="primary"
@@ -690,7 +701,7 @@ function SpaceWorkspace({
               pending?.proceed();
             }}
           >
-            放弃修改并离开
+            {tr('docs.discardAndLeave')}
           </Button>
         </div>
       </Modal>
@@ -699,23 +710,24 @@ function SpaceWorkspace({
 }
 
 export default function DocSpaceScene({ spaceId, docId, query }: SceneProps) {
+  const tr = useUiText();
   const read = useCallback(
     (token: string, signal: AbortSignal) => readDocSpace(spaceId, token, signal),
     [spaceId],
   );
-  const { state, retry } = useAuthenticatedRead(read, 0, '空间不存在或无法访问。');
+  const { state, retry } = useAuthenticatedRead(read, 0, tr('docs.spaceUnavailable'));
 
   if (state.status === 'ready')
     return <SpaceWorkspace key={spaceId} space={state.data} docId={docId} query={query} />;
-  if (state.status === 'loading') return <Skeleton label="正在读取文档空间" />;
+  if (state.status === 'loading') return <Skeleton label={tr('docs.loadingSpace')} />;
   return (
     <ErrorState
-      title="无法读取文档空间"
+      title={tr('docs.spaceReadFailed')}
       description={state.message}
       onRetry={retry}
       action={
         <Link href={docDirectoryHref(query.spacePage)} className={backLink}>
-          返回文档空间列表
+          {tr('docs.backToSpaces')}
         </Link>
       }
     />

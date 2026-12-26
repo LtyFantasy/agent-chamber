@@ -20,6 +20,7 @@
  *   □ 是否仍没有把列表读取重新塞回本文件
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { UserRole } from '@agent-chamber/shared';
 import { httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
@@ -33,7 +34,7 @@ export const ADMIN_USERS_PATH = '/admin/users';
 /** 账号角色闭集：直接取 shared 的 UserRole 枚举值，运行期再收窄一次。 */
 const ROLES: readonly string[] = Object.values(UserRole);
 
-const fields = fieldsFor('用户');
+const fields = fieldsFor(() => uiText('common.user'));
 
 /** 用户在写操作结果里需要的字段子集（`toProfile` 的投影）。 */
 export interface AdminUserRecord {
@@ -69,11 +70,11 @@ export interface UpdateAdminUserInput {
 
 /** 校验单个用户投影；`label` 只用于把失败定位到「创建结果.name」这样的具体字段。 */
 export function parseAdminUser(value: unknown, label = ''): AdminUserRecord {
-  const raw = requireRecord(value, '用户', label ? `${label} ` : '');
+  const raw = requireRecord(value, uiText('common.user'), label ? `${label} ` : '');
   /** 字段定位前缀：带标签时是 `创建结果.role`，单条校验则只报字段名。 */
   const at = (key: string) => (label ? `${label}.${key}` : key);
   const role = fields.string(raw, 'role', at('role'));
-  if (!ROLES.includes(role)) throw fields.invalid(`${at('role')} 不在 admin/editor 闭集内`);
+  if (!ROLES.includes(role)) throw fields.invalid(uiText('api.invalidRole', { value: at('role') }));
   return {
     id: fields.string(raw, 'id', at('id')),
     email: fields.string(raw, 'email', at('email')),
@@ -99,7 +100,7 @@ export async function createAdminUser(
     body: input,
     accessToken,
   });
-  return parseAdminUser(data, '创建结果');
+  return parseAdminUser(data, uiText('api.created'));
 }
 
 export async function updateAdminUser(
@@ -113,7 +114,7 @@ export async function updateAdminUser(
     body: input,
     accessToken,
   });
-  return parseAdminUser(data, '更新结果');
+  return parseAdminUser(data, uiText('api.updated'));
 }
 
 /** 软删成功时后端回 `true`（deleteByAdmin 的返回值），本层不消费该值，只要求请求成功。 */

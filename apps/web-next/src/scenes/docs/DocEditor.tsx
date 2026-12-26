@@ -16,6 +16,8 @@
  * =============================================================================
  */
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import {
   useCallback,
   useLayoutEffect,
@@ -70,7 +72,7 @@ export interface DocSavedOptions {
   unchanged?: boolean;
 }
 
-const DEFAULT_CONTENT = '# 新文档\n\n从这里开始编写 Markdown 正文。\n';
+const defaultContent = () => uiText('docs.defaultContent');
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
@@ -140,6 +142,7 @@ function DocLinkPicker({
   disabled: boolean;
   onSelect: (doc: DocSummary) => void;
 }) {
+  const tr = useUiText();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
@@ -166,31 +169,35 @@ function DocLinkPicker({
   return (
     <>
       <Button size="sm" icon="link" disabled={disabled} onClick={() => setOpen(true)}>
-        插入文档内链
+        {tr('docs.insertInternalLink')}
       </Button>
-      <Modal open={open} onClose={() => setOpen(false)} title="选择当前空间文档">
+      <Modal open={open} onClose={() => setOpen(false)} title={tr('docs.chooseLocalDocument')}>
         <form
           role="search"
-          aria-label="搜索内链文档"
+          aria-label={tr('docs.searchLinkTarget')}
           className="mb-4 flex min-w-0 gap-2"
           onSubmit={submit}
         >
-          <Field aria-label="搜索内链文档" className="min-w-0 flex-1">
+          <Field aria-label={tr('docs.searchLinkTarget')} className="min-w-0 flex-1">
             <Input
               type="search"
               value={input}
               maxLength={200}
-              placeholder="按标题或路径搜索"
+              placeholder={tr('docs.searchTitleOrPath')}
               onChange={(event) => setInput(event.target.value)}
             />
           </Field>
           <Button type="submit" size="sm" className="shrink-0 self-start">
-            搜索
+            {tr('common.searchAction')}
           </Button>
         </form>
-        {state.status === 'loading' && <Skeleton label="正在读取内链候选" lines={3} />}
+        {state.status === 'loading' && <Skeleton label={tr('docs.loadingLinkTargets')} lines={3} />}
         {state.status === 'error' && (
-          <ErrorState title="内链候选读取失败" description={state.message} onRetry={retry} />
+          <ErrorState
+            title={tr('docs.linkTargetsFailed')}
+            description={state.message}
+            onRetry={retry}
+          />
         )}
         {state.status === 'ready' &&
           (state.data.items.length ? (
@@ -214,7 +221,7 @@ function DocLinkPicker({
               ))}
             </ul>
           ) : (
-            <p className="text-body-small text-ink2">当前空间没有匹配的文档。</p>
+            <p className="text-body-small text-ink2">{tr('docs.noMatchingDocs')}</p>
           ))}
       </Modal>
     </>
@@ -223,6 +230,7 @@ function DocLinkPicker({
 
 /** 只在用户要求对照时拉取全文。读失败或版本变化都不会替换当前草稿。 */
 function CurrentDocument({ doc }: { doc: DocSummary }) {
+  const tr = useUiText();
   const [open, setOpen] = useState(false);
   const read = useCallback(
     (token: string, signal: AbortSignal) => readFullDocContent(doc.id, token, signal),
@@ -232,22 +240,26 @@ function CurrentDocument({ doc }: { doc: DocSummary }) {
   return (
     <div className="mt-3">
       <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? '收起当前正文' : '查看当前正文'}
+        {open ? tr('docs.collapseCurrentContent') : tr('common.viewContent')}
       </Button>
       {open &&
         (state.status === 'loading' ? (
-          <Skeleton lines={3} label="正在读取当前正文" />
+          <Skeleton lines={3} label={tr('docs.loadingCurrentContent')} />
         ) : state.status === 'error' ? (
-          <ErrorState title="读取当前正文失败" description={state.message} onRetry={retry} />
+          <ErrorState
+            title={tr('docs.currentContentFailed')}
+            description={state.message}
+            onRetry={retry}
+          />
         ) : (
           <div className="mt-2">
             {state.data.contentHash && state.data.contentHash !== doc.contentHash && (
               <p role="alert" className="mb-2 text-body-small text-ink">
-                文档又有更新。请返回修改后重新保存，核对最新版本。
+                {tr('docs.changedAgain')}
               </p>
             )}
             <pre
-              aria-label="当前文档正文"
+              aria-label={tr('docs.currentContent')}
               tabIndex={0}
               className="max-h-[32dvh] overflow-auto whitespace-pre-wrap break-words border border-line p-3 font-mono text-body-small text-ink"
               data-scroll-container
@@ -270,6 +282,7 @@ function EditorForm({
   onSaved,
   onCancel,
 }: EditorFormProps) {
+  const tr = useUiText();
   const router = useRouter();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
@@ -454,7 +467,7 @@ function EditorForm({
       if (result.concurrentWinner) {
         setRecoveryTarget({ id: result.id, path: result.path });
         setConflict('winner');
-        toast('另一项并发写入已完成，但当前草稿没有写入。', 'warning');
+        toast(tr('docs.otherWriteCompleted'), 'warning');
         return;
       }
       if (result.unchanged) {
@@ -468,15 +481,15 @@ function EditorForm({
           setPath(snapshot.path);
           setOriginalPath(snapshot.path);
         }
-        setNotice('内容与当前版本一致，未创建新版本。');
-        toast('内容没有变化，未创建新版本。', 'info');
+        setNotice(tr('docs.matchesCurrentVersion'));
+        toast(tr('docs.unchangedContent'), 'info');
         if (draftVersion.current !== snapshot.draftVersion)
           onSaved(result, { preserveDraft: true, unchanged: true });
         return;
       }
       clientRequestId.current = null;
       if (draftVersion.current !== snapshot.draftVersion) {
-        setNotice('提交时的内容已保存；之后的新输入仍保留在当前草稿中。');
+        setNotice(tr('docs.newEditsKept'));
         onSaved(result, { preserveDraft: true });
       } else {
         onSaved(result);
@@ -492,19 +505,16 @@ function EditorForm({
         try {
           if (await confirmExisting(snapshot, ticket, true)) return;
         } catch (readError) {
-          if (active(ticket))
-            setSaveError(errorMessage(readError, '路径已被占用。未能读取当前版本，草稿已保留。'));
+          if (active(ticket)) setSaveError(errorMessage(readError, tr('docs.pathTakenLoadFailed')));
           return;
         }
       }
       if (contentConflict) setConflict('conflict');
-      else setSaveError(errorMessage(error, '保存失败，请重试。'));
+      else setSaveError(errorMessage(error, tr('common.saveFailed')));
       if (error instanceof HttpError && error.status && error.status >= 400 && error.status < 500)
         clientRequestId.current = null;
       toast(
-        contentConflict
-          ? '文档已被他人修改；草稿仍保留，请重新读取后再决定如何保存。'
-          : errorMessage(error, '保存失败，请重试。'),
+        contentConflict ? tr('docs.editConflict') : errorMessage(error, tr('common.saveFailed')),
         'error',
       );
     } finally {
@@ -516,15 +526,15 @@ function EditorForm({
     if (busy) return;
     const normalizedPath = path.trim();
     if (!normalizedPath) {
-      setPathError('请输入文档路径。');
+      setPathError(tr('docs.pathRequired'));
       return;
     }
     if (normalizedPath.length > 512) {
-      setPathError('文档路径不能超过 512 个字符。');
+      setPathError(tr('docs.pathTooLong'));
       return;
     }
     if (doc && !doc.contentHash) {
-      setSaveError('缺少文档版本信息，无法安全保存。请先复制草稿并重新打开文档。');
+      setSaveError(tr('docs.missingVersion'));
       return;
     }
     const ticket = beginOperation();
@@ -538,7 +548,10 @@ function EditorForm({
     try {
       if (!(await confirmExisting(snapshot, ticket))) await performSave(snapshot, ticket);
     } catch (error) {
-      if (active(ticket)) setPathError(`路径预检失败，未保存：${errorMessage(error, '请重试。')}`);
+      if (active(ticket))
+        setPathError(
+          tr('docs.pathCheckFailed', { value: errorMessage(error, tr('docs.tryAgain')) }),
+        );
     } finally {
       if (active(ticket)) setCheckingPath(false);
     }
@@ -561,7 +574,7 @@ function EditorForm({
               token,
               ticket.controller.signal,
             );
-            if (!match) throw new HttpError('http', '未找到并发写入后的文档，草稿仍保留。', 404);
+            if (!match) throw new HttpError('http', tr('docs.missingAfterConflict'), 404);
             target = { id: match.id, path: match.path };
           }
           const [latest, full] = await Promise.all([
@@ -586,11 +599,13 @@ function EditorForm({
       setOriginalPath(result.latest.path);
       setRecoveryTarget(null);
       setConflict(null);
-      setNotice('已用最新版本替换草稿。');
-      toast('已重新读取最新版本，当前转为该文档的编辑。', 'success');
+      setNotice(tr('docs.draftReplaced'));
+      toast(tr('docs.latestLoadedForEdit'), 'success');
     } catch (error) {
       if (active(ticket))
-        setSaveError(`重新读取失败，草稿仍保留：${errorMessage(error, '请重试。')}`);
+        setSaveError(
+          tr('docs.reloadFailedDraftKept', { value: errorMessage(error, tr('docs.tryAgain')) }),
+        );
     } finally {
       if (active(ticket)) setReloading(false);
     }
@@ -601,15 +616,15 @@ function EditorForm({
     event.target.value = '';
     if (!file) return;
     if (!IMAGE_TYPES.has(file.type)) {
-      toast('仅支持 PNG、JPEG、GIF 或 WebP 图片。', 'error');
+      toast(tr('docs.unsupportedImageType'), 'error');
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      toast('图片不能超过 10 MiB。', 'error');
+      toast(tr('docs.imageSizeLimit'), 'error');
       return;
     }
     if (!doc) {
-      toast('请先保存文档，再上传图片。', 'info');
+      toast(tr('docs.saveBeforeImage'), 'info');
       return;
     }
     const ticket = beginOperation();
@@ -622,13 +637,15 @@ function EditorForm({
       );
       if (!active(ticket)) return;
       insertSnippet(`![${escapeAlt(image.originalName)}](${image.contentUrl})`);
-      toast('图片已上传并插入草稿；保存文档后生效。', 'success');
+      toast(tr('docs.imageInserted'), 'success');
     } catch (error) {
       if (!active(ticket)) return;
       const quota =
         error instanceof HttpError && error.code === ErrorCode.ATTACHMENT_QUOTA_EXCEEDED;
       toast(
-        quota ? '附件配额不足，请清理配额后重试。' : errorMessage(error, '图片上传失败，请重试。'),
+        quota
+          ? tr('docs.attachmentQuotaExceeded')
+          : errorMessage(error, tr('docs.imageUploadFailed')),
         'error',
       );
     } finally {
@@ -639,20 +656,20 @@ function EditorForm({
   const disabledForTab = tab !== 'edit' || busy;
   return (
     <article
-      aria-label={doc ? `编辑 ${doc.title}` : '新建文档'}
+      aria-label={doc ? tr('docs.editNamedDocument', { value: doc.title }) : tr('docs.newDocument')}
       className="panel brackets min-w-0 self-start px-4 py-4 sm:px-8 sm:py-8"
     >
       <header className="mb-4 flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
         <div className="min-w-0">
           <h2 className="font-display text-title font-light text-ink">
-            {doc ? '编辑文档' : '新建文档'}
+            {doc ? tr('docs.editDocument') : tr('docs.newDocument')}
           </h2>
           <p role="status" className="mt-1 text-caption text-ink2">
             {busy
-              ? '正在处理，草稿已暂时冻结，完成前不能离开。'
+              ? tr('docs.draftFrozen')
               : dirty
-                ? '有未保存修改'
-                : '草稿与已读版本一致'}
+                ? tr('docs.unsavedChanges')
+                : tr('docs.draftUnchanged')}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -662,17 +679,17 @@ function EditorForm({
             disabled={busy}
             onClick={() => guard(onCancel, 'cancel')}
           >
-            取消
+            {tr('common.cancel')}
           </Button>
           <Button
             variant="primary"
             size="sm"
             loading={saving || checkingPath}
-            loadingLabel={checkingPath ? '正在预检路径' : '正在保存'}
+            loadingLabel={checkingPath ? tr('docs.checkingPath') : tr('common.saving')}
             disabled={uploading || reloading}
             onClick={() => void save()}
           >
-            保存
+            {tr('common.save')}
           </Button>
         </div>
       </header>
@@ -689,21 +706,21 @@ function EditorForm({
           icon="paperclip"
           disabled={disabledForTab || !doc}
           loading={uploading}
-          loadingLabel="正在上传图片"
-          title={!doc ? '请先保存新文档，再上传图片。' : undefined}
+          loadingLabel={tr('docs.uploadingImage')}
+          title={!doc ? tr('docs.saveNewBeforeImage') : undefined}
           onClick={() => fileInput.current?.click()}
         >
-          插入图片
+          {tr('docs.insertImage')}
         </Button>
         {!doc && (
           <span className="min-h-11 content-center text-caption text-ink2 sm:min-h-8">
-            图片需绑定文档 ID，请先保存新文档。
+            {tr('docs.imageNeedsDocumentId')}
           </span>
         )}
         <input
           ref={fileInput}
           type="file"
-          aria-label="选择要上传的图片"
+          aria-label={tr('docs.chooseUploadImage')}
           disabled={busy}
           accept="image/png,image/jpeg,image/gif,image/webp"
           className="hidden"
@@ -712,8 +729,8 @@ function EditorForm({
       </div>
       {!doc && (
         <Field
-          label="文档路径"
-          hint="空间内唯一路径，例如 guides/getting-started.md；最多 512 个字符。"
+          label={tr('docs.documentPath')}
+          hint={tr('docs.pathHint')}
           error={pathError ?? undefined}
           className="mb-4"
         >
@@ -734,21 +751,17 @@ function EditorForm({
           className="mb-4 space-y-3 border border-amber bg-amber/10 p-4 text-body-small text-ink"
         >
           <p>
-            {conflict === 'conflict'
-              ? '他人已修改此文档，当前草稿尚未写入，也未覆盖他人的内容。'
-              : '并发写入的另一份内容已成为当前版本；这份草稿没有写入。'}
+            {conflict === 'conflict' ? tr('docs.updatedElsewhere') : tr('docs.concurrentWriteWon')}
           </p>
-          <p className="text-ink2">
-            可继续保留并编辑草稿；重新读取会用最新版本替换当前草稿，并转为该文档的编辑。
-          </p>
+          <p className="text-ink2">{tr('docs.reloadWarning')}</p>
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
               loading={reloading}
-              loadingLabel="正在重新读取"
+              loadingLabel={tr('docs.reloading')}
               onClick={() => void reloadLatest()}
             >
-              重新读取最新版
+              {tr('docs.reloadLatest')}
             </Button>
             <Button
               size="sm"
@@ -759,7 +772,7 @@ function EditorForm({
                 textarea.current?.focus();
               }}
             >
-              保留草稿并继续编辑
+              {tr('docs.keepEditingDraft')}
             </Button>
           </div>
         </div>
@@ -775,16 +788,16 @@ function EditorForm({
         </p>
       )}
       <Tabs
-        label="文档编辑视图"
+        label={tr('docs.editView')}
         value={tab}
         onChange={setTab}
         items={[
           {
             id: 'edit',
-            label: '编辑',
+            label: tr('common.edit'),
             keepMounted: true,
             content: (
-              <Field label="Markdown 正文">
+              <Field label={tr('common.markdownBody')}>
                 <Textarea
                   ref={textarea}
                   value={content}
@@ -798,40 +811,40 @@ function EditorForm({
           },
           {
             id: 'preview',
-            label: '预览',
+            label: tr('common.preview'),
             content: (
               <div className="min-w-0 border border-line p-4" data-scroll-container>
                 {content.trim() ? (
                   <DocMarkdown content={content} doc={doc} query={query} guard={guard} />
                 ) : (
-                  <p className="text-body-small text-ink2">正文为空，暂无可预览内容。</p>
+                  <p className="text-body-small text-ink2">{tr('docs.nothingToPreview')}</p>
                 )}
               </div>
             ),
           },
         ]}
       />
-      <p className="mt-3 text-caption text-ink2">编辑正文会保留已有的标题、摘要、分类和标签。</p>
+      <p className="mt-3 text-caption text-ink2">{tr('docs.metadataPreserved')}</p>
       <Modal
         open={existing !== null}
         onClose={() => {
           if (!saving) setExisting(null);
         }}
-        title="更新已有文档？"
+        title={tr('docs.updateExistingQuestion')}
       >
         {existing?.appearedDuringSave && (
           <p role="alert" className="mb-3 text-body-small text-ink">
-            刚有协作者在这里创建了文档。你的草稿已保留，双方的正文都没有被覆盖。
+            {tr('docs.createdDuringSave')}
           </p>
         )}
         <p className="text-body-small text-ink2">
-          路径 <span className="mono break-all text-ink">{existing?.doc.path}</span> 已存在。
+          {tr('common.path')} <span className="mono break-all text-ink">{existing?.doc.path}</span>{' '}
+          {tr('docs.alreadyExists')}
         </p>
         {existing?.snapshot && (
           <>
             <p className="mt-2 break-words text-body-small text-ink">
-              确认后将用你的草稿替换《{existing.doc.title || existing.doc.path}
-              》的正文。也可以返回，换一个路径另存。
+              {tr('docs.replaceContentWarning', { value: existing.doc.title || existing.doc.path })}
             </p>
             <CurrentDocument key={existing.doc.id} doc={existing.doc} />
           </>
@@ -839,13 +852,13 @@ function EditorForm({
         {existing && !existing.snapshot && (
           <p role="alert" className="mt-3 text-body-small text-ink">
             {!existing.doc.contentHash
-              ? '已有文档缺少 contentHash，不能从此处无锁覆盖。请打开该文档，从其详情进入编辑。'
-              : '当前文档不支持直接更新 Markdown 正文。请选择其他路径。'}
+              ? tr('docs.missingContentHash')
+              : tr('docs.markdownUpdateUnsupported')}
           </p>
         )}
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <Button variant="ghost" disabled={saving} onClick={() => setExisting(null)}>
-            返回修改
+            {tr('docs.backToEditor')}
           </Button>
           {existing && !existing.snapshot && (
             <Button
@@ -856,21 +869,21 @@ function EditorForm({
                 guard(() => router.push(target, { scroll: false }));
               }}
             >
-              打开已有文档
+              {tr('docs.openExisting')}
             </Button>
           )}
           {existing?.snapshot && (
             <Button
               variant="primary"
               loading={saving}
-              loadingLabel="正在更新"
+              loadingLabel={tr('docs.updating')}
               onClick={() => {
                 const snapshot = existing.snapshot;
                 setExisting(null);
                 if (snapshot) void performSave(snapshot, beginOperation());
               }}
             >
-              确认更新已有文档
+              {tr('docs.confirmUpdate')}
             </Button>
           )}
         </div>
@@ -883,35 +896,46 @@ export type DocEditorProps = Omit<EditorFormProps, 'initialContent'>;
 
 /** Full content is fetched only after an edit session is mounted, never on the ordinary reader path. */
 export function DocEditor(props: DocEditorProps) {
+  const tr = useUiText();
   const { doc } = props;
   const read = useCallback(
     (token: string, signal: AbortSignal) => readFullDocContent(doc?.id ?? '', token, signal),
     [doc?.id],
   );
   const { state, retry } = useAuthenticatedRead(doc ? read : null);
-  if (!doc) return <EditorForm {...props} initialContent={DEFAULT_CONTENT} />;
+  if (!doc) return <EditorForm {...props} initialContent={defaultContent()} />;
   if (doc.docType === DOC_TYPE_DIAGRAM || (doc.source ?? 'native') !== 'native') {
     return (
       <ErrorState
-        title="此文档不能在工作台编辑"
+        title={tr('docs.workspaceEditUnsupported')}
         description={
           doc.docType === DOC_TYPE_DIAGRAM
-            ? '图文档由 Diagram 工具维护。'
-            : `来源 ${doc.source} 的镜像文档为只读。`
+            ? tr('docs.diagramManaged')
+            : tr('docs.readOnlyMirror', { value: doc.source })
         }
-        action={<Button onClick={() => props.guard(props.onCancel, 'cancel')}>返回阅读</Button>}
+        action={
+          <Button onClick={() => props.guard(props.onCancel, 'cancel')}>
+            {tr('docs.backToReading')}
+          </Button>
+        }
       />
     );
   }
   if (state.status === 'loading')
-    return <Skeleton className="panel brackets p-7" label="正在读取完整原文" lines={5} />;
+    return (
+      <Skeleton className="panel brackets p-7" label={tr('docs.loadingFullContent')} lines={5} />
+    );
   if (state.status === 'error')
     return (
       <ErrorState
-        title="完整原文读取失败"
+        title={tr('docs.fullContentFailed')}
         description={state.message}
         onRetry={retry}
-        action={<Button onClick={() => props.guard(props.onCancel, 'cancel')}>返回阅读</Button>}
+        action={
+          <Button onClick={() => props.guard(props.onCancel, 'cancel')}>
+            {tr('docs.backToReading')}
+          </Button>
+        }
       />
     );
   return (

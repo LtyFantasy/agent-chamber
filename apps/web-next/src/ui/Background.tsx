@@ -17,6 +17,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { useUiText } from '../i18n/client';
 import { useEffect, useRef, useState } from 'react';
 import { TOKENS } from '../theme/tokens';
 import { createPaintResolver, type PaintResolver } from '../theme/resolve';
@@ -30,8 +31,9 @@ function seededRandom(seed: number): () => number {
 
 /** Static same-theme geometry remains visible before/without Canvas and on context failure. */
 function BackgroundFallback() {
+  const tr = useUiText();
   return (
-    <svg className="absolute inset-0 w-full h-full" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Animus 静态碎片与连接网格背景">
+    <svg className="absolute inset-0 w-full h-full" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" role="img" aria-label={tr('ui.staticBackground')}>
       <path d="M140 160 410 90 350 350Z" fill="var(--color-teal-wash)" stroke="var(--color-grid)" />
       <path d="M1040 120 1320 260 1120 430Z" fill="var(--color-track)" stroke="var(--color-grid)" />
       <path d="M650 580 900 470 980 760Z" fill="var(--color-teal-wash)" stroke="var(--color-grid)" />

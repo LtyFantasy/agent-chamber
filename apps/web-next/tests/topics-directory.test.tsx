@@ -268,8 +268,8 @@ it('keeps the create draft and retries the same write key before navigating to t
 
   render(scene({ view: 'mine', page: '2' }));
   await screen.findByRole('link', { name: channel.title });
-  fireEvent.click(screen.getByRole('button', { name: '新建 Topic' }));
-  const dialog = screen.getByRole('dialog', { name: '新建 Topic' });
+  fireEvent.click(screen.getByRole('button', { name: '新建话题' }));
+  const dialog = screen.getByRole('dialog', { name: '新建话题' });
   const submit = within(dialog).getByRole('button', { name: '创建并进入' });
   fireEvent.click(submit);
   expect(within(dialog).getByText('请输入话题标题。')).toBeVisible();
@@ -307,8 +307,8 @@ it('creates a private topic without offering or posting legacy configuration', a
   );
 
   render(scene());
-  fireEvent.click(screen.getByRole('button', { name: '新建 Topic' }));
-  const dialog = screen.getByRole('dialog', { name: '新建 Topic' });
+  fireEvent.click(screen.getByRole('button', { name: '新建话题' }));
+  const dialog = screen.getByRole('dialog', { name: '新建话题' });
   fireEvent.change(within(dialog).getByLabelText('标题'), { target: { value: '新话题' } });
   fireEvent.change(within(dialog).getByLabelText('可见性'), {
     target: { value: Visibility.PRIVATE },

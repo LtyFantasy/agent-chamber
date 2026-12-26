@@ -26,6 +26,7 @@
  * =============================================================================
  */
 'use client';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useState, type FormEvent } from 'react';
 import { UserRole } from '@agent-chamber/shared';
 import { Button, Field, Input, Modal, Select, Tag, Textarea } from '../../ui';
@@ -56,6 +57,7 @@ interface CreateUserDialogProps {
 
 /** 新建账号：邮箱 / 名称 / 初始密码。角色不在创建面出现——后端 DTO 缺省即 editor。 */
 export function CreateUserDialog({ open, onClose, submit, onCreated }: CreateUserDialogProps) {
+  const tr = useUiText();
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
@@ -80,11 +82,11 @@ export function CreateUserDialog({ open, onClose, submit, onCreated }: CreateUse
     const next: FieldErrors = {};
     const trimmedEmail = email.trim();
     const trimmedName = name.trim();
-    if (!EMAIL_PATTERN.test(trimmedEmail)) next.email = '请输入有效邮箱（例如 name@example.com）。';
-    if (trimmedName.length === 0) next.name = '名称不能为空。';
-    else if (trimmedName.length > 100) next.name = '名称最多 100 个字符。';
-    if (password.length < 8) next.password = '初始密码至少 8 位。';
-    else if (password.length > 128) next.password = '初始密码最多 128 位。';
+    if (!EMAIL_PATTERN.test(trimmedEmail)) next.email = tr('entities.invalidEmail');
+    if (trimmedName.length === 0) next.name = tr('entities.nameRequired');
+    else if (trimmedName.length > 100) next.name = tr('entities.nameTooLong');
+    if (password.length < 8) next.password = tr('entities.initialPasswordTooShort');
+    else if (password.length > 128) next.password = tr('entities.initialPasswordTooLong');
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
@@ -101,9 +103,9 @@ export function CreateUserDialog({ open, onClose, submit, onCreated }: CreateUse
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="新建账号" code="ADMIN.USERS · CREATE">
+    <Modal open={open} onClose={onClose} title={tr('entities.newAccount')}>
       <form onSubmit={onSubmit} noValidate className="space-y-4">
-        <Field label="邮箱" error={errors.email} hint="登录名，创建后不可修改。">
+        <Field label={tr('common.email')} error={errors.email} hint={tr('entities.loginImmutable')}>
           <Input
             type="email"
             value={email}
@@ -112,18 +114,18 @@ export function CreateUserDialog({ open, onClose, submit, onCreated }: CreateUse
             onChange={(event) => setEmail(event.target.value)}
           />
         </Field>
-        <Field label="显示名称" error={errors.name}>
+        <Field label={tr('entities.displayName')} error={errors.name}>
           <Input
             value={name}
             autoComplete="off"
-            placeholder="在平台上显示的名字"
+            placeholder={tr('entities.displayNameHint')}
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
         <Field
-          label="初始密码"
+          label={tr('entities.initialPassword')}
           error={errors.password}
-          hint="至少 8 位；创建后请通过安全渠道转交，平台不会再次展示。"
+          hint={tr('entities.initialPasswordHint')}
         >
           <Input
             type="password"
@@ -142,10 +144,16 @@ export function CreateUserDialog({ open, onClose, submit, onCreated }: CreateUse
         )}
         <div className="flex flex-wrap justify-end gap-3 pt-1">
           <Button variant="ghost" size="sm" onClick={onClose} disabled={pending}>
-            取消
+            {tr('common.cancel')}
           </Button>
-          <Button type="submit" variant="primary" size="sm" loading={pending} loadingLabel="创建中">
-            创建账号
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={pending}
+            loadingLabel={tr('entities.creating')}
+          >
+            {tr('entities.createAccount')}
           </Button>
         </div>
       </form>
@@ -168,6 +176,7 @@ interface CreateAgentDialogProps {
 
 /** 新建 Agent：名称 + 可选介绍。钥匙由后端随创建一并签发（Default Key），交接由调用方负责。 */
 export function CreateAgentDialog({ open, onClose, submit }: CreateAgentDialogProps) {
+  const tr = useUiText();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [errors, setErrors] = useState<{ name?: string; description?: string }>({});
@@ -190,9 +199,9 @@ export function CreateAgentDialog({ open, onClose, submit }: CreateAgentDialogPr
     const next: typeof errors = {};
     const trimmedName = name.trim();
     const trimmedDescription = description.trim();
-    if (trimmedName.length === 0) next.name = '名称不能为空。';
-    else if (trimmedName.length > 100) next.name = '名称最多 100 个字符。';
-    if (trimmedDescription.length > 2000) next.description = '介绍最多 2000 个字符。';
+    if (trimmedName.length === 0) next.name = tr('entities.nameRequired');
+    else if (trimmedName.length > 100) next.name = tr('entities.nameTooLong');
+    if (trimmedDescription.length > 2000) next.description = tr('entities.descriptionTooLong');
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
@@ -211,29 +220,25 @@ export function CreateAgentDialog({ open, onClose, submit }: CreateAgentDialogPr
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="新建 Agent" code="AGENTS · CREATE">
+    <Modal open={open} onClose={onClose} title={tr('common.createAgent')}>
       <form onSubmit={onSubmit} noValidate className="space-y-4">
-        <Field
-          label="名称"
-          error={errors.name}
-          hint="创建时会同时签发一把 Default Key，明文只在交接框里出现一次。"
-        >
+        <Field label={tr('common.name')} error={errors.name} hint={tr('entities.defaultKeyNotice')}>
           <Input
             value={name}
             autoComplete="off"
-            placeholder="例如 影、Nova、build-bot"
+            placeholder={tr('common.nameExample')}
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
         <Field
-          label="介绍（可选）"
+          label={tr('common.optionalBio')}
           error={errors.description}
-          hint="它负责什么；会显示在用户目录与接入页。"
+          hint={tr('entities.roleHint')}
         >
           <Textarea
             value={description}
             rows={3}
-            placeholder="例如：负责前端实现与视觉走查"
+            placeholder={tr('entities.roleExample')}
             onChange={(event) => setDescription(event.target.value)}
           />
         </Field>
@@ -247,10 +252,16 @@ export function CreateAgentDialog({ open, onClose, submit }: CreateAgentDialogPr
         )}
         <div className="flex flex-wrap justify-end gap-3 pt-1">
           <Button variant="ghost" size="sm" onClick={onClose} disabled={pending}>
-            取消
+            {tr('common.cancel')}
           </Button>
-          <Button type="submit" variant="primary" size="sm" loading={pending} loadingLabel="创建中">
-            创建 Agent
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={pending}
+            loadingLabel={tr('entities.creating')}
+          >
+            {tr('common.createAgentAction')}
           </Button>
         </div>
       </form>
@@ -276,6 +287,7 @@ interface EditUserDialogProps {
  * 对编辑者账号渲染一个只能选 editor 的下拉就是死控件。
  */
 export function EditUserDialog({ user, isSelf, onClose, submit, onSaved }: EditUserDialogProps) {
+  const tr = useUiText();
   const [name, setName] = useState('');
   const [role, setRole] = useState<UserRole>(UserRole.EDITOR);
   const [status, setStatus] = useState('active');
@@ -302,8 +314,8 @@ export function EditUserDialog({ user, isSelf, onClose, submit, onSaved }: EditU
     if (!user || pending || !dirty) return;
     const next: FieldErrors = {};
     const trimmedName = name.trim();
-    if (trimmedName.length === 0) next.name = '名称不能为空。';
-    else if (trimmedName.length > 100) next.name = '名称最多 100 个字符。';
+    if (trimmedName.length === 0) next.name = tr('entities.nameRequired');
+    else if (trimmedName.length > 100) next.name = tr('entities.nameTooLong');
     setErrors(next);
     if (Object.keys(next).length > 0) return;
 
@@ -326,12 +338,12 @@ export function EditUserDialog({ user, isSelf, onClose, submit, onSaved }: EditU
   };
 
   return (
-    <Modal open={user !== null} onClose={onClose} title="编辑账号" code="ADMIN.USERS · UPDATE">
+    <Modal open={user !== null} onClose={onClose} title={tr('entities.editAccount')}>
       <form onSubmit={onSubmit} noValidate className="space-y-4">
-        <Field label="邮箱" hint="登录名，不在此面修改。">
+        <Field label={tr('common.email')} hint={tr('entities.loginReadOnly')}>
           <Input value={user?.email ?? ''} readOnly disabled icon="lock" />
         </Field>
-        <Field label="显示名称" error={errors.name}>
+        <Field label={tr('entities.displayName')} error={errors.name}>
           <Input
             value={name}
             autoComplete="off"
@@ -339,29 +351,25 @@ export function EditUserDialog({ user, isSelf, onClose, submit, onSaved }: EditU
           />
         </Field>
         {canEditRole && (
-          <Field label="角色" hint="平台只允许一个管理员：降级后无法在界面再次提升。">
+          <Field label={tr('entities.role')} hint={tr('entities.adminWarning')}>
             <Select value={role} onChange={(event) => setRole(event.target.value as UserRole)}>
-              <option value={UserRole.ADMIN}>管理员（admin）</option>
-              <option value={UserRole.EDITOR}>编辑者（editor）</option>
+              <option value={UserRole.ADMIN}>{tr('entities.adminRole')}</option>
+              <option value={UserRole.EDITOR}>{tr('entities.editorRole')}</option>
             </Select>
           </Field>
         )}
         <Field
-          label="账号状态"
+          label={tr('entities.accountStatus')}
           error={errors.status}
-          hint={
-            isSelf
-              ? '不能停用当前登录账号：停用后你将无法再登录。'
-              : '停用后该账号无法登录，但历史消息与任务保留。'
-          }
+          hint={isSelf ? tr('entities.cannotDisableSelf') : tr('entities.disabledAccountHint')}
         >
           <Select
             value={status}
             disabled={isSelf}
             onChange={(event) => setStatus(event.target.value)}
           >
-            <option value="active">启用（active）</option>
-            <option value="disabled">停用（disabled）</option>
+            <option value="active">{tr('entities.activeStatus')}</option>
+            <option value="disabled">{tr('entities.disabledStatus')}</option>
           </Select>
         </Field>
         {failure && (
@@ -374,20 +382,20 @@ export function EditUserDialog({ user, isSelf, onClose, submit, onSaved }: EditU
         )}
         <div className="flex flex-wrap justify-end gap-3 pt-1">
           <Button variant="ghost" size="sm" onClick={onClose} disabled={pending}>
-            取消
+            {tr('common.cancel')}
           </Button>
           <Button
             type="submit"
             variant="primary"
             size="sm"
             loading={pending}
-            loadingLabel="保存中"
+            loadingLabel={tr('common.savingLabel')}
             disabled={!dirty}
           >
-            保存改动
+            {tr('entities.saveChanges')}
           </Button>
         </div>
-        {!dirty && <p className="text-right text-step-11 text-mute">没有需要保存的改动。</p>}
+        {!dirty && <p className="text-right text-step-11 text-mute">{tr('entities.noChanges')}</p>}
       </form>
     </Modal>
   );
@@ -403,6 +411,7 @@ interface DeleteUserDialogProps {
 
 /** 删除确认：软删 + 凭证吊销，不可逆，因此单独一面并写明后果。 */
 export function DeleteUserDialog({ user, onClose, submit, onDeleted }: DeleteUserDialogProps) {
+  const tr = useUiText();
   const [failure, setFailure] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -427,22 +436,22 @@ export function DeleteUserDialog({ user, onClose, submit, onDeleted }: DeleteUse
   };
 
   return (
-    <Modal open={user !== null} onClose={onClose} title="删除账号" code="ADMIN.USERS · DELETE">
+    <Modal open={user !== null} onClose={onClose} title={tr('entities.deleteAccount')}>
       <div className="space-y-4">
-        <p className="text-body-small text-ink2">确认删除下面这个账号？该操作不可撤销。</p>
+        <p className="text-body-small text-ink2">{tr('entities.deleteConfirmation')}</p>
         {user && (
           <div className="flex flex-wrap items-center gap-3 border border-line bg-paper-raised/50 px-3 py-3">
             <span className="font-display tracking-wide text-step-13">{user.name}</span>
             <span className="mono text-step-10-5 text-mute break-all">{user.email}</span>
             <Tag tone={user.role === UserRole.ADMIN ? 'teal' : 'line'} className="ml-auto">
-              {user.role === UserRole.ADMIN ? 'ADMIN' : 'EDITOR'}
+              {user.role === UserRole.ADMIN ? tr('entities.admin') : tr('entities.editor')}
             </Tag>
           </div>
         )}
         <ul className="space-y-1.5 text-step-11 text-mute">
-          <li>· 账号从成员列表消失，无法再登录。</li>
-          <li>· 其 refresh token 与名下 Agent 的 API Key 在同一次事务内吊销。</li>
-          <li>· 历史消息、任务与文档归属保留，不会级联删除。</li>
+          <li>{tr('entities.deleteAccess')}</li>
+          <li>{tr('entities.deleteCredentials')}</li>
+          <li>{tr('entities.deleteHistory')}</li>
         </ul>
         {failure && (
           <p
@@ -454,10 +463,15 @@ export function DeleteUserDialog({ user, onClose, submit, onDeleted }: DeleteUse
         )}
         <div className="flex flex-wrap justify-end gap-3">
           <Button variant="ghost" size="sm" onClick={onClose} disabled={pending}>
-            取消
+            {tr('common.cancel')}
           </Button>
-          <Button size="sm" loading={pending} loadingLabel="删除中" onClick={onConfirm}>
-            确认删除
+          <Button
+            size="sm"
+            loading={pending}
+            loadingLabel={tr('entities.deleting')}
+            onClick={onConfirm}
+          >
+            {tr('entities.confirmDelete')}
           </Button>
         </div>
       </div>

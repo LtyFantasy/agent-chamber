@@ -21,6 +21,7 @@
  */
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
@@ -44,6 +45,7 @@ function ProjectWorkspace({ project, query, onNavigate, onOpenDetail }: {
   onNavigate: (next: MemoryWorkbenchQuery, push?: boolean) => void;
   onOpenDetail: (id: string) => void;
 }) {
+  const tr = useUiText();
   const recall = useMemoryRecall(project.id);
   const [draft, setDraft] = useState(query.q);
   useEffect(() => {
@@ -58,8 +60,8 @@ function ProjectWorkspace({ project, query, onNavigate, onOpenDetail }: {
   }, [draft, onNavigate, query, query.q]);
   useEffect(() => { recall.reset(); }, [draft, recall.reset]);
 
-  const recallUnavailable = !project.canReadContent ? '无内容读权限，召回不可用。'
-    : !project.engineAvailability.available ? '引擎不可用，账本仍可阅读。' : null;
+  const recallUnavailable = !project.canReadContent ? tr('memory.recallRestricted')
+    : !project.engineAvailability.available ? tr('memory.offlineLedger') : null;
   function submitRecall() {
     const value = draft.trim();
     if (!value || recallUnavailable) return;
@@ -73,32 +75,32 @@ function ProjectWorkspace({ project, query, onNavigate, onOpenDetail }: {
     if (query.mode === 'semantic') submitRecall();
   }
   const showLedger = query.mode === 'literal' || recall.state.status === 'idle';
-  const engineLabel = project.engine === 'none' ? '本地账本' : project.engineAvailability.available ? '引擎可用' : '引擎不可用';
+  const engineLabel = project.engine === 'none' ? tr('memory.ledgerOnly') : project.engineAvailability.available ? tr('memory.engineOnline') : tr('memory.engineOffline');
   return <>
     {/* 搜索、模式切换与项目元信息压成一条工具行：列表首屏高度优先，详情改为按需浮层。 */}
-    <section aria-label="Memory 搜索">
+    <section aria-label={tr('memory.searchRegion')}>
       <div className="flex flex-wrap items-center gap-2">
-        <form role="search" aria-label="Memory 搜索工具" onSubmit={searchSubmit} className="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto md:flex-1">
-          <div className="min-w-0 flex-1 basis-48"><Input aria-label="搜索 Memory" type="search" icon="search" value={draft} maxLength={MEMORY_RECALL_QUERY_MAX_LENGTH} placeholder="搜索记忆" enterKeyHint="search" onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
+        <form role="search" aria-label={tr('memory.searchTools')} onSubmit={searchSubmit} className="flex w-full min-w-0 flex-wrap items-center gap-2 md:w-auto md:flex-1">
+          <div className="min-w-0 flex-1 basis-48"><Input aria-label={tr('memory.searchLabel')} type="search" icon="search" value={draft} maxLength={MEMORY_RECALL_QUERY_MAX_LENGTH} placeholder={tr('memory.searchPlaceholder')} enterKeyHint="search" onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); if (query.mode === 'semantic') submitRecall(); }
           }} /></div>
-          <FilterGroup label="Memory 搜索模式" className="shrink-0" value={query.mode} onChange={(id) => onNavigate({ ...query, mode: id as MemorySearchMode })} items={[{ id: 'semantic', label: '语义召回' }, { id: 'literal', label: '字面过滤' }]} />
-          {query.mode === 'semantic' && <Button size="sm" type="submit" disabled={!draft.trim() || !!recallUnavailable || recall.state.status === 'loading'} loading={recall.state.status === 'loading'} loadingLabel="正在召回">召回</Button>}
-          {recall.state.status !== 'idle' && <Button size="sm" variant="ghost" onClick={recall.reset}>返回账本</Button>}
+          <FilterGroup label={tr('memory.searchMode')} className="shrink-0" value={query.mode} onChange={(id) => onNavigate({ ...query, mode: id as MemorySearchMode })} items={[{ id: 'semantic', label: tr('memory.semanticRecall') }, { id: 'literal', label: tr('memory.literalFilter') }]} />
+          {query.mode === 'semantic' && <Button size="sm" type="submit" disabled={!draft.trim() || !!recallUnavailable || recall.state.status === 'loading'} loading={recall.state.status === 'loading'} loadingLabel={tr('memory.recalling')}>{tr('memory.recall')}</Button>}
+          {recall.state.status !== 'idle' && <Button size="sm" variant="ghost" onClick={recall.reset}>{tr('memory.backToLedger')}</Button>}
         </form>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           {recallUnavailable && <span role="status" className="text-caption text-ink2">{recallUnavailable}</span>}
           <Tag tone={project.engine === 'none' || project.engineAvailability.available ? 'line' : 'amber'}>{engineLabel}</Tag>
-          {project.status === 'archived' && <Tag tone="amber">已归档</Tag>}
-          {!project.canReadContent && <Tag tone="amber">仅元数据</Tag>}
+          {project.status === 'archived' && <Tag tone="amber">{tr('common.archived')}</Tag>}
+          {!project.canReadContent && <Tag tone="amber">{tr('memory.metadataOnly')}</Tag>}
           <details className="relative" data-testid="memory-project-disclosure">
-            <summary className="mono flex min-h-10 cursor-pointer list-none items-center border border-line px-3 text-step-10-5 text-ink2 transition-colors hover:border-ink2 hover:text-ink">项目详情</summary>
+            <summary className="mono flex min-h-10 cursor-pointer list-none items-center border border-line px-3 text-step-10-5 text-ink2 transition-colors hover:border-ink2 hover:text-ink">{tr('memory.projectDetails')}</summary>
             <div className="absolute right-0 top-full z-20 mt-2 w-[min(26rem,calc(100vw-4rem))] border border-line bg-paper p-3 shadow-xl">
               <p className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="label text-ink">{project.name}</span><span className="mono text-caption text-mute-strong">{project.slug}</span></p>
               <dl className="mt-3 grid gap-3 text-body-small text-ink2 sm:grid-cols-2">
-                <div><dt className="label">引擎</dt><dd className="mt-1 break-words">{project.engine}{!project.engineAvailability.available && project.engine !== 'none' && ` · ${project.engineAvailability.reason ?? '不可用'}`}</dd></div>
-                <div><dt className="label">绑定数</dt><dd className="mt-1">{project.bindings.length}</dd></div>
-                <div><dt className="label">内容权限</dt><dd className="mt-1">{project.canReadContent ? '可读取正文与来源' : '仅治理元数据'}</dd></div>
+                <div><dt className="label">{tr('memory.engine')}</dt><dd className="mt-1 break-words">{project.engine}{!project.engineAvailability.available && project.engine !== 'none' && ` · ${project.engineAvailability.reason ?? tr('memory.unavailable')}`}</dd></div>
+                <div><dt className="label">{tr('memory.bindingCount')}</dt><dd className="mt-1">{project.bindings.length}</dd></div>
+                <div><dt className="label">{tr('memory.contentAccess')}</dt><dd className="mt-1">{project.canReadContent ? tr('memory.readContentAndSources') : tr('memory.governanceMetadata')}</dd></div>
               </dl>
             </div>
           </details>
@@ -111,6 +113,7 @@ function ProjectWorkspace({ project, query, onNavigate, onOpenDetail }: {
 }
 
 export default function MemoryWorkbench() {
+  const tr = useUiText();
   const router = useRouter();
   const searchParams = useSearchParams();
   const query = useMemo(() => parseMemoryWorkbenchQuery(searchParams), [searchParams]);
@@ -146,45 +149,45 @@ export default function MemoryWorkbench() {
       const latest = await withAuthRetry({ getAccessToken, refreshAccessToken }, (token) => readMemoryProjects(token, new AbortController().signal));
       setRefreshed(latest);
       if (!latest.items.some((item) => item.id === project.id)) {
-        toast('项目已创建，但刷新后的名单暂时没有该项目；未改选其它项目。', 'warning');
+        toast(tr('memory.createdNotListed'), 'warning');
         return;
       }
       router.push(memoryWorkbenchHref({ ...query, project: project.id, page: 1 }), { scroll: false });
-      toast('项目已创建并刷新名单。', 'success');
+      toast(tr('memory.createdAndListed'), 'success');
     } catch {
       createSelectionInFlight.current = false;
       setRefreshed(null);
       setRevision((value) => value + 1);
-      toast('项目已创建，但名单刷新失败；请手动重试列表后再选择。', 'warning');
+      toast(tr('memory.createdRefreshFailed'), 'warning');
     }
   }
 
   return <div className="min-w-0 space-y-3" data-testid="memory-workbench">
-    <SectionTitle seq="SEQUENCE 07" title="Memory 记忆库" sub="CHAMBER LEDGER" right={<div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 md:w-auto">
+    <SectionTitle title={tr('nav.memory')} right={<div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 md:w-auto">
       {/* 切项目视图走 push，保留项目与账本搜索参数。 */}
-      <FilterGroup label="Memory 视图" className="shrink-0" value={query.view ?? 'ledger'} onChange={(id) => navigate({ ...query, view: id as MemoryViewMode }, true)} items={[
-        { id: 'ledger', label: '账本' }, { id: 'graph', label: '星图' },
-        ...(selected?.engine === 'hument' || query.view === 'usage' ? [{ id: 'usage', label: '用量' }] : []),
+      <FilterGroup label={tr('memory.view')} className="shrink-0" value={query.view ?? 'ledger'} onChange={(id) => navigate({ ...query, view: id as MemoryViewMode }, true)} items={[
+        { id: 'ledger', label: tr('memory.ledger') }, { id: 'graph', label: tr('memory.graph') },
+        ...(selected?.engine === 'hument' || query.view === 'usage' ? [{ id: 'usage', label: tr('memory.usage') }] : []),
       ]} />
       <div className="flex min-w-0 flex-1 items-center gap-2 md:flex-none">
-        <span aria-hidden="true" className="label text-step-10 text-mute-strong">项目</span>
-        <Select aria-label="切换 Memory 项目" className="w-full min-w-0 md:w-[17rem]" value={selected?.id ?? query.project ?? ''} disabled={!projects?.items.length} onChange={(event) => navigate({ ...query, project: event.target.value || null, page: 1, formation: 'all' }, true)}>
-          {!projects?.items.length && <option value="">{projectsRead.state.status === 'loading' ? '正在读取项目' : '没有可用项目'}</option>}
-          {projects?.items.map((project) => <option key={project.id} value={project.id}>{project.name} · {project.engine === 'none' ? '本地账本' : project.engine}{project.status === 'archived' ? ' · 已归档' : ''}{!project.canReadContent ? ' · 无内容读权限' : ''}</option>)}
+        <span aria-hidden="true" className="label text-step-10 text-mute-strong">{tr('memory.project')}</span>
+        <Select aria-label={tr('memory.switchProject')} className="w-full min-w-0 md:w-[17rem]" value={selected?.id ?? query.project ?? ''} disabled={!projects?.items.length} onChange={(event) => navigate({ ...query, project: event.target.value || null, page: 1, formation: 'all' }, true)}>
+          {!projects?.items.length && <option value="">{projectsRead.state.status === 'loading' ? tr('memory.loadingProject') : tr('memory.noProjects')}</option>}
+          {projects?.items.map((project) => <option key={project.id} value={project.id}>{project.name} · {project.engine === 'none' ? tr('memory.ledgerOnly') : project.engine}{project.status === 'archived' ? tr('memory.archivedSuffix') : ''}{!project.canReadContent ? tr('memory.restrictedSuffix') : ''}</option>)}
         </Select>
       </div>
-      <Button className="shrink-0" size="sm" aria-haspopup="dialog" onClick={() => setCreateOpen(true)}>新建项目</Button>
+      <Button className="shrink-0" size="sm" aria-haspopup="dialog" onClick={() => setCreateOpen(true)}>{tr('memory.newProjectAction')}</Button>
     </div>} />
-    {projects && projects.total > projects.items.length && <p role="status" className="text-caption text-ink2">项目列表只加载第一页 100 条：当前显示 {projects.items.length} / {projects.total} 条，不伪造完整项目分页。</p>}
-    {projectsRead.state.status === 'loading' && !projects && <Loading label="正在读取 Memory 项目" />}
-    {projectsRead.state.status === 'error' && !projects && <ErrorState title="Memory 项目读取失败" description={projectsRead.state.message} onRetry={() => { setRefreshed(null); setRevision((value) => value + 1); }} />}
-    {projects && !projects.items.length && <EmptyState title="还没有 Memory 项目" description="绑定一个你能读取的话题、看板或文档空间即可创建。也可以先用本地账本，不注册引擎。" action={<Button onClick={() => setCreateOpen(true)}>创建第一个项目</Button>} />}
-    {projects && query.project && projects.items.length > 0 && !selected && <EmptyState title="URL 中的项目不在当前可见列表" description="不会静默切换到第一个项目。它可能不存在、已删除或当前账号不可见。" action={<Link href={memoryWorkbenchHref({ ...query, project: null, page: 1 })} className="inline-flex min-h-11 items-center text-teal-d hover:underline">清除项目参数</Link>} />}
+    {projects && projects.total > projects.items.length && <p role="status" className="text-caption text-ink2">{tr('memory.projectListLimit', { value: projects.items.length, value2: projects.total })}</p>}
+    {projectsRead.state.status === 'loading' && !projects && <Loading label={tr('memory.loadingProjects')} />}
+    {projectsRead.state.status === 'error' && !projects && <ErrorState title={tr('memory.projectsFailed')} description={projectsRead.state.message} onRetry={() => { setRefreshed(null); setRevision((value) => value + 1); }} />}
+    {projects && !projects.items.length && <EmptyState title={tr('memory.noMemoryProjects')} description={tr('memory.firstProjectHint')} action={<Button onClick={() => setCreateOpen(true)}>{tr('memory.createFirstProject')}</Button>} />}
+    {projects && query.project && projects.items.length > 0 && !selected && <EmptyState title={tr('memory.projectNotListed')} description={tr('memory.noAutoSwitch')} action={<Link href={memoryWorkbenchHref({ ...query, project: null, page: 1 })} className="inline-flex min-h-11 items-center text-teal-d hover:underline">{tr('memory.clearProject')}</Link>} />}
     {selected && query.view === 'graph' && <MemoryStarMap key={selected.id} project={selected} />}
     {selected && query.view === 'usage' && <MemoryUsage key={selected.id} project={selected} />}
     {selected && (query.view === 'ledger' || !query.view) && <ProjectWorkspace key={selected.id} project={selected} query={query} onNavigate={navigate} onOpenDetail={(id) => setOpenDetail({ id, version: null })} />}
     {createOpen && <MemoryProjectCreateDialog provisioningAvailable={projects?.provisioningAvailable === true} onClose={() => setCreateOpen(false)} onCreated={created} />}
-    <Drawer open={!!openDetail} onClose={() => setOpenDetail(null)} title="账本详情" code="MEMORY.LEDGER" className="max-w-3xl">
+    <Drawer open={!!openDetail} onClose={() => setOpenDetail(null)} title={tr('memory.entryDetails')} className="max-w-3xl">
       {openDetail && <MemoryDetailScene key={openDetail.id} id={openDetail.id} urlProject={selected?.id ?? query.project} version={openDetail.version} from={memoryWorkbenchHref(query)} variant="drawer" onSelectVersion={(next) => { setOpenDetail((current) => current ? { ...current, version: next } : current); }} />}
     </Drawer>
   </div>;

@@ -2,6 +2,7 @@
  * Web Next 项目用量的只读投影。合同见线上 docs/api-definition.md §19.23–19.24。
  * 外层身份由 Chamber 解析，浏览器只发送项目 ID、过滤器和引擎给出的游标。
  */
+import { uiText } from '../i18n/format';
 import { ErrorCode } from '@agent-chamber/shared';
 import { HttpError, httpRequest, isRecord } from './http';
 
@@ -17,7 +18,7 @@ export interface MemoryUsageFilter extends MemoryUsageWindow {
 }
 
 function invalid(field: string): never {
-  throw new HttpError('invalid-response', `无法识别用量响应中的 ${field}`);
+  throw new HttpError('invalid-response', uiText('memory.unknownUsageField', { value: field }));
 }
 
 function record(value: unknown, field: string) {

@@ -18,6 +18,7 @@
  * =============================================================================
  */
 'use client';
+import { useUiText } from '../i18n/client';
 import { useState } from 'react';
 import { cn } from '../utils/cn';
 import { avatarFontSize } from './geometry';
@@ -50,9 +51,10 @@ export interface AvatarProps {
  * - 失败按 URL 记账（`failedUrl`），换一张 URL 自动重试，不需要 effect 复位。
  */
 export function Avatar({ identity, size = 32, ring = false, className }: AvatarProps) {
+  const tr = useUiText();
   const url = identity.avatarUrl?.trim() || null;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const label = `${identity.name}（${identity.kind === 'agent' ? 'Agent' : '人类'}）`;
+  const label = tr('common.actorName', { value: identity.name, value2: identity.kind === 'agent' ? tr('common.agent') : tr('common.human') });
 
   if (url && failedUrl !== url) {
     if (identity.kind === 'agent') {

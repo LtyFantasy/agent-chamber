@@ -1,3 +1,5 @@
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
   userCodeSchema,
@@ -37,13 +39,27 @@ export type Dialog =
   | { kind: 'revoke'; device: RemoteEndpoint }
   | { kind: 'clear'; session: RemoteSession };
 const titles = {
-  devices: '管理设备',
-  discovery: '发现范围',
-  pair: '配对设备',
-  create: '新建会话',
-  revoke: '撤销设备授权',
-  all: '撤销全部授权',
-  clear: '清除云端会话',
+  get devices() {
+    return uiText('remote.manageDevices');
+  },
+  get discovery() {
+    return uiText('remote.discoveryScope');
+  },
+  get pair() {
+    return uiText('remote.pairDevice');
+  },
+  get create() {
+    return uiText('remote.newSession');
+  },
+  get revoke() {
+    return uiText('remote.revokeDevice');
+  },
+  get all() {
+    return uiText('remote.revokeAll');
+  },
+  get clear() {
+    return uiText('remote.clearCloudSessions');
+  },
 };
 
 // 手动指定安装参数时仅使用 CLI 支持的固定组合，自动发现不传 --harness。
@@ -76,6 +92,7 @@ function CreateSession({
   commands,
   usable,
 }: Pick<Props, 'commands' | 'usable'> & { target?: Props['targets'][number] }) {
+  const tr = useUiText();
   const [choice, setChoice] = useState('native');
   const modes = target?.workspace.createAccessModes;
   const claude = target && clientId(target.workspace.harness) === 'claude-code';
@@ -101,12 +118,12 @@ function CreateSession({
       )}
       {modes ? (
         <>
-          <Field label="初始权限">
+          <Field label={tr('remote.initialPermissions')}>
             <Select value={choice} disabled={disabled} onChange={(e) => setChoice(e.target.value)}>
-              <option value="native">跟随原生设置</option>
+              <option value="native">{tr('remote.nativeSettings')}</option>
               {modes.map((item) => (
                 <option key={item} value={item}>
-                  {claude && item === 'manual' ? '手动审批（default）' : accessLabels[item]}
+                  {claude && item === 'manual' ? tr('remote.manualApproval') : accessLabels[item]}
                 </option>
               ))}
             </Select>
@@ -116,17 +133,15 @@ function CreateSession({
       ) : target ? (
         <p>
           {clientId(target.workspace.harness) === 'codex'
-            ? '此设备使用旧版连接器，新建 Codex 会话从只读开始。'
+            ? tr('remote.legacyCodex')
             : clientId(target.workspace.harness) === 'deepseek-harness'
-              ? '新会话跟随 DeepSeek Harness 的原生设置。请在创建后核对权限。'
-              : '此设备不支持选择初始权限。请在创建后核对原生权限。'}
+              ? tr('remote.deepSeekPermissions')
+              : tr('remote.noInitialPermissions')}
         </p>
       ) : null}
-      {claude && (
-        <p>由电脑上的 Claude Code 在后台新建会话。若尚未信任项目，请先在电脑端打开并确认。</p>
-      )}
+      {claude && <p>{tr('remote.claudeBackground')}</p>}
       <Button variant="primary" disabled={disabled} onClick={create}>
-        创建会话
+        {tr('remote.createSession')}
       </Button>
     </>
   );
@@ -144,6 +159,7 @@ export function AccessDialog({
   commands,
   usable,
 }: Props) {
+  const tr = useUiText();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [pair, setPair] = useState<Pairing>();
@@ -219,11 +235,13 @@ export function AccessDialog({
       setCopyStatus({
         command: install,
         message:
-          fixed && !unix && !release ? '已复制安装命令，请替换项目目录。' : '已复制安装命令。',
+          fixed && !unix && !release
+            ? tr('remote.copiedReplacePath')
+            : tr('remote.installCommandCopied'),
       });
     } catch {
       if (preview.current) preview.current.open = true;
-      setCopyStatus({ command: install, message: '无法访问剪贴板，请选中命令手动复制。' });
+      setCopyStatus({ command: install, message: tr('remote.clipboardUnavailable') });
     }
   };
   const close = () => {
@@ -242,7 +260,7 @@ export function AccessDialog({
       scopeChanged(editing.id);
       setDialog({
         kind: 'devices',
-        notice: '已保存「' + editing.name + '」的发现范围。设备连接后将按新范围同步。',
+        notice: tr('remote.scopeSaved', { value: editing.name }),
       });
     } catch (e) {
       if (controller.signal.aborted) return;
@@ -250,8 +268,8 @@ export function AccessDialog({
       scopeChanged(editing.id);
       setError(
         e instanceof HttpError && e.status === 409
-          ? '设置已变更，未覆盖其他修改。请返回设备列表核对。'
-          : '未能确认保存结果。请检查连接，返回设备列表核对后再操作。',
+          ? tr('remote.scopeConflict')
+          : tr('remote.saveUnconfirmed'),
       );
     } finally {
       operation.current = null;
@@ -319,7 +337,11 @@ export function AccessDialog({
                 {dialog.notice}
               </p>
             )}
-            {managed.length === 0 && <p>{focusedId ? '此设备已不可用。' : '还没有配对的设备。'}</p>}
+            {managed.length === 0 && (
+              <p>
+                {focusedId ? tr('remote.deviceNoLongerAvailable') : tr('remote.noPairedDevices')}
+              </p>
+            )}
             {managed.map((d) => (
               <div key={d.id} className="border-b border-line pb-4 space-y-2">
                 <div className="flex items-center gap-2">
@@ -329,8 +351,11 @@ export function AccessDialog({
                   </strong>
                   <IconButton
                     name="edit"
-                    title="重命名设备"
-                    aria-label={'重命名设备 ' + d.name + ' #' + d.id.slice(0, 8)}
+                    title={tr('remote.renameDevice')}
+                    aria-label={tr('remote.renameDeviceById', {
+                      value: d.name,
+                      value2: d.id.slice(0, 8),
+                    })}
                     className="shrink-0 border-transparent text-teal-d"
                     size={17}
                     disabled={!usable}
@@ -338,7 +363,9 @@ export function AccessDialog({
                       setDialog({ kind: 'rename', id: d.id, expectedName: d.name, focusedId })
                     }
                   />
-                  <span className="ml-auto shrink-0">{d.online ? '在线' : '离线'}</span>
+                  <span className="ml-auto shrink-0">
+                    {d.online ? tr('common.online') : tr('common.offline')}
+                  </span>
                 </div>
                 <ConnectorStatus device={d} />
                 <div className="flex flex-wrap items-center gap-2">
@@ -351,52 +378,62 @@ export function AccessDialog({
                     disabled={!usable || pendingScopes.includes(d.id)}
                     onClick={() => setDialog({ kind: 'collaboration', id: d.id, focusedId })}
                   >
-                    Agent 协作
+                    {tr('remote.agentCollaboration')}
                   </Button>
                   <Button
                     size="sm"
                     className="shrink-0"
                     onClick={() => setDialog({ kind: 'revoke', device: d })}
                   >
-                    断开并撤销
+                    {tr('remote.disconnectRevoke')}
                   </Button>
                 </div>
                 {d.lastSeenAt && (
-                  <p className="text-mute-strong">最近连接 · {time(d.lastSeenAt)}</p>
+                  <p className="text-mute-strong">
+                    {tr('remote.lastConnected', { value: time(d.lastSeenAt) })}
+                  </p>
                 )}
                 {pendingScopes.includes(d.id) ? (
                   <p role="status">
-                    {usable ? '正在刷新发现范围…' : '同步中断，请关闭窗口后刷新。'}
+                    {usable ? tr('remote.refreshingScope') : tr('remote.syncInterrupted')}
                   </p>
                 ) : d.discovery ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <span>
-                      {d.discovery.mode === 'selected' ? '仅最初授权的目录' : '自动发现'}
-                      {' · '}
-                      {d.workspaces.length} 个工作区
+                      {tr('remote.workspaceCount', {
+                        value:
+                          d.discovery.mode === 'selected'
+                            ? tr('remote.originalFoldersOnly')
+                            : tr('remote.autoDiscovery'),
+                        value2: d.workspaces.length,
+                      })}
                     </span>
                     <Button
                       size="sm"
                       className="ml-auto"
                       onClick={() => setDialog({ kind: 'discovery', id: d.id })}
                     >
-                      设置发现范围
+                      {tr('remote.editScope')}
                     </Button>
                     {!!(
                       d.discovery.excludedHarnesses.length + d.discovery.excludedProjects.length
                     ) && (
                       <p className="w-full">
-                        已排除 {d.discovery.excludedHarnesses.length} 个客户端、
-                        {d.discovery.excludedProjects.length} 个项目
+                        {tr('remote.exclusionCounts', {
+                          value: d.discovery.excludedHarnesses.length,
+                          value2: d.discovery.excludedProjects.length,
+                        })}
                       </p>
                     )}
                   </div>
                 ) : (
-                  <p>升级 Connector 并连接后可设置自动发现。</p>
+                  <p>{tr('remote.upgradeForDiscovery')}</p>
                 )}
                 {!!d.workspaces.length && (
                   <details>
-                    <summary className="cursor-pointer py-2 text-teal-d">查看已授权工作区</summary>
+                    <summary className="cursor-pointer py-2 text-teal-d">
+                      {tr('remote.authorizedWorkspaces')}
+                    </summary>
                     <div className="max-h-48 space-y-1 overflow-y-auto">
                       {d.workspaces.map((w) => (
                         <p
@@ -411,16 +448,18 @@ export function AccessDialog({
                 )}
                 {!d.online && (
                   <details>
-                    <summary className="cursor-pointer py-2 text-teal-d">在电脑上检查连接</summary>
+                    <summary className="cursor-pointer py-2 text-teal-d">
+                      {tr('remote.checkComputerConnection')}
+                    </summary>
                     Windows · PowerShell
                     <code className="mono block select-all break-all">
                       {installerTargets.windows.command} status
                     </code>
-                    Linux · 终端
+                    {tr('remote.linuxTerminal')}
                     <code className="mono block select-all break-all">
                       {installerTargets.linux.command} status
                     </code>
-                    macOS · 终端
+                    {tr('remote.macTerminal')}
                     <code className="mono block select-all break-all">
                       {installerTargets.macos.command} status
                     </code>
@@ -429,7 +468,9 @@ export function AccessDialog({
               </div>
             ))}
             {focusedId ? (
-              <Button onClick={() => setDialog({ kind: 'devices' })}>查看全部设备</Button>
+              <Button onClick={() => setDialog({ kind: 'devices' })}>
+                {tr('remote.allDevices')}
+              </Button>
             ) : (
               <div className="flex flex-wrap gap-3 justify-between">
                 <Button
@@ -438,10 +479,10 @@ export function AccessDialog({
                   disabled={!usable}
                   onClick={() => setDialog({ kind: 'pair' })}
                 >
-                  配对设备
+                  {tr('remote.pairDevice')}
                 </Button>
                 <Button size="sm" onClick={() => setDialog({ kind: 'all' })}>
-                  撤销全部授权
+                  {tr('remote.revokeAll')}
                 </Button>
               </div>
             )}
@@ -460,23 +501,23 @@ export function AccessDialog({
                 save={saveDiscovery}
                 back={() => setDialog({ kind: 'devices' })}
               />
-              {!usable && <p role="alert">同步中断，请关闭窗口后刷新。</p>}
+              {!usable && <p role="alert">{tr('remote.syncInterrupted')}</p>}
             </>
           ) : (
-            <p role="alert">此设备不可用，请关闭窗口后刷新。</p>
+            <p role="alert">{tr('remote.deviceUnavailableRefresh')}</p>
           )
         ) : dialog.kind === 'pair' ? (
           <>
             <section className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-1">
-                <h3 className="font-medium text-ink">1 · 在电脑上安装</h3>
+                <h3 className="font-medium text-ink">{tr('remote.installStep')}</h3>
                 {release && (
                   <span className="mono text-code text-teal-d">
                     {os === 'macos' ? 'arm64' : 'x64'} · v{release.version}
                   </span>
                 )}
               </div>
-              <Field label="安装目标系统">
+              <Field label={tr('remote.targetSystem')}>
                 <Select
                   value={os}
                   onChange={(event) => {
@@ -487,57 +528,55 @@ export function AccessDialog({
                   }}
                 >
                   <option value="windows">Windows x64</option>
-                  <option value="linux">Linux x64 · 含 WSL</option>
+                  <option value="linux">{tr('remote.linuxWsl')}</option>
                   <option value="macos">macOS · Apple Silicon</option>
                 </Select>
               </Field>
               {!origins ? (
-                <p role="status">
-                  请通过 HTTPS 访问网页和 API，或在本机使用回环地址。仍可在下方配对。
-                </p>
+                <p role="status">{tr('remote.secureOriginRequired')}</p>
               ) : release === undefined ? (
-                <p role="status">正在读取本站安装清单…</p>
+                <p role="status">{tr('remote.loadingInstallManifest')}</p>
               ) : os === 'macos' ? (
                 <p role="status">
-                  {release
-                    ? '在 Apple Silicon Mac 的原生终端粘贴命令，使用 curl 下载并校验 SHA-256。'
-                    : '本站暂无 macOS 安装包。已有程序可在它所在的目录中运行下方命令。'}
-                  安装后通过 LaunchAgent 随当前用户登录启动。
+                  {tr('remote.macStartup', {
+                    value: release
+                      ? tr('remote.macInstallInstructions')
+                      : tr('remote.macInstallerMissing'),
+                  })}
                 </p>
               ) : os === 'linux' ? (
                 <p role="status">
-                  {release
-                    ? '在目标电脑的 Linux 终端粘贴命令，使用 curl 下载并校验安装包。'
-                    : '本站暂无 Linux 安装包。已有程序可在它所在的目录中运行下方命令。'}
-                  有 systemd 用户服务时随登录启动。WSL 需要保持发行版运行。
+                  {tr('remote.linuxStartup', {
+                    value: release
+                      ? tr('remote.linuxInstallInstructions')
+                      : tr('remote.linuxInstallerMissing'),
+                  })}
                 </p>
               ) : release ? (
-                <p>
-                  在要连接的电脑上打开 PowerShell，粘贴命令并回车。命令从本站下载并校验 SHA-256，
-                  安装后每次登录 Windows 自动启动。
-                </p>
+                <p>{tr('remote.windowsInstallInstructions')}</p>
               ) : (
-                <p role="status">
-                  本站暂时没有可用的安装包。已有 Connector 的用户可在程序所在目录打开 PowerShell，
-                  运行下方命令。也可直接用六位码配对。
-                </p>
+                <p role="status">{tr('remote.windowsInstallerMissing')}</p>
               )}
               {install && (
                 <>
                   {fixed ? (
                     <p>
-                      {release || unix
-                        ? '按终端提示输入设备名和项目绝对路径，无需引号。'
-                        : '请替换设备名和项目绝对路径。'}
-                      只授权指定目录，不含子目录。可重复添加 <code>--workspace</code>。
+                      {tr('remote.workspaceLimit', {
+                        value:
+                          release || unix
+                            ? tr('remote.workspaceInput')
+                            : tr('remote.replaceWorkspace'),
+                      })}{' '}
+                      <code>--workspace</code>
+                      {tr('common.period')}
                     </p>
                   ) : (
                     <p>
-                      新设备自动发现
+                      {tr('remote.autoDiscoverIntro')}
                       {client === 'all'
-                        ? '所有支持的客户端'
+                        ? tr('remote.allSupportedClients')
                         : clients.find((item) => item.id === client)?.label}
-                      中所有项目的会话。配对后可在「设备」中排除项目。
+                      {tr('remote.autoDiscoverOutro')}
                     </p>
                   )}
                   {!release && (
@@ -547,11 +586,13 @@ export function AccessDialog({
                   )}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <Button variant="primary" icon="copy" onClick={copyInstall}>
-                      复制安装命令
+                      {tr('remote.copyInstall')}
                     </Button>
                     {release && (
                       <details ref={preview} className="min-w-0 max-w-full">
-                        <summary className="cursor-pointer py-2 text-teal-d">查看完整命令</summary>
+                        <summary className="cursor-pointer py-2 text-teal-d">
+                          {tr('remote.showCommand')}
+                        </summary>
                         <pre className="max-h-48 overflow-auto bg-inverse text-on-inverse mono text-code whitespace-pre-wrap p-3 select-all">
                           {install}
                         </pre>
@@ -563,11 +604,11 @@ export function AccessDialog({
                   </div>
                   <details>
                     <summary className="cursor-pointer py-2 text-teal-d font-medium">
-                      高级设置 · 限制客户端或项目
+                      {tr('remote.advancedScope')}
                     </summary>
                     <div className="space-y-3 pb-3">
                       <Toggle
-                        label="仅授权指定目录"
+                        label={tr('remote.specifiedFolders')}
                         checked={fixed}
                         onChange={(value) => {
                           setFixed(value);
@@ -575,11 +616,11 @@ export function AccessDialog({
                         }}
                       />
                       <Field
-                        label="连接的客户端"
+                        label={tr('remote.clientToConnect')}
                         hint={
                           unix
-                            ? installerTargets[os].shell + ' 通过 kimi web 接入 Kimi Code。'
-                            : '手动指定 Kimi 时请选择 Desktop 或 Web 中的一种。'
+                            ? tr('remote.kimiViaWeb', { value: installerTargets[os].shell })
+                            : tr('remote.kimiChooseClient')
                         }
                       >
                         <Select
@@ -594,7 +635,7 @@ export function AccessDialog({
                             setCopyStatus(undefined);
                           }}
                         >
-                          {!fixed && <option value="all">自动发现所有支持的客户端</option>}
+                          {!fixed && <option value="all">{tr('remote.discoverClients')}</option>}
                           {availableClients.map((item) => (
                             <option key={item.id} value={item.id}>
                               {item.label}
@@ -606,58 +647,55 @@ export function AccessDialog({
                   </details>
                   {!release && client === 'codex' && fixed && (
                     <p>
-                      仅临时配对可将 <code>install</code> 换成 <code>pair</code>，再手动启动连接。
+                      {tr('remote.temporaryPairingPrefix')} <code>install</code>{' '}
+                      {tr('remote.replaceWith')} <code>pair</code>
+                      {tr('remote.temporaryPairingSuffix')}
                     </p>
                   )}
-                  <p>
-                    电脑和连接器在线时，无需预先打开客户端即可查看支持的本地历史。继续对话时，连接器会尝试复用或启动原生服务。旧版连接器可能需要手动启动客户端。
-                  </p>
+                  <p>{tr('remote.localHistoryHint')}</p>
                   {unix && (
                     <p>
-                      加入正在执行的任务需要可共享的原生服务。Codex CLI 用 <code>app-server</code>
-                      ，Kimi 用 <code>kimi web</code>。独立 TUI 会话无法接管。
+                      {tr('remote.joinTaskCodex')} <code>app-server</code>
+                      {tr('remote.joinTaskKimi')} <code>kimi web</code>
+                      {tr('remote.standaloneTui')}
                       {os === 'macos' ? (
                         <>
-                          DeepSeek Harness 优先连接桌面版，也支持已运行的 <code>dsh web</code>。
+                          {tr('remote.preferDshDesktop')} <code>dsh web</code>
+                          {tr('common.period')}
                         </>
                       ) : (
                         <>
-                          DeepSeek Harness 用 <code>dsh web</code>。
+                          {tr('remote.useDsh')} <code>dsh web</code>
+                          {tr('common.period')}
                         </>
                       )}
-                      首次启用插件后，请保存工作并重开已运行的 DeepSeek Harness 客户端。
+                      {tr('remote.restartDsh')}
                     </p>
                   )}
                   {!unix && (client === 'all' || client.includes('kimi-')) && (
                     <p>
-                      加入正在执行的 Kimi 任务时，请使用 Desktop 或支持 KAP 的 <code>kimi web</code>
-                      。无法接管终端 TUI 会话。
+                      {tr('remote.joinKimi')} <code>kimi web</code>
+                      {tr('remote.kimiTuiUnavailable')}
                     </p>
                   )}
                   {!unix && (client === 'all' || client.includes('deepseek-harness')) && (
-                    <p>
-                      在 Windows 上使用 DeepSeek Harness 时，首次配对后请保存工作，退出并重新打开
-                      DeepSeek Harness Desktop 一次，让插件生效。
-                    </p>
+                    <p>{tr('remote.windowsRestartDsh')}</p>
                   )}
                   {(client === 'all' || client === 'claude-code') && (
                     <p>
-                      连接器会为当前用户一次性配置 Claude Code hooks。 之后照常运行{' '}
-                      <code>claude</code>。若无法实时接入，可先查看历史。
+                      {tr('remote.claudeHooks')} <code>claude</code>
+                      {tr('remote.claudeHistory')}
                     </p>
                   )}
                 </>
               )}
             </section>
             <section className="space-y-2 border-t border-line pt-4">
-              <h3 className="font-medium text-ink">2 · 首次连接，在浏览器确认一次</h3>
-              <p>
-                在自动打开的页面核对账号、设备和范围后同意授权。也可用手机扫描终端二维码，或输入终端显示的六位码。
-              </p>
+              <h3 className="font-medium text-ink">{tr('remote.confirmStep')}</h3>
+              <p>{tr('remote.confirmInstructions')}</p>
               {release && (
                 <p>
-                  连接器会自动升级，重装时会沿用本机保存的有效配对。如需重新授权，请核对后恢复原设备。
-                  {!unix && '仅在提示时保存工作并重开 ChatGPT。'}
+                  {tr('remote.connectorReinstall', { value: !unix && tr('remote.restartChatGpt') })}
                 </p>
               )}
               <form
@@ -675,8 +713,8 @@ export function AccessDialog({
               >
                 <Field
                   className="flex-1 min-w-32"
-                  label="六位码"
-                  error={invalidCode ? '请输入终端显示的 6 位字母或数字。' : undefined}
+                  label={tr('remote.shortCode')}
+                  error={invalidCode ? tr('remote.shortCodeRequired') : undefined}
                 >
                   <Input
                     className="mono uppercase tracking-code"
@@ -698,44 +736,45 @@ export function AccessDialog({
                   type="submit"
                   disabled={busy || !usable || !code.trim()}
                 >
-                  查看请求
+                  {tr('remote.viewRequest')}
                 </Button>
               </form>
             </section>
             <details className="space-y-2 border-t border-line">
               <summary className="cursor-pointer py-3 text-teal-d font-medium">
-                旧版 Connector · 生成长配对码
+                {tr('remote.legacyPairing')}
               </summary>
               <p>
-                仅用于等待输入配对码的旧版或 <code>--legacy</code> 模式。 配对码 5
-                分钟内有效，请勿分享或写入命令行。配对后同步会话摘要，
-                打开会话时消息和工具输出也会同步到 Chamber。
+                {tr('remote.legacyCodeUse')} <code>--legacy</code> {tr('remote.legacyCodeWarning')}
               </p>
               {pair ? (
                 <div className="bg-teal/10 py-5 text-center space-y-2">
                   <output
-                    aria-label="一次性配对码"
+                    aria-label={tr('remote.oneTimePairingCode')}
                     className="mono text-title text-teal-d tracking-code select-all"
                   >
                     {pair.code}
                   </output>
-                  <p>{time(pair.expiresAt)} 到期 · 仅可使用一次</p>
+                  <p>{tr('remote.expiresOnce', { value: time(pair.expiresAt) })}</p>
                 </div>
               ) : (
                 <>
-                  {expired && <p role="status">配对码已过期。</p>}
+                  {expired && <p role="status">{tr('remote.pairingCodeExpired')}</p>}
                   <Button variant="primary" loading={busy} disabled={!usable} onClick={confirm}>
-                    生成配对码
+                    {tr('remote.generatePairingCode')}
                   </Button>
                 </>
               )}
               {!!joined?.length && (
                 <div className="space-y-2">
                   <p role="status">
-                    检测到新设备 · {joined.map((d) => d.name + ' #' + d.id.slice(0, 8)).join('、')}
-                    。 请以电脑端的配对结果为准，并核对设备标识。
+                    {tr('remote.deviceDetected')}{' '}
+                    {joined.map((d) => d.name + ' #' + d.id.slice(0, 8)).join(' · ')}
+                    {tr('remote.confirmDeviceId')}
                   </p>
-                  <Button onClick={() => setDialog({ kind: 'devices' })}>核对设备</Button>
+                  <Button onClick={() => setDialog({ kind: 'devices' })}>
+                    {tr('remote.verifyDevice')}
+                  </Button>
                 </div>
               )}
             </details>
@@ -745,9 +784,12 @@ export function AccessDialog({
           <>
             {targets.length ? (
               <>
-                <Field label="设备与工作区" hint="仅列出在线设备允许新建会话的项目。">
+                <Field
+                  label={tr('remote.devicesAndWorkspaces')}
+                  hint={tr('remote.availableProjectsOnly')}
+                >
                   <Select value={target?.key ?? ''} onChange={(e) => setKey(e.target.value)}>
-                    <option value="">选择工作区</option>
+                    <option value="">{tr('remote.chooseWorkspace')}</option>
                     {targets.map((t) => (
                       <option key={t.key} value={t.key}>
                         {t.device.name} #{t.device.id.slice(0, 8)} ·{' '}
@@ -764,7 +806,7 @@ export function AccessDialog({
                 />
               </>
             ) : (
-              <p>暂无允许新建会话的在线工作区。可先在电脑上打开授权目录中的会话。</p>
+              <p>{tr('remote.noOnlineWorkspaces')}</p>
             )}
             <Receipt commands={commands} id="create" />
           </>
@@ -772,33 +814,31 @@ export function AccessDialog({
           <>
             {dialog.kind === 'clear' ? (
               <p>
-                将清除「{dialog.session.title || '未命名会话'}
-                」的云端记录，并禁止当前设备再次同步该会话。电脑上的原始记录保留。恢复同步需要重新配对。
+                {tr('remote.clearCloudWarning', {
+                  value: dialog.session.title || tr('remote.untitledSession'),
+                })}
               </p>
             ) : (
               <p>
                 {dialog.kind === 'all'
-                  ? '所有设备将断开，未使用的配对码也会失效。'
-                  : '将断开「' +
-                    (devices.find((d) => d.id === dialog.device.id)?.name ?? dialog.device.name) +
-                    ' #' +
-                    dialog.device.id.slice(0, 8) +
-                    '」并撤销其授权。'}
-                重新连接需要再次配对。已提交的任务可能仍在电脑上执行。
+                  ? tr('remote.revokeAllWarning')
+                  : tr('remote.revokeDeviceWarning', {
+                      value:
+                        devices.find((d) => d.id === dialog.device.id)?.name ?? dialog.device.name,
+                      value2: dialog.device.id.slice(0, 8),
+                    })}
+                {tr('remote.pairAgainWarning')}
               </p>
             )}
             {dialog.kind !== 'clear' && (
-              <p className="border-l-2 border-amber pl-3">
-                撤权不会清除云端记录。如需清除，请先逐个打开会话，选择「清除云端会话」再撤权。
-                紧急情况可直接撤权。
-              </p>
+              <p className="border-l-2 border-amber pl-3">{tr('remote.cloudRetentionWarning')}</p>
             )}
             <div className="flex flex-wrap gap-3">
               <Button disabled={busy} onClick={close}>
-                取消
+                {tr('common.cancel')}
               </Button>
               <Button variant="dark" loading={busy} onClick={confirm}>
-                {dialog.kind === 'clear' ? '确认清除' : '确认撤销'}
+                {dialog.kind === 'clear' ? tr('remote.confirmClear') : tr('common.confirmRevoke')}
               </Button>
             </div>
           </>
@@ -818,27 +858,27 @@ function DesktopInstructions({
   client: string;
   os: InstallerOS;
 }) {
+  const tr = useUiText();
   const [action, setAction] = useState('status');
   const [notice, setNotice] = useState<{ command: string; text: string }>();
   const command = installerTargets[os].command + ' ' + action;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(command);
-      setNotice({ command, text: '已复制 ' + action + ' 命令。' });
+      setNotice({ command, text: tr('remote.commandCopied', { value: action }) });
     } catch {
-      setNotice({ command, text: '无法访问剪贴板，请手动复制下方命令。' });
+      setNotice({ command, text: tr('remote.copyCommandManually') });
     }
   };
   return (
     <details open={expanded} className="space-y-2 border-t border-line">
-      <summary className="cursor-pointer py-3 text-teal-d font-medium">3 · 检查连接和升级</summary>
-      <p>
-        新版会自动检查更新，在当前交互结束后切换。
-        {os === 'linux' && '未启用 systemd 用户服务时，请在登录后手动启动。'}
-      </p>
+      <summary className="cursor-pointer py-3 text-teal-d font-medium">
+        {tr('remote.connectionStep')}
+      </summary>
+      <p>{tr('remote.updateWhenIdle', { value: os === 'linux' && tr('remote.manualStartup') })}</p>
       <div className="flex items-center gap-2">
         <Select
-          aria-label={installerTargets[os].shell + ' 管理命令'}
+          aria-label={tr('remote.managementCommand', { value: installerTargets[os].shell })}
           value={action}
           onChange={(event) => {
             const value = event.target.value;
@@ -847,15 +887,15 @@ function DesktopInstructions({
             setNotice(undefined);
           }}
         >
-          <option value="status">查看连接状态</option>
-          <option value="update --check">检查版本</option>
-          <option value="update">请求升级</option>
+          <option value="status">{tr('remote.connectionStatus')}</option>
+          <option value="update --check">{tr('remote.checkVersion')}</option>
+          <option value="update">{tr('remote.requestUpdate')}</option>
         </Select>
         <IconButton
           className="shrink-0"
           name="copy"
-          aria-label="复制管理命令"
-          title="复制管理命令"
+          aria-label={tr('remote.copyManagementCommand')}
+          title={tr('remote.copyManagementCommand')}
           onClick={copy}
         />
       </div>
@@ -865,26 +905,27 @@ function DesktopInstructions({
       </pre>
       {os === 'windows' && (
         <p>
-          旧版请在程序目录运行 <code className="mono">.\chamber-connector.exe status</code>。
+          {tr('remote.legacyStatus')} <code className="mono">.\chamber-connector.exe status</code>
+          {tr('common.period')}
         </p>
       )}
       {os === 'windows' && (client === 'all' || client.includes('codex')) && (
         <p>
-          连接桌面 Codex 时，看到 <code>waitingForDesktop</code> 后，保存工作、退出
-          ChatGPT，再从原图标打开。 桌面共享是实验性功能，会临时设置用户级
-          CODEX_APP_SERVER_WS_URL，部分桌面工具可能不可用。
+          {tr('remote.codexDesktopPrefix')} <code>waitingForDesktop</code>
+          {tr('remote.codexDesktopWarning')}
         </p>
       )}
       {os === 'windows' && client === 'codex' && (
         <p>
-          临时配对后请先运行 <code className="mono">.\chamber-connector.exe desktop --once</code>{' '}
-          并保持终端打开。
+          {tr('remote.afterTemporaryPairing')}{' '}
+          <code className="mono">.\chamber-connector.exe desktop --once</code>{' '}
+          {tr('remote.leaveTerminalOpen')}
         </p>
       )}
       <p>
-        已安装时，可将 <code>status</code> 换成 <code>stop</code> 暂停到下次登录，或用{' '}
-        <code>start</code> 手动启动。
-        <code>uninstall</code> 停止连接并取消自启，保留配对。彻底撤权请在网页的「设备」中操作。
+        {tr('remote.installedPrefix')} <code>status</code> {tr('remote.replaceWith')}{' '}
+        <code>stop</code> {tr('remote.pauseUntilLogin')} <code>start</code>{' '}
+        {tr('remote.manualStartSuffix')} <code>uninstall</code> {tr('remote.uninstallEffect')}
       </p>
     </details>
   );

@@ -1,3 +1,4 @@
+import { uiLocale, uiText } from '../../i18n/format';
 /**
  * =============================================================================
  * AGENT-CODE-HOOK | 修改本文件前必读
@@ -22,21 +23,21 @@ export function formatUptime(seconds: number): string {
 export function formatTime(value: string | null): string {
   if (!value) return '—';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false });
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(uiLocale(), { hour12: false });
 }
 
 /** ISO → 本地短时间（月-日 时:分），用于密度更高的日志行。 */
 export function formatCompactTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString('zh-CN', {
+  return date.toLocaleString(uiLocale(), {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
   });
 }
 
 /** 0–1 比率 → 一位小数百分比；null = 后端无完结样本。 */
 export function formatRate(value: number | null): string {
-  return value === null ? '—（无完结样本）' : `${(value * 100).toFixed(1)}%`;
+  return value === null ? uiText('ops.noCompletedSamples') : `${(value * 100).toFixed(1)}%`;
 }
 
 /** 0–1 比率 → 百分比（errorRate 专用；null 不存在，后端恒给数字）。 */
@@ -46,5 +47,5 @@ export function formatPercent(ratio: number): string {
 
 /** 毫秒 → 整数毫秒；null = 无耗时记录。 */
 export function formatMs(value: number | null): string {
-  return value === null ? '—（无记录）' : `${Math.round(value)} ms`;
+  return value === null ? uiText('ops.noRecords') : `${Math.round(value)} ms`;
 }

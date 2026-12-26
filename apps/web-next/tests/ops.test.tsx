@@ -212,7 +212,7 @@ describe('OpsScene', () => {
     mockUser = { id: 'editor-1', name: 'Editor', role: 'editor' };
     currentParams = new URLSearchParams('tab=api');
     renderScene();
-    expect(await screen.findByText(/API 调用日志与 API\/MCP 用量聚合都是管理员端点/)).toBeInTheDocument();
+    expect(await screen.findByText(/仅管理员可查看 API 调用日志和 API\/MCP 用量/)).toBeInTheDocument();
     expect(request).not.toHaveBeenCalled();
   });
 
@@ -231,7 +231,7 @@ describe('OpsScene', () => {
     expect(await screen.findByText('全量可见（管理员）')).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /roundtable/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '展开详情' }));
-    expect(screen.getByText('DIFF')).toBeInTheDocument();
+    expect(screen.getByText('变更')).toBeInTheDocument();
     expect(screen.getAllByText(/"old"/).length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
     expect(mockReplace).toHaveBeenCalledWith(expect.stringContaining('page=2'), { scroll: false });
@@ -241,7 +241,7 @@ describe('OpsScene', () => {
     currentParams = new URLSearchParams('tab=api');
     renderScene();
     expect(await screen.findByText('/api/v1/tasks')).toBeInTheDocument();
-    expect(screen.getByText(/这是 Top 20 键，不是全量/)).toBeInTheDocument();
+    expect(screen.getByText(/仅显示排名前 20 的键/)).toBeInTheDocument();
     expect(screen.getByText(/数据覆盖 12.5 天/)).toBeInTheDocument();
   });
 

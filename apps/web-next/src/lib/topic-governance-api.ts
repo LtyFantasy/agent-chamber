@@ -17,6 +17,7 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import {
   AGENDA_ITEM_STATUS_VALUES,
   AgentStatus,
@@ -30,7 +31,7 @@ import type { PermissionMode, SeatVendor } from '@agent-chamber/roundtable-proto
 import { HttpError, httpRequest, isRecord } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const fields = fieldsFor('话题治理');
+const fields = fieldsFor(() => uiText('topics.governance'));
 const topicPath = (id: string) => '/topics/' + encodeURIComponent(id);
 
 export type TopicStatusAction = 'pause' | 'resume' | 'close' | 'open' | 'archive';
@@ -80,7 +81,7 @@ export async function readTopicCreatorOwnership(
         accessToken: token,
         signal,
       }),
-      '话题创建者',
+      uiText('topics.creator'),
     );
     return record.id === creatorId && record.ownerId === userId;
   } catch (error) {
@@ -104,13 +105,13 @@ export async function readTopicCandidates(
   const route = kind === 'human' ? '/users' : '/agents';
   const raw = requireRecord(
     await httpRequest({ method: 'GET', path: route + '?' + params, accessToken: token, signal }),
-    '成员目录',
+    uiText('common.members'),
   );
-  if (!Array.isArray(raw.items)) throw fields.invalid('成员列表不存在');
+  if (!Array.isArray(raw.items)) throw fields.invalid(uiText('topics.missingMembers'));
   return {
     hasNext: fields.boolean(raw, 'hasNext'),
     items: raw.items.map((value) => {
-      const item = requireRecord(value, '成员目录');
+      const item = requireRecord(value, uiText('common.members'));
       return { id: fields.string(item, 'id'), name: fields.string(item, 'name') };
     }),
   };
@@ -161,11 +162,12 @@ export async function removeTopicMember(
 /** 议程是详情的结构字段。只投影可读条目，保留服务端排序字段。 */
 export function parseRoomAgenda(value: unknown): AgendaItemInput[] | undefined {
   if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value)) throw fields.invalid('议程列表无法识别');
+  if (!Array.isArray(value)) throw fields.invalid(uiText('topics.invalidAgenda'));
   return value.map((item) => {
-    const row = requireRecord(item, '话题议程');
+    const row = requireRecord(item, uiText('topics.agenda'));
     const status = row.status as AgendaItemInput['status'];
-    if (!AGENDA_ITEM_STATUS_VALUES.includes(status)) throw fields.invalid('议程状态无法识别');
+    if (!AGENDA_ITEM_STATUS_VALUES.includes(status))
+      throw fields.invalid(uiText('topics.invalidAgendaStatus'));
     return {
       id: fields.nullableString(row, 'id') ?? undefined,
       title: fields.string(row, 'title'),
@@ -199,12 +201,12 @@ export async function readTopicSeats(
     accessToken: token,
     signal,
   });
-  if (!Array.isArray(raw)) throw fields.invalid('座位列表不存在');
+  if (!Array.isArray(raw)) throw fields.invalid(uiText('topics.missingSeats'));
   return raw.map((value) => {
-    const row = requireRecord(value, '圆桌座位');
+    const row = requireRecord(value, uiText('topics.roundtableSeat'));
     const status = row.status as SeatLifecycleStatus;
     if (row.topicId !== topicId || !SEAT_LIFECYCLE_STATUSES.includes(status)) {
-      throw fields.invalid('座位不属于当前话题或状态无法识别');
+      throw fields.invalid(uiText('topics.invalidSeat'));
     }
     const phase = (isRecord(row.presence) ? row.presence.phase : undefined) as
       | PresencePhase
@@ -246,7 +248,7 @@ export async function createTopicSeat(
     accessToken: token,
     signal,
   });
-  return { label: fields.string(requireRecord(data, '新建圆桌座位'), 'label') };
+  return { label: fields.string(requireRecord(data, uiText('topics.createSeat')), 'label') };
 }
 
 export async function operateTopicSeat(
@@ -296,13 +298,13 @@ export async function readTopicApprovals(
       accessToken: token,
       signal,
     }),
-    '圆桌审批',
+    uiText('topics.roundtableApproval'),
   );
-  if (!Array.isArray(raw.items)) throw fields.invalid('审批列表不存在');
+  if (!Array.isArray(raw.items)) throw fields.invalid(uiText('topics.missingApprovals'));
   const items: TopicApproval[] = raw.items.map((entry) => {
-    const row = requireRecord(entry, '圆桌审批请求');
+    const row = requireRecord(entry, uiText('topics.approvalRequest'));
     if (row.topicId !== topicId || row.status !== pending || !Array.isArray(row.options)) {
-      throw fields.invalid('审批与当前话题不匹配或选项缺失');
+      throw fields.invalid(uiText('topics.invalidApproval'));
     }
     const title = isRecord(row.tool)
       ? [row.tool.title, row.tool.name].find(
@@ -322,7 +324,7 @@ export async function readTopicApprovals(
     return {
       id: fields.string(row, 'id'),
       seatId: fields.string(row, 'seatId'),
-      title: title?.trim().slice(0, 160) || '座位申请授权',
+      title: title?.trim().slice(0, 160) || uiText('topics.seatAuthorization'),
       options: Array.from(options.values()),
     };
   });

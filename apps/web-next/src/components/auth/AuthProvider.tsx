@@ -19,6 +19,7 @@
  * =============================================================================
  */
 'use client';
+import { useUiText } from '../../i18n/client';
 import {
   createContext,
   useCallback,
@@ -114,6 +115,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 /** Own every authentication side effect; no late promise may write into a newer generation. */
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const tr = useUiText();
   const [state, setState] = useState<AuthState>(INITIAL_STATE);
   const mounted = useRef(false);
   const generation = useRef(0);
@@ -304,7 +306,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setState((current) => ({ ...current, status: 'restoring', recoveryError: null }));
     let result: LogoutResult = {
       remoteRevoked: false,
-      message: '没有可撤销的远端会话；本机会话已退出。',
+      message: tr('components.noSessionToRevoke'),
     };
     try {
       if (snapshot) {
@@ -314,7 +316,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       result = {
         remoteRevoked: false,
-        message: `本机会话已退出，但远端撤销未确认：${authErrorMessage(error)}`,
+        message: tr('components.revokeUnconfirmed', { value: authErrorMessage(error) }),
       };
     } finally {
       if (isCurrent(ticket)) {
@@ -330,7 +332,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       finishOperation(ticket);
     }
     return result;
-  }, [beginOperation, finishOperation, isCurrent]);
+  }, [tr, beginOperation, finishOperation, isCurrent]);
 
   /** 只读取值口：只有已认证会话才交出 token，避免 `restoring` 阶段的未验证候选被业务层提前使用。 */
   const userId = state.status === 'authenticated' ? state.user?.id : null;

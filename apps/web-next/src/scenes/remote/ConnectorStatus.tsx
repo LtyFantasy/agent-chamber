@@ -1,3 +1,5 @@
+import { uiLocale } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import type { RemoteEndpoint } from '@agent-chamber/remote-protocol';
 
 /** Version numbers are validated by the protocol. Compare numerically, including 2.10 vs 2.9. */
@@ -16,23 +18,29 @@ export function needsUpdateAttention(device: RemoteEndpoint) {
 }
 
 export function ConnectorStatus({ device }: { device: RemoteEndpoint }) {
+  const tr = useUiText();
   const report = device.connectorUpdate;
   if (!report) return null;
   const { phase, version, target, latest, reportedAt } = report;
   const pending = latest && newer(latest, version) ? latest : undefined;
   const destination = target || pending;
   const status = {
-    current: pending ? '待更新' : '运行中',
-    checking: '检查更新中',
-    downloading: '下载中',
-    waitingForIdle: '空闲后自动更新',
-    verifying: '正在验证连接',
-    retrying: '将自动重试',
-    failed: '更新失败，请在设备上检查 Connector',
-    rolledBack: '已回退，请检查新版 Connector',
+    current: pending ? tr('remote.updatePending') : tr('remote.running'),
+    checking: tr('remote.checkingUpdates'),
+    downloading: tr('remote.downloading'),
+    waitingForIdle: tr('remote.updateWhenReady'),
+    verifying: tr('remote.verifyingConnection'),
+    retrying: tr('remote.automaticRetry'),
+    failed: tr('remote.updateFailed'),
+    rolledBack: tr('remote.updateRolledBack'),
   }[phase];
   const attention = needsUpdateAttention(device);
-  const label = device.online || attention ? status : pending ? '上线后自动更新' : '上次报告';
+  const label =
+    device.online || attention
+      ? status
+      : pending
+        ? tr('remote.updateWhenOnline')
+        : tr('remote.lastReport');
   return (
     <p
       className={
@@ -40,12 +48,18 @@ export function ConnectorStatus({ device }: { device: RemoteEndpoint }) {
           ? 'border-l-2 border-amber bg-amber/10 px-3 py-2 text-body-small text-ink2'
           : 'text-label text-mute-strong'
       }
-      title={'上次状态变化 ' + new Date(reportedAt).toLocaleString()}
+      title={tr('remote.lastStatusChange', {
+        value: new Date(reportedAt).toLocaleString(uiLocale()),
+      })}
     >
       Connector v{version}
       {destination &&
         destination !== version &&
-        (phase === 'rolledBack' ? <>（尝试升级到 v{destination}）</> : <> → v{destination}</>)}
+        (phase === 'rolledBack' ? (
+          <>{tr('remote.updateAttempt', { value: destination })}</>
+        ) : (
+          <> → v{destination}</>
+        ))}
       {' · '}
       <span className={attention ? 'font-medium text-ink' : undefined}>{label}</span>
     </p>

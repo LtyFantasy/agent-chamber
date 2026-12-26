@@ -56,7 +56,7 @@ it('opens the accessible Drawer from its named trigger and restores focus on Esc
   jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
   const user = userEvent.setup();
   renderShell(<h1>占位内容</h1>);
-  expect(screen.getAllByRole('link', { name: /Boards/ })[0]).toHaveAttribute('aria-current', 'page');
+  expect(screen.getAllByRole('link', { name: '项目看板' })[0]).toHaveAttribute('aria-current', 'page');
   const trigger = screen.getByRole('button', { name: '打开主导航' });
   trigger.focus();
   await user.keyboard('{Enter}');
@@ -68,7 +68,7 @@ it('opens the accessible Drawer from its named trigger and restores focus on Esc
     expect(links.map((link) => link.getAttribute('href')).filter((href) => href !== '/memory')).toEqual([
       '/', '/topics', '/remote', '/boards', '/docs', '/experiences', '/search', '/ops', '/logs', '/users', '/settings',
     ]);
-    expect(links[2]).toHaveTextContent('03');
+    expect(links[2]).toHaveTextContent(/^远程会话$/);
   }
   expect(screen.getAllByRole('link', { name: /远程会话/ }).map((link) => link.getAttribute('href'))).toEqual(['/remote', '/remote']);
   expect(screen.queryByRole('link', { name: /组件预览/ })).toBeNull();
@@ -180,15 +180,14 @@ it('keeps navigation usable if the browser blocks saved preferences', () => {
 it('keeps functional navigation and session copy readable while decoration stays mute', () => {
   renderShell();
   // 导航辨识与会话状态属于功能文字。
-  expect(screen.getByText('项目看板')).toHaveClass('text-ink2');
-  expect(screen.getByText('个人设置').closest('a')).toHaveClass('lg:min-h-11');
+  expect(screen.getByRole('link', { name: '项目看板' })).toHaveClass('text-ink');
+  expect(screen.getByRole('link', { name: '个人设置' })).toHaveClass('min-h-11', 'text-ink2');
   expect(screen.queryByText(/真实认证已接入|业务场景持续迁移|Authenticated Session/)).toBeNull();
   expect(screen.queryByRole('contentinfo')).toBeNull();
   expect(screen.getAllByText(testUser.name)).toHaveLength(1);
-  // 文本标签可读，仅悬浮序号属于不参与链接名称的装饰。
-  expect(screen.getByText('Navigation')).toHaveClass('text-mute-strong');
-  expect(screen.getByText('04')).toHaveClass('text-mute');
-  expect(screen.getByText('04')).toHaveAttribute('aria-hidden', 'true');
+  // No repeated translations or sequence numbers in the visible menu or accessible names.
+  expect(screen.queryByText(/Navigation|Boards|SEQUENCE/)).toBeNull();
+  expect(screen.queryByText('04')).toBeNull();
   expect(screen.getByText('当前页面：项目看板')).toBeInTheDocument();
 });
 
@@ -363,7 +362,7 @@ describe('global search keyboard shortcut', () => {
     mockPathname = '/search';
     view.rerender(<ThemeProvider><Shell><GlobalSearchInput /></Shell></ThemeProvider>);
     expect(screen.getByRole('textbox', { name: '测试全局搜索' })).not.toHaveFocus();
-    expect(screen.getAllByRole('link', { name: /Search/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('link', { name: '全局搜索' }).length).toBeGreaterThan(0);
   });
 });
 

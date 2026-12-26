@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useCallback } from 'react';
 import { Visibility, type DocSpaceSummary } from '@agent-chamber/shared';
@@ -54,12 +55,13 @@ function ArchiveMark({ id }: { id: string }) {
 }
 
 function SpaceCard({ space, page }: { space: DocSpaceSummary; page: number }) {
+  const tr = useUiText();
   const query = parseDocBrowseQuery({ spacePage: String(page) });
   const visibility =
     space.visibility === Visibility.PRIVATE
-      ? '私密'
+      ? tr('common.private')
       : space.visibility === Visibility.OPEN
-        ? '公开'
+        ? tr('common.public')
         : null;
   return (
     <Link
@@ -82,7 +84,7 @@ function SpaceCard({ space, page }: { space: DocSpaceSummary; page: number }) {
           )}
           {space.docCount != null && (
             <span
-              aria-label={`${space.docCount} 篇文档`}
+              aria-label={tr('docs.documentCount', { value: space.docCount })}
               className="font-display text-display font-light leading-none text-ink/35"
             >
               {space.docCount}
@@ -106,8 +108,8 @@ function SpaceCard({ space, page }: { space: DocSpaceSummary; page: number }) {
               {visibility}
             </span>
           )}
-          {space.boardId && <span>关联看板</span>}
-          {space.topicId && <span>关联话题</span>}
+          {space.boardId && <span>{tr('common.linkedBoard')}</span>}
+          {space.topicId && <span>{tr('common.relatedTopic')}</span>}
           {space.updatedAt && (
             <span className="ml-auto">
               <DocDate value={space.updatedAt} />
@@ -120,6 +122,7 @@ function SpaceCard({ space, page }: { space: DocSpaceSummary; page: number }) {
 }
 
 export default function DocsDirectory({ page }: { page: number }) {
+  const tr = useUiText();
   const read = useCallback(
     (token: string, signal: AbortSignal) => listReadableSpaces(page, token, signal),
     [page],
@@ -128,10 +131,14 @@ export default function DocsDirectory({ page }: { page: number }) {
 
   return (
     <section className="min-w-0 space-y-6">
-      <SectionTitle seq="SEQUENCE 05" sub="ARCHIVE" title="文档空间" />
-      {state.status === 'loading' && <Skeleton label="正在读取文档空间" />}
+      <SectionTitle title={tr('nav.documents')} />
+      {state.status === 'loading' && <Skeleton label={tr('docs.loadingSpace')} />}
       {state.status === 'error' && (
-        <ErrorState title="文档空间读取失败" description={state.message} onRetry={retry} />
+        <ErrorState
+          title={tr('docs.spacesLoadFailed')}
+          description={state.message}
+          onRetry={retry}
+        />
       )}
       {state.status === 'ready' && (
         <>
@@ -143,12 +150,12 @@ export default function DocsDirectory({ page }: { page: number }) {
             </div>
           ) : (
             <EmptyState
-              title={page > 1 ? '此页没有文档空间' : '暂无可浏览的文档空间'}
-              description={page > 1 ? '返回第一页继续浏览。' : '可见的文档空间会显示在这里。'}
+              title={page > 1 ? tr('docs.emptySpacesPage') : tr('docs.noSpaces')}
+              description={page > 1 ? tr('docs.backToFirstPage') : tr('docs.visibleSpacesHint')}
               action={
                 page > 1 && (
                   <Link className="text-teal-d underline" href={docDirectoryHref()}>
-                    返回第一页
+                    {tr('common.firstPage')}
                   </Link>
                 )
               }
@@ -156,7 +163,7 @@ export default function DocsDirectory({ page }: { page: number }) {
           )}
           {state.data.items.length > 0 && (
             <DocPagination
-              label="空间分页"
+              label={tr('docs.spacePagination')}
               page={state.data.page}
               totalPages={
                 state.data.totalPages ?? Math.ceil(state.data.total / DOC_SPACE_PAGE_SIZE)

@@ -35,12 +35,12 @@
  * =============================================================================
  */
 'use client';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Button, Drawer, ErrorState, Input, Loading, Panel, SectionTitle, Tabs, useReducedMotion, useToast,
 } from '../../ui';
-import { navigationSequence } from '../../components/shell-navigation';
 import { useAdminUsers, type AdminEntitiesQuery } from '../../lib/use-admin-users';
 import { withAuthRetry } from '../../lib/auth-retry';
 import { createAgent } from '../../lib/agent-connect-api';
@@ -65,7 +65,8 @@ const NO_LINK: EntityLink = { status: 'none' };
 
 /** 首屏与筛选态的占位面板：与 EntityTable 共用标题，避免状态切换时版面跳动。 */
 function StatusPanel({ children }: { children: React.ReactNode }) {
-  return <Panel title="Directory" code="ADMIN.ENTITIES">{children}</Panel>;
+  const tr = useUiText();
+  return <Panel title={tr('entities.directory')}>{children}</Panel>;
 }
 
 /** 深链状态条：中性说明与错误共用一套排版，按钮区固定在右侧。 */
@@ -98,6 +99,7 @@ interface EntitiesSceneProps {
 }
 
 export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesSceneProps) {
+  const tr = useUiText();
   const router = useRouter();
   const { toast } = useToast();
   const [search, setSearch] = useState('');
@@ -254,7 +256,7 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
   /** 深链在 Profile 里的回退态（只在没有可显示实体时使用）。 */
   const linkFallback: EntityLinkFallback | null = (() => {
     if (link.status === 'invalid') {
-      return { status: 'error' as const, message: `链接中的实体标识「${link.raw}」不是有效 UUID。` };
+      return { status: 'error' as const, message: tr('entities.invalidLinkedId', { value: link.raw }) };
     }
     if (link.status !== 'id') return null;
     if (linkedState.status === 'error') return { status: 'error' as const, message: linkedState.message, retry: retryLinked };
@@ -264,26 +266,26 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
 
   /** 列表上方的深链状态：非法/失败/不在本页都有明确文案与清除出口。 */
   const linkNotice = (() => {
-    const clearAction = <Button size="sm" variant="ghost" onClick={clearEntityLink}>返回实体目录</Button>;
+    const clearAction = <Button size="sm" variant="ghost" onClick={clearEntityLink}>{tr('entities.backToDirectory')}</Button>;
     if (link.status === 'invalid') {
       return (
         <LinkNotice tone="rose" actions={clearAction}>
-          链接中的实体标识 <span className="mono break-all">{link.raw}</span> 不是有效 UUID，未选择任何实体。
+          {tr('entities.linkedIdPrefix')} <span className="mono break-all">{link.raw}</span> {tr('entities.linkedIdInvalidSuffix')}
         </LinkNotice>
       );
     }
     if (link.status !== 'id') return null;
     if (linkedState.status === 'error') {
       return (
-        <LinkNotice tone="rose" actions={<><Button size="sm" onClick={retryLinked}>重试</Button>{clearAction}</>}>
-          深链实体不可用：{linkedState.message}
+        <LinkNotice tone="rose" actions={<><Button size="sm" onClick={retryLinked}>{tr('common.retry')}</Button>{clearAction}</>}>
+          {tr('entities.linkedEntityUnavailable', { value: linkedState.message })}
         </LinkNotice>
       );
     }
     if (linkedState.status !== 'ready') {
       return (
         <LinkNotice tone="line">
-          正在读取深链实体 <span className="mono break-all">{link.id}</span>…
+          {tr('entities.loadingLinkedEntity')} <span className="mono break-all">{link.id}</span>…
         </LinkNotice>
       );
     }
@@ -291,31 +293,31 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
     if (items.some((entity) => entity.id === link.id)) return null;
     return (
       <LinkNotice tone="line" actions={clearAction}>
-        当前显示深链实体 <strong className="font-normal text-ink">{linkedState.data.name}</strong>，它不在本页 {items.length} 条目录中。
+        {tr('entities.viewingLinkedEntity')} <strong className="font-normal text-ink">{linkedState.data.name}</strong>{tr('entities.outsidePageSuffix', { value: items.length })}
       </LinkNotice>
     );
   })();
 
   const body = (() => {
     if (state.status === 'idle' || state.status === 'loading') {
-      return <StatusPanel><Loading label="正在读取实体目录" /></StatusPanel>;
+      return <StatusPanel><Loading label={tr('entities.loadingDirectory')} /></StatusPanel>;
     }
     if (state.status === 'adminRequired') {
       return (
         <StatusPanel>
-          <ErrorState title="需要管理员权限" description={state.message} onRetry={reload} retryLabel="重新检查权限" />
+          <ErrorState title={tr('common.requiresAdmin')} description={tr('api.userDirectoryAccess')} onRetry={reload} retryLabel={tr('entities.recheckPermissions')} />
         </StatusPanel>
       );
     }
     if (state.status === 'authExpired') {
       return (
         <StatusPanel>
-          <ErrorState title="登录状态已失效" description={state.message} onRetry={reload} retryLabel="重新读取" />
+          <ErrorState title={tr('common.expired')} description={tr('api.dashboardSignIn')} onRetry={reload} retryLabel={tr('common.reloadData')} />
         </StatusPanel>
       );
     }
     if (state.status === 'error') {
-      return <StatusPanel><ErrorState title="实体目录读取失败" description={state.message} onRetry={reload} /></StatusPanel>;
+      return <StatusPanel><ErrorState title={tr('entities.directoryFailed')} description={state.message} onRetry={reload} /></StatusPanel>;
     }
     return (
       <EntityTable
@@ -361,7 +363,7 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
     } catch (error) {
       return {
         ok: false as const,
-        message: error instanceof HttpError ? error.message : '创建 Agent 失败，请重试。',
+        message: error instanceof HttpError ? error.message : tr('entities.createAgentFailed'),
       };
     } finally {
       controller.abort();
@@ -376,37 +378,35 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
   return (
     <div className="flex flex-col gap-6">
       <SectionTitle
-        seq={navigationSequence('/users')}
-        sub="ENTITIES"
-        title="用户与 Agent 实体"
+        title={tr('nav.users')}
         right={(
           <div className="flex flex-wrap gap-2">
-            <Button variant="line" icon="plus" onClick={() => setCreatingAgent(true)}>新建 Agent</Button>
-            <Button variant="dark" icon="plus" onClick={() => setCreating(true)}>新建用户</Button>
+            <Button variant="line" icon="plus" onClick={() => setCreatingAgent(true)}>{tr('common.createAgent')}</Button>
+            <Button variant="dark" icon="plus" onClick={() => setCreating(true)}>{tr('entities.newUser')}</Button>
           </div>
         )}
       />
       <div className="grid grid-cols-12 gap-6">
         <div className={wide ? 'col-span-12 xl:col-span-8 flex flex-col gap-4' : 'col-span-12 flex flex-col gap-4'} ref={listTopRef}>
           <div className="flex flex-wrap items-end justify-between gap-4 anim-up">
-            <span className="label text-step-9 text-mute">人类账号与 Agent 在同一目录里按创建时间排序</span>
+            <span className="label text-step-9 text-mute">{tr('entities.sortHint')}</span>
             <Input
               icon="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              placeholder="搜索名称 / 邮箱 / 描述"
-              aria-label="搜索实体名称、邮箱或描述"
+              placeholder={tr('entities.searchPlaceholder')}
+              aria-label={tr('entities.searchLabel')}
               wrapperClassName="w-full sm:w-64"
             />
           </div>
           <Tabs
-            label="实体类型"
+            label={tr('common.entityType')}
             value={filter.kind}
             onChange={changeKind}
             items={[
-              { id: 'all', label: '全部', count: counts?.all, content: body },
-              { id: 'human', label: '人类', count: counts?.human, content: body },
-              { id: 'agent', label: 'Agent', count: counts?.agent, content: body },
+              { id: 'all', label: tr('common.all'), count: counts?.all, content: body },
+              { id: 'human', label: tr('common.human'), count: counts?.human, content: body },
+              { id: 'agent', label: tr('common.agent'), count: counts?.agent, content: body },
             ]}
           />
         </div>
@@ -420,8 +420,7 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
       <Drawer
         open={drawerOpen && (profileEntity !== null || linkFallback !== null)}
         onClose={closeDrawer}
-        title="实体详情"
-        code="ENTITY.DETAIL"
+        title={tr('entities.entityDetails')}
       >
         {profile}
       </Drawer>
@@ -435,7 +434,7 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
         onClose={() => setCreating(false)}
         submit={createUser}
         onCreated={(user) => {
-          toast(`已创建账号 ${user.name}`, 'success');
+          toast(tr('entities.accountCreated', { value: user.name }), 'success');
           // 新账号一定是人类：清空旧搜索并切到 human 第 1 页，避免它被上个筛选条件挡住。
           appliedQuery.current = '';
           setSearch('');
@@ -450,7 +449,7 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
         onClose={() => setEditing(null)}
         submit={updateUser}
         onSaved={(user) => {
-          toast(`已保存 ${user.name} 的改动`, 'success');
+          toast(tr('entities.changesSaved', { value: user.name }), 'success');
           setRevision((value) => value + 1);
         }}
       />
@@ -459,7 +458,7 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
         onClose={() => setDeleting(null)}
         submit={deleteUser}
         onDeleted={(user) => {
-          toast(`已删除账号 ${user.name}`, 'success');
+          toast(tr('entities.accountDeleted', { value: user.name }), 'success');
           setSelectedId(null);
           setDrawerOpen(false);
           // 深链指向的就是刚删除的实体：它已经不存在，深链与 URL 必须一起清掉，

@@ -21,6 +21,8 @@
  *   □ 如需修复缺陷，先完成根因分析、影响面评估、风险匹配测试与验证
  * =============================================================================
  */
+import { localFormatter, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { TopicStatus, Visibility, type TopicUnreadCount } from '@agent-chamber/shared';
 import { Icon, Panel, Tag } from '../../ui';
@@ -29,19 +31,47 @@ import { topicDetailHref, type TopicDirectoryQuery } from '../../lib/topic-route
 import styles from './TopicCards.module.css';
 
 const statusPresentation = {
-  [TopicStatus.OPEN]: { label: '开放', tone: 'teal' },
-  [TopicStatus.ACTIVE]: { label: '活跃', tone: 'teal' },
-  [TopicStatus.PAUSED]: { label: '暂停', tone: 'amber' },
-  [TopicStatus.CLOSED]: { label: '已关闭', tone: 'line' },
-  [TopicStatus.ARCHIVED]: { label: '已归档', tone: 'line' },
+  [TopicStatus.OPEN]: {
+    get label() {
+      return uiText('common.open');
+    },
+    tone: 'teal',
+  },
+  [TopicStatus.ACTIVE]: {
+    get label() {
+      return uiText('common.activeStatus');
+    },
+    tone: 'teal',
+  },
+  [TopicStatus.PAUSED]: {
+    get label() {
+      return uiText('common.paused');
+    },
+    tone: 'amber',
+  },
+  [TopicStatus.CLOSED]: {
+    get label() {
+      return uiText('common.closed');
+    },
+    tone: 'line',
+  },
+  [TopicStatus.ARCHIVED]: {
+    get label() {
+      return uiText('common.archived');
+    },
+    tone: 'line',
+  },
 } as const;
 
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
+const dateFormat = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }),
+);
 
 function UnreadTag({ count }: { count: number }) {
+  const tr = useUiText();
   return (
     <Tag tone="teal" className="shrink-0 text-teal-d">
-      {count} 条未读
+      {tr('topics.unreadCount', { value: count })}
     </Tag>
   );
 }
@@ -51,6 +81,7 @@ function UnreadTag({ count }: { count: number }) {
  * 大数字 aria-hidden，屏幕阅读器只会从可读行听到一次真实计数。
  */
 function MessageMetric({ count }: { count: number }) {
+  const tr = useUiText();
   return (
     <div className={`flex shrink-0 flex-col items-end ${styles.metric}`}>
       <span
@@ -60,7 +91,9 @@ function MessageMetric({ count }: { count: number }) {
       >
         {count}
       </span>
-      <span className="mono text-code text-ink2">消息 {count}</span>
+      <span className="mono text-code text-ink2">
+        {tr('topics.messageCount', { value: count })}
+      </span>
     </div>
   );
 }
@@ -74,6 +107,7 @@ export function TopicCard({
   query: TopicDirectoryQuery;
   unread?: number;
 }) {
+  const tr = useUiText();
   const status = statusPresentation[topic.status];
   return (
     <Link
@@ -91,16 +125,20 @@ export function TopicCard({
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
           <div className="flex flex-wrap gap-1.5">
             <Tag tone={status.tone}>{status.label}</Tag>
-            {topic.visibility === Visibility.PRIVATE && <Tag>私密</Tag>}
+            {topic.visibility === Visibility.PRIVATE && <Tag>{tr('common.private')}</Tag>}
           </div>
           <span className="inline-flex items-center gap-1.5 text-ink2">
             <Icon name="clock" size={13} className="shrink-0" />
             {topic.lastMessageAt ? (
-              <time dateTime={topic.lastMessageAt} className="mono text-code" title="最后发言">
-                {dateFormat.format(new Date(topic.lastMessageAt))}
+              <time
+                dateTime={topic.lastMessageAt}
+                className="mono text-code"
+                title={tr('topics.lastPost')}
+              >
+                {dateFormat().format(new Date(topic.lastMessageAt))}
               </time>
             ) : (
-              <span className="text-code text-mute-strong">尚无发言</span>
+              <span className="text-code text-mute-strong">{tr('topics.noPosts')}</span>
             )}
           </span>
         </div>
@@ -122,10 +160,10 @@ export function TopicCard({
           <div className="flex min-w-0 flex-col gap-1.5 text-code text-ink2">
             <span className="inline-flex items-center gap-1.5">
               <Icon name="users" size={14} />
-              {topic.participantCount} 位参与者
+              {tr('topics.participantCount', { value: topic.participantCount })}
             </span>
             <span aria-hidden="true" className="inline-flex items-center gap-1.5 text-teal-d">
-              进入频道
+              {tr('topics.openChannel')}
               <Icon name="arrow" size={14} />
             </span>
           </div>
@@ -143,10 +181,14 @@ export function UnreadTopicCard({
   topic: TopicUnreadCount;
   query: TopicDirectoryQuery;
 }) {
+  const tr = useUiText();
   return (
     <Link
       href={topicDetailHref(topic.topicId, query)}
-      aria-label={`${topic.topicName}，${topic.unreadCount} 条未读`}
+      aria-label={tr('topics.titleUnreadCount', {
+        value: topic.topicName,
+        value2: topic.unreadCount,
+      })}
       data-topic-id={topic.topicId}
       prefetch={false}
       className={`group block h-full min-w-0 ${styles.link}`}

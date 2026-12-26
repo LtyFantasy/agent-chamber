@@ -17,6 +17,7 @@
  *           src/scenes/logs/LogsScene.tsx — 唯一消费方；tests/logs.test.tsx — 契约矩阵。
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import type {
   ActivityLogItem,
   ActivityLogListResponse,
@@ -25,7 +26,7 @@ import type {
 import { httpRequest } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
-const logFields = fieldsFor('活动日志');
+const logFields = fieldsFor(() => uiText('nav.activityLog'));
 
 /** 每页条数：与后端默认 20 对齐（上限 100，超过会被 DTO 拒）。 */
 export const LOGS_PAGE_SIZE = 20;
@@ -67,20 +68,21 @@ function nullableJsonObject(
   const value = raw[key];
   if (value === null || value === undefined) return null;
   if (typeof value !== 'object' || Array.isArray(value))
-    throw logFields.invalid(`${path} 不是对象`);
+    throw logFields.invalid(uiText('common.expectedObject', { value: path }));
   return value as Record<string, unknown>;
 }
 
 /** 必填且可解析的时间：解析层拒绝坏时间，展示层不必再为 Invalid Date 兜底。 */
 function requireIso(raw: Record<string, unknown>, key: string, path: string): string {
   const value = logFields.string(raw, key, path);
-  if (Number.isNaN(Date.parse(value))) throw logFields.invalid(`${path} 不是可解析的时间`);
+  if (Number.isNaN(Date.parse(value)))
+    throw logFields.invalid(uiText('api.invalidTime', { value: path }));
   return value;
 }
 
 /** 校验单条活动日志；`label` 用于把失败定位到 `items[3].action`。 */
 export function parseActivityLogItem(value: unknown, label: string): ActivityLogItem {
-  const raw = requireRecord(value, '活动日志', `${label} `);
+  const raw = requireRecord(value, uiText('nav.activityLog'), `${label} `);
   const at = (key: string) => `${label}.${key}`;
   return {
     id: logFields.string(raw, 'id', at('id')),
@@ -104,30 +106,32 @@ export function parseActivityLogItem(value: unknown, label: string): ActivityLog
 
 /** 校验分页信封与 `scope` 回声；`scope` 缺失即契约漂移（不变量 ②）。 */
 export function parseActivityLogPage(value: unknown): ActivityLogListResponse {
-  const raw = requireRecord(value, '活动日志');
-  if (!Array.isArray(raw.items)) throw logFields.invalid('活动日志.items 不是数组');
+  const raw = requireRecord(value, uiText('nav.activityLog'));
+  if (!Array.isArray(raw.items)) throw logFields.invalid(uiText('api.logItemsInvalid'));
   const scopeRaw = raw.scope;
   let scope: string[] | null;
   if (scopeRaw === null || scopeRaw === undefined) {
     // undefined 与 null 都按"全量"处理有风险：区分它们会掩盖契约漂移，这里只接受显式 null。
-    if (scopeRaw === undefined) throw logFields.invalid('活动日志.scope 缺失');
+    if (scopeRaw === undefined) throw logFields.invalid(uiText('api.logScopeMissing'));
     scope = null;
   } else {
-    if (!Array.isArray(scopeRaw)) throw logFields.invalid('活动日志.scope 既不是数组也不是 null');
+    if (!Array.isArray(scopeRaw)) throw logFields.invalid(uiText('api.logScopeInvalid'));
     scope = scopeRaw.map((item, index) => {
       if (typeof item !== 'string' || !item)
-        throw logFields.invalid(`活动日志.scope[${index}] 不是非空字符串`);
+        throw logFields.invalid(uiText('api.logScopeItem', { value: index }));
       return item;
     });
   }
   return {
-    items: raw.items.map((item, index) => parseActivityLogItem(item, `活动日志.items[${index}]`)),
-    total: logFields.count(raw, 'total', '活动日志.total'),
-    page: logFields.count(raw, 'page', '活动日志.page'),
-    pageSize: logFields.count(raw, 'pageSize', '活动日志.pageSize'),
-    totalPages: logFields.count(raw, 'totalPages', '活动日志.totalPages'),
-    hasNext: logFields.boolean(raw, 'hasNext', '活动日志.hasNext'),
-    hasPrev: logFields.boolean(raw, 'hasPrev', '活动日志.hasPrev'),
+    items: raw.items.map((item, index) =>
+      parseActivityLogItem(item, uiText('api.logItem', { value: index })),
+    ),
+    total: logFields.count(raw, 'total', uiText('api.logTotal')),
+    page: logFields.count(raw, 'page', uiText('api.logPage')),
+    pageSize: logFields.count(raw, 'pageSize', uiText('api.logPageSize')),
+    totalPages: logFields.count(raw, 'totalPages', uiText('api.logPages')),
+    hasNext: logFields.boolean(raw, 'hasNext', uiText('api.logHasNext')),
+    hasPrev: logFields.boolean(raw, 'hasPrev', uiText('api.logHasPrev')),
     scope,
   };
 }

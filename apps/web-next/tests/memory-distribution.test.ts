@@ -7,8 +7,6 @@ it.each([true, false])('aligns the Memory menu and nested routes when enabled=%s
     }));
     const { NAV_ITEMS } =
       require('../src/components/Shell') as typeof import('../src/components/Shell');
-    const { navigationSequence } =
-      require('../src/components/shell-navigation') as typeof import('../src/components/shell-navigation');
     const { default: layout } =
       require('../src/app/memory/layout') as typeof import('../src/app/memory/layout');
     expect(NAV_ITEMS.some((item) => item.href === '/memory')).toBe(enabled);
@@ -27,11 +25,21 @@ it.each([true, false])('aligns the Memory menu and nested routes when enabled=%s
       '/users',
       '/settings',
     ]);
-    expect(navigationSequence('/remote')).toBe('SEQUENCE 03');
-    expect(navigationSequence('/memory')).toBe(enabled ? 'SEQUENCE 07' : '');
-    expect(navigationSequence('/search')).toBe(enabled ? 'SEQUENCE 08' : 'SEQUENCE 07');
-    expect(navigationSequence('/users')).toBe(enabled ? 'SEQUENCE 11' : 'SEQUENCE 10');
-    expect(navigationSequence('/settings')).toBe(enabled ? 'SEQUENCE 12' : 'SEQUENCE 11');
+    const keys = NAV_ITEMS.map((item) => item.labelKey);
+    expect(keys).toEqual([
+      'nav.overview',
+      'nav.chat',
+      'nav.remoteSessions',
+      'nav.boards',
+      'nav.documents',
+      'nav.experiences',
+      ...(enabled ? ['nav.memory'] : []),
+      'nav.search',
+      'nav.monitoring',
+      'nav.activityLog',
+      'nav.users',
+      'nav.settings',
+    ]);
     const render = () => layout({ children: 'workbench' });
     if (enabled) expect(render()).toBe('workbench');
     else expect(render).toThrow(/NEXT_HTTP_ERROR_FALLBACK;404/);

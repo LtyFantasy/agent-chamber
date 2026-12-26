@@ -93,24 +93,24 @@ interface RouteCase {
   loading?: boolean;
 }
 const cases: RouteCase[] = [
-  { url: '/', file: 'page.tsx', title: '协作网络总览', load: () => import('../src/app/page') },
-  { url: '/users', file: 'users/page.tsx', title: '用户与 Agent 实体', load: () => import('../src/app/users/page') },
-  { url: '/topics', file: 'topics/page.tsx', title: 'Topics 协作频道', load: () => import('../src/app/topics/page') },
+  { url: '/', file: 'page.tsx', title: '数据总览', load: () => import('../src/app/page') },
+  { url: '/users', file: 'users/page.tsx', title: '用户列表', load: () => import('../src/app/users/page') },
+  { url: '/topics', file: 'topics/page.tsx', title: '聊天室', load: () => import('../src/app/topics/page') },
   { url: '/topics/t1', file: 'topics/[id]/page.tsx', title: '话题会话', load: () => import('../src/app/topics/[id]/page'), params: { id: 't1' } },
-  { url: '/boards', file: 'boards/page.tsx', title: 'Boards 项目看板', load: () => import('../src/app/boards/page') },
+  { url: '/boards', file: 'boards/page.tsx', title: '项目看板', load: () => import('../src/app/boards/page') },
   { url: '/boards/b1', file: 'boards/[id]/page.tsx', title: '正在读取看板', load: () => import('../src/app/boards/[id]/page'), params: { id: 'b1' }, loading: true },
   { url: '/docs', file: 'docs/page.tsx', title: '文档空间', load: () => import('../src/app/docs/page') },
   { url: '/docs/s1', file: 'docs/[spaceId]/page.tsx', title: '正在读取文档空间', load: () => import('../src/app/docs/[spaceId]/page'), params: { spaceId: 's1' }, loading: true },
   { url: '/docs/s1/d1', file: 'docs/[spaceId]/[docId]/page.tsx', title: '正在读取文档空间', load: () => import('../src/app/docs/[spaceId]/[docId]/page'), params: { spaceId: 's1', docId: 'd1' }, loading: true },
-  { url: '/experiences', file: 'experiences/page.tsx', title: 'Insights 经验库', load: () => import('../src/app/experiences/page') },
+  { url: '/experiences', file: 'experiences/page.tsx', title: '经验库', load: () => import('../src/app/experiences/page') },
   { url: '/experiences/3f1c9a4e-0f31-4f1c-9a4e-0f313f1c9a4e', file: 'experiences/[id]/page.tsx', title: '正在读取经验详情', load: () => import('../src/app/experiences/[id]/page'), params: { id: '3f1c9a4e-0f31-4f1c-9a4e-0f313f1c9a4e' }, loading: true },
-  { url: '/memory', file: 'memory/page.tsx', title: 'Memory 记忆库', load: () => import('../src/app/memory/page') },
+  { url: '/memory', file: 'memory/page.tsx', title: '记忆库', load: () => import('../src/app/memory/page') },
   { url: '/memory/3f1c9a4e-0f31-4f1c-9a4e-0f313f1c9a4e', file: 'memory/[id]/page.tsx', title: '正在读取账本详情', load: () => import('../src/app/memory/[id]/page'), params: { id: '3f1c9a4e-0f31-4f1c-9a4e-0f313f1c9a4e' }, loading: true },
-  { url: '/search', file: 'search/page.tsx', title: 'Search 全局搜索', load: () => import('../src/app/search/page') },
-  { url: '/ops', file: 'ops/page.tsx', title: 'Monitor 运维监控', load: () => import('../src/app/ops/page') },
+  { url: '/search', file: 'search/page.tsx', title: '全局搜索', load: () => import('../src/app/search/page') },
+  { url: '/ops', file: 'ops/page.tsx', title: '运维监控', load: () => import('../src/app/ops/page') },
   { url: '/logs', file: 'logs/page.tsx', title: '正在读取活动日志', load: () => import('../src/app/logs/page'), loading: true },
   { url: '/settings', file: 'settings/page.tsx', title: '正在读取账号资料', load: () => import('../src/app/settings/page'), loading: true },
-  { url: '/ui', file: 'ui/page.tsx', title: 'Animus 组件预览', load: () => import('../src/app/ui/page') },
+  { url: '/ui', file: 'ui/page.tsx', title: '组件预览', load: () => import('../src/app/ui/page') },
   { url: '/login', file: 'login/page.tsx', title: 'Login 登录', load: () => import('../src/app/login/page') },
 ];
 

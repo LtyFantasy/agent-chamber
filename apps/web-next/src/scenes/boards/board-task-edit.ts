@@ -1,15 +1,32 @@
+import { uiText } from '../../i18n/format';
 import { Priority, TaskStatus } from '@agent-chamber/shared';
 import type { BoardTaskChanges, BoardTaskDetail } from '../../lib/board-task-api';
 
 export const EDIT_FIELDS = {
-  title: '任务标题',
-  status: '任务状态',
-  priority: '优先级',
-  assigneeId: '负责人',
-  milestoneId: '里程碑',
-  dueDate: '截止时间',
-  labels: '标签',
-  description: '任务说明',
+  get title() {
+    return uiText('boards.taskTitle');
+  },
+  get status() {
+    return uiText('boards.taskStatus');
+  },
+  get priority() {
+    return uiText('boards.priority');
+  },
+  get assigneeId() {
+    return uiText('boards.assignee');
+  },
+  get milestoneId() {
+    return uiText('boards.milestone');
+  },
+  get dueDate() {
+    return uiText('boards.dueTime');
+  },
+  get labels() {
+    return uiText('boards.labels');
+  },
+  get description() {
+    return uiText('boards.description');
+  },
 };
 
 export type EditField = keyof typeof EDIT_FIELDS;

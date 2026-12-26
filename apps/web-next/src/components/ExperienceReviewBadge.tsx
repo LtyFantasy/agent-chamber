@@ -1,5 +1,6 @@
 'use client';
 
+import { useUiText } from '../i18n/client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useAuth } from './auth/AuthProvider';
@@ -11,6 +12,7 @@ export const EXPERIENCE_REVIEW_POLL_MS = 30_000;
 
 /** Fail-closed reviewer badge. Hidden documents and unmounted navigation never keep polling. */
 export function ExperienceReviewBadge({ inline = false }: { inline?: boolean }) {
+  const tr = useUiText();
   const auth = useAuth();
   const [count, setCount] = useState<number | null>(null);
   const { status, getAccessToken, refreshAccessToken } = auth;
@@ -55,13 +57,13 @@ export function ExperienceReviewBadge({ inline = false }: { inline?: boolean }) 
   return (
     <Link
       href="/experiences?quality=unverified"
-      aria-label={`${count} 条经验待终审`}
+      aria-label={tr('components.pendingExperiences', { value: count })}
       data-review-count={count}
       className={cn('min-w-11 min-h-11 grid place-items-center border border-amber/60 bg-paper text-ink2 mono text-caption',
         inline ? 'px-2' : 'absolute right-2 top-1/2 -translate-y-1/2')}
       data-testid="experience-review-badge"
     >
-      {inline ? `待终审 · ${count}` : count}
+      {inline ? tr('components.pendingReview', { value: count }) : count}
     </Link>
   );
 }

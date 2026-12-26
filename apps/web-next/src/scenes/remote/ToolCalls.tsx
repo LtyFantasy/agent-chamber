@@ -1,3 +1,5 @@
+import { localFormatter, uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { RemoteMessage, RemoteTurnOutcome } from '@agent-chamber/remote-protocol';
 import { Icon } from '../../ui';
@@ -33,7 +35,9 @@ export function timelineRows(messages: RemoteMessage[], expanded: ReadonlySet<st
 }
 
 type Layout = (button?: HTMLButtonElement, opening?: boolean) => void;
-const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
+const clock = localFormatter(
+  (locale) => new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }),
+);
 
 // Only decode a native tool record after the connector's fixed header.
 // Legacy summaries and incomplete JSON remain readable as literal text.
@@ -87,25 +91,29 @@ function pairCalls(messages: RemoteMessage[]) {
   return rows;
 }
 
-const fieldTitles = new Map([
-  ['name', '工具名称'],
-  ['server', 'MCP 服务'],
-  ['command', '命令'],
-  ['cwd', '工作目录'],
-  ['input', '输入参数'],
-  ['input_text', '输入原文'],
-  ['changes', '文件变更'],
-  ['output', '输出'],
-  ['error', '错误'],
-  ['exitCode', '退出码'],
-  ['exit_code', '退出码'],
-  ['durationMs', '耗时（毫秒）'],
-  ['duration_ms', '耗时（毫秒）'],
-  ['callId', '调用 ID'],
-  ['path', '路径'],
-]);
+const fieldTitles = localFormatter(
+  () =>
+    new Map([
+      ['name', uiText('remote.toolName')],
+      ['server', uiText('remote.mcpServer')],
+      ['command', uiText('common.command')],
+      ['cwd', uiText('common.workDirectory')],
+      ['input', uiText('remote.inputArguments')],
+      ['input_text', uiText('remote.rawInput')],
+      ['changes', uiText('remote.fileChanges')],
+      ['output', uiText('remote.output')],
+      ['error', uiText('remote.errorLabel')],
+      ['exitCode', uiText('remote.exitCode')],
+      ['exit_code', uiText('remote.exitCode')],
+      ['durationMs', uiText('remote.durationMs')],
+      ['duration_ms', uiText('remote.durationMs')],
+      ['callId', uiText('remote.callId')],
+      ['path', uiText('common.path')],
+    ]),
+);
 
 function ToolRecord({ message }: { message: RemoteMessage }) {
+  const tr = useUiText();
   const { native, fields } = toolRecord(message);
   const block =
     'max-h-64 overflow-y-auto mono text-code whitespace-pre-wrap [overflow-wrap:anywhere]';
@@ -116,9 +124,9 @@ function ToolRecord({ message }: { message: RemoteMessage }) {
           !message.truncated &&
           !message.attachments?.length &&
           message.status !== 'streaming' && (
-            <p className="text-mute-strong">这条记录仅同步了调用摘要。</p>
+            <p className="text-mute-strong">{tr('remote.summarySyncedOnly')}</p>
           )}
-        <pre role="region" aria-label="工具调用原文" tabIndex={0} className={block}>
+        <pre role="region" aria-label={tr('remote.rawToolCall')} tabIndex={0} className={block}>
           {message.text}
         </pre>
       </>
@@ -126,32 +134,36 @@ function ToolRecord({ message }: { message: RemoteMessage }) {
   const entries = Object.entries(fields).filter(
     ([key]) => key !== 'outputDeferred' && key !== 'phase',
   );
-  const order = Array.from(fieldTitles.keys());
-  const rank = (key: string) => (fieldTitles.has(key) ? order.indexOf(key) : order.length);
+  const order = Array.from(fieldTitles().keys());
+  const rank = (key: string) => (fieldTitles().has(key) ? order.indexOf(key) : order.length);
   return (
-    <div className="space-y-2" role="region" aria-label="工具调用原文">
+    <div className="space-y-2" role="region" aria-label={tr('remote.rawToolCall')}>
       {entries
         .sort(([a], [b]) => rank(a) - rank(b))
         .map(([key, value]) => (
           <div key={key}>
-            <div className="text-label text-mute-strong">{fieldTitles.get(key) ?? key}</div>
+            <div className="text-label text-mute-strong">{fieldTitles().get(key) ?? key}</div>
             <pre tabIndex={0} className={block}>
               {typeof value === 'string' && value !== '' ? value : JSON.stringify(value, null, 2)}
             </pre>
           </div>
         ))}
-      {fields.output === '' && <p className="text-mute-strong">原生输出为空。</p>}
+      {fields.output === '' && <p className="text-mute-strong">{tr('remote.emptyNativeOutput')}</p>}
       {fields.output === undefined &&
         fields.error === undefined &&
         !fields.outputDeferred &&
         fields.phase !== 'call' &&
         native?.[2] === 'completed' &&
-        !message.attachments?.length && <p className="text-mute-strong">原生记录未提供输出。</p>}
+        !message.attachments?.length && (
+          <p className="text-mute-strong">{tr('remote.missingNativeOutput')}</p>
+        )}
       {fields.outputDeferred === true && !message.attachments?.some((a) => a.kind === 'output') && (
-        <p className="text-mute-strong">原生端将输出留待另取，当前记录没有输出引用。</p>
+        <p className="text-mute-strong">{tr('remote.missingOutputReference')}</p>
       )}
       <details>
-        <summary className="cursor-pointer text-label text-mute-strong">原始记录</summary>
+        <summary className="cursor-pointer text-label text-mute-strong">
+          {tr('remote.rawRecord')}
+        </summary>
         <pre tabIndex={0} className={block}>
           {message.text}
         </pre>
@@ -165,12 +177,12 @@ function describe(message: RemoteMessage, outcome: RemoteTurnOutcome | undefined
   const { native, fields } = toolRecord(message);
   const category =
     fields?.phase === 'result'
-      ? '工具结果'
+      ? uiText('remote.toolResult')
       : native?.[1] === 'Command'
-        ? '执行命令'
+        ? uiText('remote.runCommand')
         : native?.[1] === 'File change'
-          ? '修改文件'
-          : '工具调用';
+          ? uiText('remote.editFile')
+          : uiText('remote.toolCall');
   const name = fields?.command ?? fields?.name;
   const label =
     typeof name === 'string' && name
@@ -178,16 +190,21 @@ function describe(message: RemoteMessage, outcome: RemoteTurnOutcome | undefined
       : category;
   const status = native?.[2];
   if (message.status === 'failed' || status === 'failed' || status === 'declined')
-    return { label, state: 'failed', text: status === 'declined' ? '已拒绝' : '失败' };
+    return {
+      label,
+      state: 'failed',
+      text: status === 'declined' ? uiText('common.rejected') : uiText('common.failed'),
+    };
   if (message.status === 'interrupted' || status === 'interrupted')
-    return { label, state: 'interrupted', text: '已中断' };
+    return { label, state: 'interrupted', text: uiText('remote.interrupted') };
   if (message.status === 'streaming' || status === 'inProgress') {
     if (!outcome && (message.status === 'streaming' || active))
-      return { label, state: 'running', text: '进行中' };
-    return { label, state: 'unknown', text: '结果未知' };
+      return { label, state: 'running', text: uiText('common.inProgress') };
+    return { label, state: 'unknown', text: uiText('common.unknownResult') };
   }
-  if (status && status !== 'completed') return { label, state: 'unknown', text: '结果未知' };
-  return { label, state: 'done', text: '已完成' };
+  if (status && status !== 'completed')
+    return { label, state: 'unknown', text: uiText('common.unknownResult') };
+  return { label, state: 'done', text: uiText('common.done') };
 }
 
 function Toggle({
@@ -252,6 +269,7 @@ function Call({
   target: MediaTarget;
   layout: Layout;
 }) {
+  const tr = useUiText();
   const id = useId();
   const [open, setOpen] = useState(false);
   const output = message.attachments?.find((file) => file.kind === 'output');
@@ -273,7 +291,7 @@ function Call({
         <span className="mono text-code tabular-nums">{index}</span>
         <span className="min-w-0 flex-1 truncate text-ink2">{info.label}</span>
         <time dateTime={message.at} className="mono text-code">
-          {clock.format(new Date(message.at))}
+          {clock().format(new Date(message.at))}
         </time>
         <span
           className={cn(
@@ -294,7 +312,7 @@ function Call({
             {result && <ToolRecord message={result} />}
             {result && <MessageAttachments message={result} target={target} />}
             {(message.truncated || result?.truncated) && (
-              <p className="border-l-2 border-amber pl-1">已截断</p>
+              <p className="border-l-2 border-amber pl-1">{tr('remote.truncated')}</p>
             )}
             {output && !inlineOutput && <AttachmentResult state={state} inline />}
             <MessageAttachments
@@ -326,6 +344,7 @@ export function ToolCalls({
   toggle: () => void;
   layout: Layout;
 }) {
+  const tr = useUiText();
   const id = useId();
   const list = useRef<HTMLOListElement>(null);
   // 分段内容可能晚于点击才到。重新判断与底部的距离，避免下一次更新把读者拉走。
@@ -352,16 +371,23 @@ export function ToolCalls({
         <span className="flex flex-1 items-center flex-wrap gap-x-2 gap-y-1 py-1 tabular-nums">
           <span className={running ? 'text-teal-d' : undefined}>
             {issues
-              ? (running ? '执行中' : '工具调用') + ' · ' + rows.length + ' 次'
+              ? tr('remote.occurrenceCount', {
+                  value: running ? tr('remote.inProgress') : tr('remote.toolCall'),
+                  value2: rows.length,
+                })
               : running
-                ? '正在使用工具 · ' + rows.length + ' 次'
-                : '执行了 ' + rows.length + ' 次工具调用'}
+                ? tr('remote.usingTools', { value: rows.length })
+                : tr('remote.toolCallCount', { value: rows.length })}
           </span>
           {failed > 0 && (
-            <span className="text-ink2 border-l-2 pl-1 border-rose">{failed} 次失败</span>
+            <span className="text-ink2 border-l-2 pl-1 border-rose">
+              {tr('remote.failureCount', { value: failed })}
+            </span>
           )}
           {interrupted > 0 && (
-            <span className="text-ink2 border-l-2 pl-1 border-amber">{interrupted} 次中断</span>
+            <span className="text-ink2 border-l-2 pl-1 border-amber">
+              {tr('remote.interruptionCount', { value: interrupted })}
+            </span>
           )}
         </span>
       </Toggle>

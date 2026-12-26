@@ -3,8 +3,8 @@ import { render, screen, within } from '@testing-library/react';
 import OverviewScene from '../src/scenes/overview/OverviewScene';
 import { buildOverviewMetrics } from '../src/lib/overview-metrics';
 import {
-  ADMIN_REQUIRED_MESSAGE,
-  AUTH_EXPIRED_MESSAGE,
+  adminRequiredMessage,
+  authExpiredMessage,
   type PlatformDataState,
 } from '../src/lib/use-platform-data';
 
@@ -113,11 +113,11 @@ describe('Overview ready 态', () => {
 
   it('renders real totals with real provenance on every occurrence', () => {
     render(<OverviewScene />);
-    expect(screen.getByRole('heading', { name: '协作网络总览' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '数据总览' })).toBeInTheDocument();
     const stage = document.querySelector('[data-layout="interlock"]');
     expect(stage).toBeInTheDocument();
     expect(stage?.querySelectorAll('polyline')).toHaveLength(4);
-    // 总量只在主舞台标注里出现一次；重复的底部 KPI 卡已移除（人均消息并入舞台右上角）。
+    // 总量只在主舞台标注里出现一次；重复的底部 KPI 卡已移除（每个智能体的平均消息数并入舞台右上角）。
     const totals = Array.from(document.querySelectorAll('[data-metric="total-agents"]'));
     expect(totals.length).toBeGreaterThan(0);
     for (const node of totals) {
@@ -130,12 +130,12 @@ describe('Overview ready 态', () => {
 
   it('labels derived rates as derived and honours the decimals contract', () => {
     render(<OverviewScene />);
-    expect(screen.getByText('已启用 Agent 占比')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: '已启用 Agent 占比' })).toBeInTheDocument();
+    expect(screen.getByText('已启用智能体占比')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: '已启用智能体占比' })).toBeInTheDocument();
     const rates = Array.from(document.querySelectorAll('[data-metric="agent-active-rate"]'));
     expect(rates.length).toBeGreaterThan(0);
     for (const node of rates) {
-      expect(node).toHaveAttribute('title', expect.stringContaining('已启用 Agent 占比'));
+      expect(node).toHaveAttribute('title', expect.stringContaining('已启用智能体占比'));
       expect(node).toHaveAttribute('data-provenance', 'derived');
       expect(node).toHaveAttribute('data-source', 'activeAgents / totalAgents × 100');
       expect(node.textContent).toBe('42.9%');
@@ -221,7 +221,7 @@ describe('Overview 无数据态不渲染任何数字', () => {
     render(<OverviewScene />);
     expect(metricNodes()).toHaveLength(0);
     expect(screen.getAllByRole('status').length).toBeGreaterThan(0);
-    expect(screen.getByRole('heading', { name: '协作网络总览' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '数据总览' })).toBeInTheDocument();
   });
 
   it('部分端点失败时显示显式失败行而不是 0', () => {
@@ -249,20 +249,20 @@ describe('Overview 无数据态不渲染任何数字', () => {
 
 describe('Overview 权限与会话态', () => {
   it('adminRequired（403）给出管理员权限说明与真实下一步', () => {
-    mockedPlatform.__state.current = { status: 'adminRequired', message: ADMIN_REQUIRED_MESSAGE };
+    mockedPlatform.__state.current = { status: 'adminRequired', message: adminRequiredMessage() };
     render(<OverviewScene />);
     expect(screen.getByText('需要管理员权限')).toBeInTheDocument();
-    expect(screen.getByText(ADMIN_REQUIRED_MESSAGE)).toBeInTheDocument();
-    expect(screen.getByText(/editor 登录后必然走到这里/)).toBeInTheDocument();
+    expect(screen.getByText(adminRequiredMessage())).toBeInTheDocument();
+    expect(screen.getByText(/你仍可使用以下功能/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '浏览看板' })).toHaveAttribute('href', '/boards');
     expect(metricNodes()).toHaveLength(0);
   });
 
   it('authExpired（401）给出重新登录入口', () => {
-    mockedPlatform.__state.current = { status: 'authExpired', message: AUTH_EXPIRED_MESSAGE };
+    mockedPlatform.__state.current = { status: 'authExpired', message: authExpiredMessage() };
     render(<OverviewScene />);
     expect(screen.getByText('请重新登录')).toBeInTheDocument();
-    expect(screen.getByText(AUTH_EXPIRED_MESSAGE)).toBeInTheDocument();
+    expect(screen.getByText(authExpiredMessage())).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '去登录' })).toHaveAttribute('href', LOGIN_PATH);
     expect(metricNodes()).toHaveLength(0);
   });

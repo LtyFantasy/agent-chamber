@@ -1,5 +1,6 @@
 'use client';
 
+import { uiText } from '../../i18n/format';
 import { useCallback, useEffect, useRef } from 'react';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { withAuthRetry } from '../../lib/auth-retry';
@@ -19,7 +20,7 @@ export function useRoomRequest(): RoomRequest {
     scope.current ??= new AbortController();
     const { signal } = scope.current;
     const value = await withAuthRetry({ getAccessToken, refreshAccessToken }, (token) => action(token, signal), signal);
-    if (signal.aborted) throw new HttpError('aborted', '请求已取消');
+    if (signal.aborted) throw new HttpError('aborted', uiText('common.requestCanceled'));
     return value;
   }, [getAccessToken, refreshAccessToken]);
 }

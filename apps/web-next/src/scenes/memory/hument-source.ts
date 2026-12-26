@@ -18,6 +18,7 @@
  */
 'use client';
 
+import { uiText } from '../../i18n/format';
 import { projectGraph, type MemoryBrowserDataSource } from '@hument/memory-browser';
 import type { AuthRetryAccess } from '../../lib/auth-retry';
 import { withAuthRetry } from '../../lib/auth-retry';
@@ -47,7 +48,7 @@ export function createHumentSource(access: AuthRetryAccess): MemoryBrowserDataSo
       } catch (error) {
         if (signal.aborted || (error instanceof HttpError && error.status === 401)) throw error;
         const graph = projectGraph(spaceKey, [{ ...page, memberships: undefined }]);
-        return { ...graph, partial: true, reasons: [...graph.reasons, '群目录暂不可用'] };
+        return { ...graph, partial: true, reasons: [...graph.reasons, uiText('memory.groupsUnavailable')] };
       }
     },
     readMemory: (projectId, memoryId, signal) => run(

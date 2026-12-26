@@ -17,6 +17,8 @@
  */
 'use client';
 
+import { uiLocale } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useEffect, useState } from 'react';
 import {
   FEISHU_PROVIDER, deleteNotificationChannel, readNotificationSettings, resetNotificationPrefs,
@@ -37,6 +39,7 @@ import { Button, Divider, ErrorState, Field, Input, Loading, Panel, Tag, Toggle,
 type Busy = 'bind' | 'toggle' | 'test' | 'unbind' | 'prefs' | null;
 
 export default function SettingsNotifications() {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   const { state, retry } = useAuthenticatedRead(readNotificationSettings);
@@ -77,7 +80,7 @@ export default function SettingsNotifications() {
       );
     } catch (error) {
       const copy = channelErrorCopy(error);
-      toast(`${copy.title}：${copy.description}`, 'error');
+      toast(`${copy.title}${tr('common.colon')}${copy.description}`, 'error');
       return null;
     } finally {
       controller.abort();
@@ -98,7 +101,7 @@ export default function SettingsNotifications() {
   }
 
   async function bindAddress() {
-    if (!addressValid) { setChannelError('请填写形如 ou_ 开头的飞书 open_id。'); return; }
+    if (!addressValid) { setChannelError(tr('settings.invalidOpenId')); return; }
     setChannelError('');
     setBusy('bind');
     const next = await run((token, signal) => upsertNotificationChannel(token, FEISHU_PROVIDER, {
@@ -107,13 +110,13 @@ export default function SettingsNotifications() {
     setBusy(null);
     if (next) {
       replaceChannel(next);
-      toast('地址已保存，请发送测试消息完成验证');
+      toast(tr('settings.addressSaved'));
     }
   }
 
   async function toggleEnabled(nextEnabled: boolean) {
     if (nextEnabled && !isChannelVerified(channel)) {
-      toast('先发送一条测试消息完成验证，才能开启投递。', 'warning');
+      toast(tr('settings.verificationRequired'), 'warning');
       return;
     }
     setBusy('toggle');
@@ -128,8 +131,8 @@ export default function SettingsNotifications() {
     setBusy('test');
     const envelope = await run((token, signal) => testNotificationChannel(token, FEISHU_PROVIDER, signal));
     if (envelope) {
-      if (envelope.delivered === 1) toast('测试消息已发送，请到飞书查看。');
-      else toast(`测试消息未送达：${testFailureText(envelope.reason)}`, 'warning');
+      if (envelope.delivered === 1) toast(tr('settings.testSent'));
+      else toast(tr('settings.testUndelivered', { value: testFailureText(envelope.reason) }), 'warning');
       await refresh();
     }
     setBusy(null);
@@ -143,7 +146,7 @@ export default function SettingsNotifications() {
         ...current,
         channels: current.channels.filter((item) => item.provider !== FEISHU_PROVIDER),
       }));
-      toast('已解绑，通知立即停止');
+      toast(tr('settings.unlinked'));
     }
     setConfirmingUnbind(false);
     setBusy(null);
@@ -174,7 +177,7 @@ export default function SettingsNotifications() {
     const categories = await run((token, signal) => resetNotificationPrefs(token, signal));
     if (categories) {
       patchLocal((current) => ({ ...current, prefs: { ...current.prefs, categories } }));
-      toast('已恢复默认偏好');
+      toast(tr('settings.defaultsRestored'));
     }
     setBusy(null);
   }
@@ -182,7 +185,7 @@ export default function SettingsNotifications() {
   if (!data) {
     return state.status === 'error'
       ? <ErrorState description={state.message} onRetry={retry} />
-      : <Loading label="正在读取通知设置" />;
+      : <Loading label={tr('settings.loadingNotifications')} />;
   }
 
   const badge = channelBadgeState(channel);
@@ -191,21 +194,21 @@ export default function SettingsNotifications() {
 
   return (
     <div className="space-y-5">
-      <Panel title="投递渠道" code="CHANNELS">
+      <Panel title={tr('settings.deliveryChannel')}>
         <p className="text-body-small text-ink2">
-          通知经飞书投递到你的个人账号。绑定地址后需要先发送一条测试消息完成验证，未验证的地址不能开启投递。
+          {tr('settings.deliveryHint')}
         </p>
         {platformDisabled && (
           <p role="status" className="mt-3 border border-amber/40 px-3 py-2 text-caption text-amber">
-            本部署尚未配置飞书应用凭据，绑定后也无法投递；请联系部署管理员。
+            {tr('settings.feishuUnavailable')}
           </p>
         )}
         <Divider className="my-4" />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="label text-step-10">飞书</span>
+            <span className="label text-step-10">{tr('settings.feishu')}</span>
             <Tag tone={CHANNEL_BADGE_TONES[badge]}>{CHANNEL_BADGE_LABELS[badge]}</Tag>
-            {channel && !verified && <span className="text-caption text-mute-strong">还差一步：发送测试消息</span>}
+            {channel && !verified && <span className="text-caption text-mute-strong">{tr('settings.testNeeded')}</span>}
           </div>
           {channel && (
             <label className="flex items-center gap-2 text-caption text-ink2">
@@ -213,23 +216,23 @@ export default function SettingsNotifications() {
                 checked={channel.enabled}
                 disabled={busy !== null || (platformDisabled && !channel.enabled) || (!verified && !channel.enabled)}
                 onChange={(nextEnabled) => void toggleEnabled(nextEnabled)}
-                aria-label="开启飞书投递"
+                aria-label={tr('settings.enableFeishu')}
               />
-              <span>{channel.enabled ? '投递已开启' : '投递已静音'}</span>
+              <span>{channel.enabled ? tr('settings.deliveryOn') : tr('settings.deliveryMuted')}</span>
             </label>
           )}
         </div>
 
         <div className="mt-4 max-w-xl space-y-2">
           <Field
-            label="飞书 open_id"
-            hint={channel ? '修改地址后需要重新发送测试消息完成验证' : '在飞书应用里可查，形如 ou_…'}
+            label={tr('settings.feishuOpenId')}
+            hint={channel ? tr('settings.reverifyAddress') : tr('settings.openIdHint')}
           >
             <Input
               value={address}
               onChange={(event) => setAddress(event.target.value)}
               placeholder="ou_xxxxxxxxxxxxxxxx"
-              aria-label="飞书 open_id"
+              aria-label={tr('settings.feishuOpenId')}
               disabled={platformDisabled || busy !== null}
               error={Boolean(address.trim()) && !addressValid}
             />
@@ -239,40 +242,39 @@ export default function SettingsNotifications() {
               variant="line"
               size="sm"
               loading={busy === 'bind'}
-              loadingLabel="正在保存"
+              loadingLabel={tr('common.saving')}
               disabled={platformDisabled || busy !== null || !addressValid || (channel !== null && !addressDirty)}
               onClick={() => void bindAddress()}
             >
-              {channel ? '保存地址' : '绑定地址'}
+              {channel ? tr('settings.saveAddress') : tr('settings.linkAddress')}
             </Button>
             <Button
               variant="ghost"
               size="sm"
               icon="send"
               loading={busy === 'test'}
-              loadingLabel="正在发送"
+              loadingLabel={tr('common.sending')}
               disabled={platformDisabled || testBlocked}
               onClick={() => void sendTest()}
-              title={addressDirty ? '先保存新地址，再发送测试消息' : undefined}
+              title={addressDirty ? tr('settings.saveBeforeTest') : undefined}
             >
-              发送测试消息
+              {tr('settings.sendTest')}
             </Button>
             {channel && (confirmingUnbind ? (
               <span className="flex flex-wrap items-center gap-2">
-                <Button variant="line" size="sm" loading={busy === 'unbind'} loadingLabel="正在解绑" onClick={() => void unbind()}>
-                  确认解绑
+                <Button variant="line" size="sm" loading={busy === 'unbind'} loadingLabel={tr('settings.unlinking')} onClick={() => void unbind()}>
+                  {tr('settings.confirmUnlink')}
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => setConfirmingUnbind(false)}>取消</Button>
+                <Button variant="ghost" size="sm" onClick={() => setConfirmingUnbind(false)}>{tr('common.cancel')}</Button>
               </span>
             ) : (
-              <Button variant="ghost" size="sm" onClick={() => setConfirmingUnbind(true)}>解绑</Button>
+              <Button variant="ghost" size="sm" onClick={() => setConfirmingUnbind(true)}>{tr('settings.unlink')}</Button>
             ))}
           </div>
-          {addressDirty && <p className="text-caption text-amber">地址有未保存的改动；保存后才能用新地址发送测试。</p>}
+          {addressDirty && <p className="text-caption text-amber">{tr('settings.unsavedAddress')}</p>}
           {channel && (
             <p className="text-caption text-mute-strong">
-              {!channel.enabled && '测试成功后会自动开启投递；'}
-              最近测试：{channel.lastTestAt ? new Date(channel.lastTestAt).toLocaleString('zh-CN', { hour12: false }) : '从未测试'}
+              {tr('settings.lastTest', { value: !channel.enabled && tr('settings.autoEnable'), value2: channel.lastTestAt ? new Date(channel.lastTestAt).toLocaleString(uiLocale(), { hour12: false }) : tr('settings.neverTested') })}
             </p>
           )}
           {channelError && <p role="alert" className="border border-rose/40 px-3 py-2 text-caption text-rose">{channelError}</p>}
@@ -280,16 +282,15 @@ export default function SettingsNotifications() {
       </Panel>
 
       <Panel
-        title="通知类别"
-        code="CATEGORIES"
+        title={tr('settings.notificationCategories')}
         right={(
-          <Button variant="ghost" size="sm" loading={busy === 'prefs'} loadingLabel="正在恢复" onClick={() => void resetPrefs()}>
-            恢复默认
+          <Button variant="ghost" size="sm" loading={busy === 'prefs'} loadingLabel={tr('settings.restoring')} onClick={() => void resetPrefs()}>
+            {tr('common.restoreDefaults')}
           </Button>
         )}
       >
         <p className="text-body-small text-ink2">
-          开关只表示「你想不想收」；平台还会叠加「部署是否启用」与「是否与你相关」两层。改动即点即存。
+          {tr('settings.notificationPreferencesHint')}
         </p>
         <div className="mt-4 space-y-5">
           {NOTIFICATION_GROUPS.map((group) => (
@@ -301,15 +302,15 @@ export default function SettingsNotifications() {
                   const platformEnabled = data.platform.categories.includes(key);
                   const saving = pending.includes(key);
                   const hint = key === 'topic' && data.prefs.relevantScopes.topics === 0
-                    ? '你目前没有参与任何话题'
+                    ? tr('settings.noJoinedTopics')
                     : '';
                   return (
                     <li key={key} className="flex items-start justify-between gap-4 border-t border-line py-3 first:border-t-0">
                       <div className="min-w-0">
                         <p className="text-body-small text-ink">
                           {NOTIFICATION_CATEGORY_LABELS[key]}
-                          {!platformEnabled && <Tag className="ml-2">平台未启用</Tag>}
-                          {saving && <span className="ml-2 text-caption text-mute-strong">保存中…</span>}
+                          {!platformEnabled && <Tag className="ml-2">{tr('settings.platformDisabled')}</Tag>}
+                          {saving && <span className="ml-2 text-caption text-mute-strong">{tr('common.savingEllipsis')}</span>}
                         </p>
                         <p className="mt-1 text-caption text-mute-strong">{NOTIFICATION_CATEGORY_DESCRIPTIONS[key]}{hint ? ` · ${hint}` : ''}</p>
                       </div>
@@ -317,7 +318,7 @@ export default function SettingsNotifications() {
                         checked={data.prefs.categories[key]}
                         disabled={!platformEnabled || saving}
                         onChange={(nextEnabled) => void toggleCategory(key, nextEnabled)}
-                        aria-label={`${NOTIFICATION_CATEGORY_LABELS[key]}通知`}
+                        aria-label={tr('settings.notificationToggle', { value: NOTIFICATION_CATEGORY_LABELS[key] })}
                       />
                     </li>
                   );
@@ -327,8 +328,8 @@ export default function SettingsNotifications() {
           ))}
         </div>
         <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-caption text-mute-strong">
-          <span>默认开启：{data.prefs.defaults.map((key) => NOTIFICATION_CATEGORY_LABELS[key]).join('、') || '无'}</span>
-          <span>你参与的话题 {data.prefs.relevantScopes.topics} · 看板 {data.prefs.relevantScopes.boards} · 空间 {data.prefs.relevantScopes.spaces}</span>
+          <span>{tr('settings.enabledByDefault')}{data.prefs.defaults.map((key) => NOTIFICATION_CATEGORY_LABELS[key]).join(' · ') || tr('settings.none')}</span>
+          <span>{tr('settings.participationCounts', { value: data.prefs.relevantScopes.topics, value2: data.prefs.relevantScopes.boards, value3: data.prefs.relevantScopes.spaces })}</span>
         </div>
       </Panel>
     </div>

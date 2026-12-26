@@ -15,6 +15,8 @@
  */
 'use client';
 
+import { uiText } from '../../i18n/format';
+import { useUiText } from '../../i18n/client';
 import { useState } from 'react';
 import { ErrorCode } from '@agent-chamber/shared';
 import { changeMyPassword } from '../../lib/settings-api';
@@ -30,15 +32,17 @@ const MIN_PASSWORD_LENGTH = 8;
 function passwordErrorText(error: unknown): string {
   if (error instanceof HttpError) {
     if (error.kind === 'aborted') return '';
-    if (error.code === ErrorCode.USER_PASSWORD_INVALID) return '当前密码不正确。';
-    if (error.status === 401) return '登录状态已失效，请重新登录。';
-    if (error.status === 400) return `新密码不符合要求：至少 ${MIN_PASSWORD_LENGTH} 位。`;
-    return error.message || '修改失败，请重试。';
+    if (error.code === ErrorCode.USER_PASSWORD_INVALID) return uiText('settings.incorrectPassword');
+    if (error.status === 401) return uiText('common.sessionExpired');
+    if (error.status === 400)
+      return uiText('settings.invalidNewPassword', { value: MIN_PASSWORD_LENGTH });
+    return error.message || uiText('settings.passwordChangeFailed');
   }
-  return '修改失败，请重试。';
+  return uiText('settings.passwordChangeFailed');
 }
 
 export default function SettingsSecurity() {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   const [currentPassword, setCurrentPassword] = useState('');
@@ -50,9 +54,11 @@ export default function SettingsSecurity() {
 
   /** 只做格式与一致性预检；密码强度与当前密码正确性由后端裁定。 */
   function validate(): string {
-    if (!currentPassword || !newPassword || !confirmPassword) return '请填写全部三个密码框。';
-    if (newPassword.length < MIN_PASSWORD_LENGTH) return `新密码至少 ${MIN_PASSWORD_LENGTH} 位。`;
-    if (newPassword !== confirmPassword) return '两次输入的新密码不一致。';
+    if (!currentPassword || !newPassword || !confirmPassword)
+      return tr('settings.passwordFieldsRequired');
+    if (newPassword.length < MIN_PASSWORD_LENGTH)
+      return tr('settings.passwordTooShort', { value: MIN_PASSWORD_LENGTH });
+    if (newPassword !== confirmPassword) return tr('settings.passwordMismatch');
     return '';
   }
 
@@ -76,7 +82,7 @@ export default function SettingsSecurity() {
       setNewPassword('');
       setConfirmPassword('');
       setDone(true);
-      toast('密码已修改');
+      toast(tr('settings.passwordChanged'));
     } catch (err) {
       const text = passwordErrorText(err);
       if (text) setError(text);
@@ -87,7 +93,7 @@ export default function SettingsSecurity() {
   }
 
   return (
-    <Panel title="修改密码" code="PASSWORD">
+    <Panel title={tr('settings.changePassword')}>
       <form
         className="max-w-md space-y-4"
         onSubmit={(event) => {
@@ -95,31 +101,34 @@ export default function SettingsSecurity() {
           void submit();
         }}
       >
-        <Field label="当前密码">
+        <Field label={tr('settings.currentPassword')}>
           <Input
             type="password"
             autoComplete="current-password"
             value={currentPassword}
             onChange={(event) => setCurrentPassword(event.target.value)}
-            aria-label="当前密码"
+            aria-label={tr('settings.currentPassword')}
           />
         </Field>
-        <Field label="新密码" hint={`至少 ${MIN_PASSWORD_LENGTH} 位`}>
+        <Field
+          label={tr('settings.newPassword')}
+          hint={tr('settings.passwordMinLength', { value: MIN_PASSWORD_LENGTH })}
+        >
           <Input
             type="password"
             autoComplete="new-password"
             value={newPassword}
             onChange={(event) => setNewPassword(event.target.value)}
-            aria-label="新密码"
+            aria-label={tr('settings.newPassword')}
           />
         </Field>
-        <Field label="确认新密码">
+        <Field label={tr('settings.confirmPassword')}>
           <Input
             type="password"
             autoComplete="new-password"
             value={confirmPassword}
             onChange={(event) => setConfirmPassword(event.target.value)}
-            aria-label="确认新密码"
+            aria-label={tr('settings.confirmPassword')}
           />
         </Field>
         {error && (
@@ -129,11 +138,17 @@ export default function SettingsSecurity() {
         )}
         {done && (
           <p role="status" className="border border-teal/40 px-3 py-2 text-caption text-teal-d">
-            密码已修改，下次登录请使用新密码。
+            {tr('settings.passwordChangedHint')}
           </p>
         )}
-        <Button type="submit" variant="primary" size="sm" loading={busy} loadingLabel="正在修改">
-          修改密码
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          loading={busy}
+          loadingLabel={tr('settings.changingPassword')}
+        >
+          {tr('settings.changePassword')}
         </Button>
       </form>
     </Panel>

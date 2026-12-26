@@ -19,6 +19,8 @@
  */
 'use client';
 
+import { auditActionLabel, auditEntityLabel } from '../../lib/audit-labels';
+import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { fetchAdminEntities, type EntityRecord } from '../../lib/entities-api';
@@ -41,11 +43,12 @@ const HEAD_GRID = 'hidden md:grid gap-3 border-b border-line pb-2 ' + 'md:grid-c
 
 /** 执行者展示：system（actorId=null）/ 真孤儿（actorName=null）/ 已软删 三种语义分开。 */
 function ActorLabel({ log }: { log: OpsActivityItem }) {
-  if (log.actorId === null) return <Tag tone="line">System</Tag>;
+  const tr = useUiText();
+  if (log.actorId === null) return <Tag tone="line">{tr('ops.system')}</Tag>;
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-      <span className="truncate text-step-11 text-ink2">{log.actorName ?? 'Unknown'}</span>
-      {log.actorDeletedAt && <Tag tone="amber">已删除</Tag>}
+      <span className="truncate text-step-11 text-ink2">{log.actorName ?? tr('ops.unknown')}</span>
+      {log.actorDeletedAt && <Tag tone="amber">{tr('common.deleted')}</Tag>}
     </span>
   );
 }
@@ -65,20 +68,21 @@ function JsonBlock({ label, value }: { label: string; value: unknown }) {
 
 /** 行内详情：IP / UA 仅在服务端披露时出现；三段 JSON 按存在性渲染。 */
 function RowDetail({ log }: { log: OpsActivityItem }) {
+  const tr = useUiText();
   const disclosed = log.ipAddress !== undefined || log.userAgent !== undefined;
   return (
     <div className="space-y-3 border-t border-line bg-paper-raised/40 px-3 py-3">
       <div className="grid gap-2 text-step-10 sm:grid-cols-2 lg:grid-cols-4">
-        <div><span className="label text-step-9 text-mute">ENTITY ID</span><div className="mono break-all text-ink2">{log.entityId}</div></div>
-        <div><span className="label text-step-9 text-mute">SOURCE</span><div className="mono text-ink2">{log.source}</div></div>
+        <div><span className="label text-step-9 text-mute">{tr('ops.entityId')}</span><div className="mono break-all text-ink2">{log.entityId}</div></div>
+        <div><span className="label text-step-9 text-mute">{tr('ops.source')}</span><div className="mono text-ink2">{log.source}</div></div>
         {disclosed && <div><span className="label text-step-9 text-mute">IP</span><div className="mono text-ink2">{log.ipAddress ?? '—'}</div></div>}
-        {disclosed && <div><span className="label text-step-9 text-mute">USER AGENT</span><div className="mono break-all text-ink2">{log.userAgent ?? '—'}</div></div>}
+        {disclosed && <div><span className="label text-step-9 text-mute">{tr('ops.userAgent')}</span><div className="mono break-all text-ink2">{log.userAgent ?? '—'}</div></div>}
       </div>
-      <JsonBlock label="DIFF" value={log.diff} />
-      <JsonBlock label="NEW DATA" value={log.newData} />
-      <JsonBlock label="OLD DATA" value={log.oldData} />
+      <JsonBlock label={tr('logs.diff')} value={log.diff} />
+      <JsonBlock label={tr('logs.newData')} value={log.newData} />
+      <JsonBlock label={tr('logs.oldData')} value={log.oldData} />
       {log.diff === null && log.newData === null && log.oldData === null && (
-        <p className="text-step-11 text-mute-strong">这条日志没有携带变更快照。</p>
+        <p className="text-step-11 text-mute-strong">{tr('ops.noChangeSnapshot')}</p>
       )}
     </div>
   );
@@ -99,6 +103,7 @@ function ActorPicker({
   actorName: string;
   onChange: (patch: Partial<OpsActivityFilter>) => void;
 }) {
+  const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
   const [text, setText] = useState('');
   const [options, setOptions] = useState<EntityRecord[]>([]);
@@ -121,7 +126,7 @@ function ActorPicker({
       )
         .then((page) => { if (!controller.signal.aborted) setOptions(page.items); })
         .catch((cause: unknown) => {
-          if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '搜索失败');
+          if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : tr('common.searchFailed'));
         })
         .finally(() => { if (!controller.signal.aborted) setBusy(false); });
     }, 250);
@@ -131,9 +136,9 @@ function ActorPicker({
   if (!admin) {
     return (
       <div className="w-full sm:w-64">
-        <div className="label mb-1.5 text-step-10">执行者</div>
+        <div className="label mb-1.5 text-step-10">{tr('ops.actor')}</div>
         <p className="border border-line bg-input px-3 py-2 text-step-11 text-mute-strong min-h-10">
-          你自己 + 名下 Agent（服务端强制范围）
+          {tr('ops.ownActors')}
         </p>
       </div>
     );
@@ -141,13 +146,13 @@ function ActorPicker({
 
   return (
     <div className="relative w-full sm:w-64">
-      <div className="label mb-1.5 text-step-10">执行者</div>
+      <div className="label mb-1.5 text-step-10">{tr('ops.actor')}</div>
       {actorId ? (
         <div className="flex min-h-10 items-center gap-2 border border-line bg-input px-3">
           <span className="truncate text-step-11 text-ink2">{actorName || actorId}</span>
           <IconButton
             name="close"
-            aria-label="清除执行者过滤"
+            aria-label={tr('ops.clearActor')}
             className="ml-auto"
             onClick={() => onChange({ actorId: '', actorName: '', page: 1 })}
           />
@@ -156,18 +161,18 @@ function ActorPicker({
         <Input
           icon="search"
           value={text}
-          placeholder="搜索用户或 Agent…"
-          aria-label="搜索执行者"
+          placeholder={tr('ops.searchUsers')}
+          aria-label={tr('ops.searchActor')}
           onFocus={() => setOpen(true)}
           onChange={(event) => { setText(event.target.value); setOpen(true); }}
         />
       )}
       {open && !actorId && text.trim() && (
         <div className="absolute left-0 right-0 top-full z-20 mt-1 border border-line bg-paper shadow-lg">
-          {busy && <p className="px-3 py-2 text-step-11 text-mute-strong">搜索中…</p>}
+          {busy && <p className="px-3 py-2 text-step-11 text-mute-strong">{tr('ops.searching')}</p>}
           {error && <p role="alert" className="px-3 py-2 text-step-11 text-rose">{error}</p>}
           {!busy && !error && options.length === 0 && (
-            <p className="px-3 py-2 text-step-11 text-mute-strong">没有匹配的实体</p>
+            <p className="px-3 py-2 text-step-11 text-mute-strong">{tr('common.noEntities')}</p>
           )}
           {options.map((entity) => (
             <button
@@ -181,7 +186,7 @@ function ActorPicker({
               }}
             >
               <span className="truncate text-step-11 text-ink">{entity.name}</span>
-              <Tag tone="line" className="ml-auto">{entity.kind === 'human' ? '人类' : 'Agent'}</Tag>
+              <Tag tone="line" className="ml-auto">{entity.kind === 'human' ? tr('common.human') : tr('common.agent')}</Tag>
             </button>
           ))}
         </div>
@@ -197,6 +202,7 @@ export interface OpsActivityProps {
 }
 
 export default function OpsActivity({ filter, admin, onChange }: OpsActivityProps) {
+  const tr = useUiText();
   const [expanded, setExpanded] = useState<string | null>(null);
 
   // 时间窗锚点只在筛选档变化时重算：避免每次渲染 Date.now() 漂移导致无限重查。
@@ -226,7 +232,7 @@ export default function OpsActivity({ filter, admin, onChange }: OpsActivityProp
 
   return (
     <div className="space-y-4">
-      <Panel title="Filters" code="AUDIT.QUERY">
+      <Panel title={tr('ops.filters')}>
         <div className="flex flex-wrap items-end gap-3">
           <ActorPicker
             admin={admin}
@@ -234,82 +240,82 @@ export default function OpsActivity({ filter, admin, onChange }: OpsActivityProp
             actorName={filter.actorName}
             onChange={onChange}
           />
-          <Field label="实体类型" className="w-40">
+          <Field label={tr('common.entityType')} className="w-40">
             <Select
               value={filter.entityType}
               onChange={(event) => onChange({ entityType: event.target.value, page: 1 })}
             >
-              <option value="">全部实体</option>
-              {OPS_ENTITY_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}
+              <option value="">{tr('ops.allEntities')}</option>
+              {OPS_ENTITY_TYPES.map((type) => <option key={type} value={type}>{auditEntityLabel(type)}</option>)}
             </Select>
           </Field>
-          <Field label="动作" className="w-40">
+          <Field label={tr('common.action')} className="w-40">
             <Select
               value={filter.action}
               onChange={(event) => onChange({ action: event.target.value, page: 1 })}
             >
-              <option value="">全部动作</option>
-              {OPS_ACTIONS.map((action) => <option key={action} value={action}>{action}</option>)}
+              <option value="">{tr('common.allActions')}</option>
+              {OPS_ACTIONS.map((action) => <option key={action} value={action}>{auditActionLabel(action)}</option>)}
             </Select>
           </Field>
-          <Field label="时间范围" className="w-36">
+          <Field label={tr('ops.timeRange')} className="w-36">
             <Select
               value={filter.range}
               onChange={(event) => onChange({ range: event.target.value as OpsRange, page: 1 })}
             >
-              <option value="1h">近 1 小时</option>
-              <option value="24h">近 24 小时</option>
-              <option value="7d">近 7 天</option>
-              <option value="custom">自定义</option>
+              <option value="1h">{tr('ops.pastHour')}</option>
+              <option value="24h">{tr('common.lastDay')}</option>
+              <option value="7d">{tr('common.lastWeek')}</option>
+              <option value="custom">{tr('common.custom')}</option>
             </Select>
           </Field>
           {filter.range === 'custom' && (
             <>
-              <Field label="起始" className="w-48">
+              <Field label={tr('ops.start')} className="w-48">
                 <Input
                   type="datetime-local"
                   value={filter.from}
-                  aria-label="起始时间"
+                  aria-label={tr('ops.startTime')}
                   onChange={(event) => onChange({ from: event.target.value, page: 1 })}
                 />
               </Field>
-              <Field label="结束" className="w-48">
+              <Field label={tr('ops.end')} className="w-48">
                 <Input
                   type="datetime-local"
                   value={filter.to}
-                  aria-label="结束时间"
+                  aria-label={tr('ops.endTime')}
                   onChange={(event) => onChange({ to: event.target.value, page: 1 })}
                 />
               </Field>
             </>
           )}
-          <Button variant="ghost" size="sm" icon="retry" onClick={reset}>重置</Button>
+          <Button variant="ghost" size="sm" icon="retry" onClick={reset}>{tr('ops.reset')}</Button>
         </div>
       </Panel>
 
       {state.status === 'ready' && (
         <div className="flex flex-wrap items-center gap-2 text-step-11 text-mute-strong">
           <Tag tone={state.data.scope === null ? 'teal' : 'amber'}>
-            {state.data.scope === null ? '全量可见（管理员）' : `受限：${state.data.scope.length} 位执行者`}
+            {state.data.scope === null ? tr('ops.fullAccess') : tr('ops.restrictedActors', { value: state.data.scope.length })}
           </Tag>
-          <span>服务端按权限收窄，越权 actorId 不会 403，只会缩回可见范围。</span>
+          <span>{tr('ops.scopeHint')}</span>
         </div>
       )}
 
-      <Panel title="Activity Log" code="AUDIT.SCOPED">
+      <Panel title={tr('ops.activityLog')}>
         {state.status === 'loading' ? (
-          <Skeleton lines={8} label="正在读取活动日志" />
+          <Skeleton lines={8} label={tr('common.loadingLogs')} />
         ) : state.status === 'error' ? (
-          <ErrorState title="活动日志不可用" description={state.message} onRetry={retry} />
+          <ErrorState title={tr('ops.activityUnavailable')} description={state.message} onRetry={retry} />
         ) : state.data.items.length === 0 ? (
           <EmptyState
-            title="当前条件下没有日志"
-            description="换一个时间范围或清空过滤器；活动日志只记录已插桩的写操作。"
+            title={tr('ops.noMatchingLogs')}
+            description={tr('ops.emptyLogsHint')}
           />
         ) : (
           <>
             <div className={HEAD_GRID + ' label text-step-9 text-mute-strong'}>
-              <span>时间</span><span>执行者</span><span>动作</span><span>实体</span><span />
+              <span>{tr('ops.time')}</span><span>{tr('ops.actor')}</span><span>{tr('common.action')}</span><span>{tr('ops.entity')}</span><span />
             </div>
             <div>
               {state.data.items.map((log) => {
@@ -323,14 +329,14 @@ export default function OpsActivity({ filter, admin, onChange }: OpsActivityProp
                         {formatCompactTime(log.createdAt)}
                       </time>
                       <ActorLabel log={log} />
-                      <span className="mono text-step-10 text-teal-d">{log.action}</span>
+                      <span className="mono text-step-10 text-teal-d">{auditActionLabel(log.action)}</span>
                       <span className="flex min-w-0 flex-wrap items-center gap-2">
-                        <Tag tone="line">{log.entityType}</Tag>
+                        <Tag tone="line">{auditEntityLabel(log.entityType)}</Tag>
                         <span className="mono truncate text-step-10 text-mute-strong" title={log.entityId}>{log.entityId}</span>
                       </span>
                       <IconButton
                         name="arrow"
-                        aria-label={isOpen ? '收起详情' : '展开详情'}
+                        aria-label={isOpen ? tr('ops.collapseDetails') : tr('ops.expandDetails')}
                         aria-expanded={isOpen}
                         disabled={!hasDetail}
                         className={isOpen ? 'rotate-90 transition-transform' : 'transition-transform'}
@@ -344,25 +350,25 @@ export default function OpsActivity({ filter, admin, onChange }: OpsActivityProp
             </div>
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
               <span className="mono text-step-11 text-mute-strong">
-                SHOWING {state.data.items.length} / {state.data.total}
+                {tr('entities.showing')} {state.data.items.length} / {state.data.total}
               </span>
               <div className="flex items-center gap-2">
                 <IconButton
                   name="back"
-                  aria-label="上一页"
+                  aria-label={tr('common.previous')}
                   disabled={!state.data.hasPrev}
                   onClick={() => onChange({ page: Math.max(1, filter.page - 1) })}
                 />
                 <span className="mono text-step-11 text-ink2" aria-live="polite">
-                  第 {state.data.page} / {Math.max(1, state.data.totalPages)} 页
+                  {tr('common.pageOf', { value: state.data.page, value2: Math.max(1, state.data.totalPages) })}
                 </span>
                 <IconButton
                   name="arrow"
-                  aria-label="下一页"
+                  aria-label={tr('common.next')}
                   disabled={!state.data.hasNext}
                   onClick={() => onChange({ page: filter.page + 1 })}
                 />
-                <IconButton name="retry" aria-label="刷新活动日志" onClick={retry} />
+                <IconButton name="retry" aria-label={tr('ops.refreshActivity')} onClick={retry} />
               </div>
             </div>
           </>

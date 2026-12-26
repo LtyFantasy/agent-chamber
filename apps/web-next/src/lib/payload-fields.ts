@@ -16,11 +16,12 @@
  *   □ 是否仍只在 HttpError 里产生 invalid-response（没有第二套错误类型）
  * =============================================================================
  */
+import { uiText } from '../i18n/format';
 import { HttpError, isRecord } from './http';
 
 /** 载荷不可信的统一出口；`subject` 是业务对象名（如「用户」「实体目录」），用于定位来源。 */
 function invalidPayload(subject: string, detail: string): HttpError {
-  return new HttpError('invalid-response', `${subject}接口返回的载荷不可信：${detail}`);
+  return new HttpError('invalid-response', uiText('api.untrustedResponse', { value: subject, value2: detail }));
 }
 
 /** 一组绑定到同一业务对象的字段校验器；`path` 用于把失败定位到具体条目字段。 */
@@ -41,25 +42,25 @@ export interface PayloadFields {
 }
 
 /** 绑定业务对象的校验器工厂；调用方只写一次 subject，各字段共用同一错误前缀。 */
-export function fieldsFor(subject: string): PayloadFields {
-  const invalid = (detail: string) => invalidPayload(subject, detail);
+export function fieldsFor(subject: () => string): PayloadFields {
+  const invalid = (detail: string) => invalidPayload(subject(), detail);
   return {
     invalid,
     string(raw, key, path = key) {
       const value = raw[key];
-      if (typeof value !== 'string' || !value) throw invalid(`${path} 不是非空字符串`);
+      if (typeof value !== 'string' || !value) throw invalid(uiText('common.expectedText', { value: path }));
       return value;
     },
     nullableString(raw, key, path = key) {
       const value = raw[key];
       if (value === null || value === undefined || value === '') return null;
-      if (typeof value !== 'string') throw invalid(`${path} 既不是字符串也不是空值`);
+      if (typeof value !== 'string') throw invalid(uiText('api.expectedOptionalString', { value: path }));
       return value;
     },
     count(raw, key, path = key) {
       const value = raw[key];
       if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-        throw invalid(`${path} 不是非负整数`);
+        throw invalid(uiText('common.expectedCount', { value: path }));
       }
       return value;
     },
@@ -67,20 +68,20 @@ export function fieldsFor(subject: string): PayloadFields {
       const value = raw[key];
       if (value === null || value === undefined) return null;
       if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) {
-        throw invalid(`${path} 既不是可解析时间也不是空值`);
+        throw invalid(uiText('api.expectedOptionalTime', { value: path }));
       }
       return value;
     },
     boolean(raw, key, path = key) {
       const value = raw[key];
-      if (typeof value !== 'boolean') throw invalid(`${path} 不是布尔值`);
+      if (typeof value !== 'boolean') throw invalid(uiText('common.expectedBoolean', { value: path }));
       return value;
     },
     stringArray(raw, key, path = key) {
       const value = raw[key];
-      if (!Array.isArray(value)) throw invalid(`${path} 不是数组`);
+      if (!Array.isArray(value)) throw invalid(uiText('common.expectedArray', { value: path }));
       return value.map((item, index) => {
-        if (typeof item !== 'string' || !item) throw invalid(`${path}[${index}] 不是非空字符串`);
+        if (typeof item !== 'string' || !item) throw invalid(uiText('common.invalidListString', { value: path, value2: index }));
         return item;
       });
     },
@@ -88,7 +89,7 @@ export function fieldsFor(subject: string): PayloadFields {
 }
 
 /** 载荷根必须是普通对象；数组与 null 都不是合法信封。 */
-export function requireRecord(value: unknown, subject: string, label = '载荷'): Record<string, unknown> {
-  if (!isRecord(value)) throw invalidPayload(subject, `${label}不是对象`);
+export function requireRecord(value: unknown, subject: string, label = uiText('api.payload')): Record<string, unknown> {
+  if (!isRecord(value)) throw invalidPayload(subject, uiText('api.notObject', { value: label }));
   return value;
 }

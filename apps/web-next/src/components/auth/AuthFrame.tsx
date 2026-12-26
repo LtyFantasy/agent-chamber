@@ -1,4 +1,5 @@
 'use client';
+import { useUiText } from '../../i18n/client';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, type ReactNode } from 'react';
 import { buildLoginRedirect, LOGIN_PATH } from '@agent-chamber/shared';
@@ -15,8 +16,7 @@ function AuthLoading({ label }: { label: string }) {
       <div className="relative brackets bg-paper/80 px-8 py-7 flex items-center gap-5">
         <Logo size={42} />
         <div>
-          <div className="label text-step-10">SESSION / RESTORE</div>
-          <Loading label={label} className="mt-3" />
+          <Loading label={label} />
         </div>
       </div>
     </main>
@@ -25,6 +25,7 @@ function AuthLoading({ label }: { label: string }) {
 
 /** Route guard and recovery gate; Login owns its own post-success timeline. */
 export default function AuthFrame({ children }: { children: ReactNode }) {
+  const tr = useUiText();
   const pathname = usePathname() ?? '/';
   const router = useRouter();
   const auth = useAuth();
@@ -47,7 +48,7 @@ export default function AuthFrame({ children }: { children: ReactNode }) {
     router.replace(buildLoginRedirect(currentPath, search, hash));
   }, [auth.anonymousReason, auth.status, isLogin, pathname, router]);
 
-  if (auth.status === 'restoring') return <AuthLoading label="正在验证本地会话" />;
+  if (auth.status === 'restoring') return <AuthLoading label={tr('components.restoringSession')} />;
   if (auth.status === 'recovery-error') {
     return (
       <main className="relative min-h-dvh grid place-items-center overflow-y-auto bg-bg px-4 py-10">
@@ -58,17 +59,17 @@ export default function AuthFrame({ children }: { children: ReactNode }) {
         >
           <Logo size={42} />
           <h1 id="session-recovery-title" className="font-display text-heading font-light mt-5">
-            会话暂未恢复
+            {tr('components.restorePending')}
           </h1>
           <ErrorState
             className="mt-6"
-            title="无法完成服务端验证"
-            description={auth.recoveryError ?? '请检查网络后重试。'}
+            title={tr('components.serverCheckFailed')}
+            description={auth.recoveryError ?? tr('components.checkConnection')}
             onRetry={auth.retryRestore}
-            retryLabel="重新验证会话"
+            retryLabel={tr('components.retrySession')}
           />
           <p className="text-body-small text-mute-strong mt-5">
-            本地凭据已保留；只有服务端明确返回 401 时才会清除。若问题持续，请确认 API 服务已启动。
+            {tr('components.credentialsKept')}
           </p>
           <Button
             variant="ghost"
@@ -76,14 +77,14 @@ export default function AuthFrame({ children }: { children: ReactNode }) {
             className="mt-4"
             onClick={() => window.location.reload()}
           >
-            重新载入页面
+            {tr('components.reload')}
           </Button>
         </section>
       </main>
     );
   }
   if (isLogin) return children;
-  if (auth.status === 'anonymous') return <AuthLoading label="正在前往登录" />;
+  if (auth.status === 'anonymous') return <AuthLoading label={tr('components.goingToSignIn')} />;
   // 工作区的生命周期绑定已验证主体和权限，资料变化或同账号续期不销毁编辑器。
   return (
     <>
@@ -93,11 +94,9 @@ export default function AuthFrame({ children }: { children: ReactNode }) {
           role="alert"
           className="fixed inset-x-4 top-4 z-50 mx-auto flex max-w-lg flex-wrap items-center gap-3 border border-line bg-strong p-3 text-body-small text-ink"
         >
-          <span className="min-w-0 flex-1">
-            会话同步暂时失败，仍在使用上次验证的账号。请先保留草稿。
-          </span>
+          <span className="min-w-0 flex-1">{tr('components.sessionSyncFailed')}</span>
           <Button size="sm" onClick={auth.retryRestore}>
-            重新验证会话
+            {tr('components.retrySession')}
           </Button>
         </div>
       )}
