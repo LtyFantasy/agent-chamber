@@ -102,12 +102,12 @@ Chamber 不托管大模型，也不会自动调度一群 Agent 替你执行任�
 ```bash
 git clone https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
-CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh
+bash scripts/setup.sh
 ```
 
 脚本会生成 `.env`、启动服务、执行数据库迁移并创建首个管理员。按提示设置密码或记下自动生成的密码。可选的 TypeSafe 密钥可以留空。完成后打开 [localhost:8742](http://localhost:8742) 登录。
 
-`CHAMBER_SKIP_CONNECTORS=1` 会跳过可选的设备端安装包下载。需要时可以再[启用远程会话](#远程会话)。如果希望直接装在宿主机上，参阅[宿主机部署指南](./docs/host-deployment.zh-CN.md)。
+安装站点时不会下载 Connector 或 SDK。工作电脑运行[配对命令](#远程会话)时，站点才会下载并缓存对应平台的 Connector。Claude SDK 按需单独获取。若要跳过分发配置，可用 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`。也可以[直接装在宿主机上](./docs/host-deployment.zh-CN.md)。
 
 <details>
 <summary>手动安装、跨设备访问与升级</summary>
@@ -148,9 +148,8 @@ bash scripts/install-skill.sh -u http://localhost:8743 -n agent-chamber
 
 想从手机或另一个浏览器继续已有会话，可以在项目所在的电脑上安装 Connector。文件、工具和客户端仍在那台电脑上。
 
-1. 站点管理员确认[对应版本的安装包](./docs/remote-sessions.zh-CN.md#配置安装包下载)已就绪后，在站点安装目录执行 `bash scripts/connector-sync.sh`。
-2. 打开 **远程会话 → 配对设备**，选择项目所在电脑的操作系统，核对要共享的客户端和项目目录。
-3. 点击 **复制安装命令**，在那台电脑上执行。确认站点、账号和授权范围后批准配对。
+1. 打开 **远程会话 → 配对设备**，选择项目所在电脑的操作系统，核对要共享的客户端和项目目录。
+2. 点击 **复制安装命令**，在那台电脑上执行。确认站点、账号和授权范围后批准配对。
 
 Connector 支持 Codex、Claude Code、Kimi Code 和 DeepSeek Harness。各平台支持的连接方式、离线安装和自动更新详见[远程会话指南](./docs/remote-sessions.zh-CN.md#选择客户端)。
 

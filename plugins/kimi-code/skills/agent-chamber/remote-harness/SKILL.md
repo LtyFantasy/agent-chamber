@@ -1,8 +1,8 @@
 ---
 name: remote-harness
 description: 在工作电脑上安装、配置、配对和检查 Agent Chamber 的 Remote Harness Connector。用于 Windows、Linux（含 WSL）、macOS 的远程会话接入、已有设备恢复、升级、排查离线或看不到 Codex、Kimi Code、DeepSeek Harness、Claude Code。只查同事状态或通知对方时转主技能和话题技能，不安装。
-version: 1.0.3
-updatedAt: 2026-12-26
+version: 1.0.4
+updatedAt: 2026-12-27
 ---
 
 # 把工作电脑接入远程会话
@@ -205,6 +205,7 @@ chmod 700 "$exe"
 
 ### 异常和维护
 
+- 在支持按需下载的站点，切换平台或查看版本只读取清单。首次执行安装命令时，站点才获取并缓存对应平台程序，Claude SDK 单独按需加载。若下载返回 503，先检查站点到 GitHub 的连接或请管理员离线导入，确认未进入授权步骤后再重试。不要因单个 SDK 下载失败重装其他客户端。
 - 清单或安装包 404、大小或摘要不符、重定向、平台错误时立即停下。请站点维护者检查同版分发资产、Web 的 `/connector/` 和 HTTPS。不要关闭 TLS 校验、改用旧通道或从别站拿包。`disconnected` 时检查 API 源和 `/ws/remote` 的 WebSocket 转发。原生程序关闭时可能只看到离线历史，Connector 离线时只能看到已同步内容。
 - 已配对但未安装时，用原站同一用户的可信安装包执行 `install` 复用设置。已有安装重复执行不会替你更换站点或放宽范围。`unauthorized`、`revoked`、自启冲突或身份不匹配时先停止自动重试。请本人核对站点、设备短 ID 和最近在线时间。优先恢复原设备，不按同名合并，不自动新建或替换。替换会撤销旧访问、保留只读历史并暂停协作。
 - 只有明确授权重配且能安全停服时，先备好独立的同站已校验程序，记录限制范围。用原管理器 `uninstall`，若仍 `cleanupPending` 等本人正常关闭相关客户端后复查。用独立程序执行 `pair --reauthorize --server <API>`，异源补 `--web-origin <WEB>`，重传原有项目和客户端限制，由本人确认后再用同一程序 `install` 并复查。`uninstall` 会停止服务、移除托管自启和挂钩，保留配对。撤销设备访问由本人在网页操作。

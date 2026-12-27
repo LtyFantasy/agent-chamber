@@ -215,12 +215,14 @@ services:
         NPM_REGISTRY: ${NPM_REGISTRY:-}
     container_name: chamber-web
     restart: unless-stopped
-    # RH-05a · 发布包独立于 Web 镜像。未指定宿主目录时空卷返回 404，旧版配对仍可用。
+    # RH-34 · 发布目录始终只读。Web 仅在设备请求程序或 SDK 时写独立缓存。
     environment:
+      CHAMBER_CONNECTOR_CACHE: /srv/chamber/downloads
       CHAMBER_CONNECTOR_DIR: /srv/chamber/connector
       CHAMBER_LINUX_CONNECTOR_DIR: /srv/chamber/linux-x64
       CHAMBER_MACOS_CONNECTOR_DIR: /srv/chamber/macos-arm64
     volumes:
+      - connector_downloads:/srv/chamber/downloads
       - "${CHAMBER_CONNECTOR_DIR:-connector_releases}:/srv/chamber/connector:ro"
       - "${CHAMBER_LINUX_CONNECTOR_DIR:-connector_linux_releases}:/srv/chamber/linux-x64:ro"
       - "${CHAMBER_MACOS_CONNECTOR_DIR:-connector_macos_releases}:/srv/chamber/macos-arm64:ro"
@@ -253,6 +255,7 @@ services:
       - backend
 
 volumes:
+  connector_downloads:
   connector_linux_releases:
   connector_macos_releases:
   connector_releases:

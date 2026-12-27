@@ -55,33 +55,35 @@ Windows 和 WSL 的项目与配对相互独立。暂不支持 Intel Mac 和 Rose
 
 宿主机直装请看[直装指南](./host-deployment.zh-CN.md)。以下命令适用于 Docker Compose。
 
-在站点主机执行 [Compose 安装流程](../README.zh-CN.md#快速开始docker-compose)。使用默认卷时，`install.sh` 和 `scripts/setup.sh` 会在站点启动后从对应的 GitHub Release 获取安装文件。同步脚本先验证签名清单，核对文件大小和摘要，再提供下载。工作电脑直接从你的站点下载。自定义挂载由管理员自行维护。
+通过 [Compose 安装流程](../README.zh-CN.md#快速开始docker-compose) 部署时，站点只准备签名清单。查看版本、切换平台或升级站点都不会预下载文件。工作电脑执行安装命令或请求更新时，站点才会从对应的 GitHub Release 获取该平台的程序。Claude SDK 仅在设备请求时单独下载。站点校验长度和摘要后，将文件保存在 `connector_downloads` 卷中供同平台设备复用。自定义挂载仍由管理员维护。
 
 跨设备访问需配置可信的 HTTPS。将 `/connector/` 转发给 Web，`/api/v1/` 转发给 API，并将 `/ws/remote` 的 WebSocket 升级请求转发给后端。在配对页面逐个切换目标系统，确认能看到版本。只供已有 Connector 使用的命令无法完成新设备首次安装。
 
 Compose 默认只在宿主机的 `127.0.0.1:8743` 发布 API。升级前如果有别的机器直接访问该端口，请先把代理迁到宿主机。让代理覆盖 `X-Forwarded-Proto` 为真实协议，按外部地址设置 `NEXT_PUBLIC_API_URL=https://chamber.example.org/api/v1` 并重新构建 Web。设置其他 `CHAMBER_API_BIND_IP` 会关闭远程会话对 Docker 网关的本机信任。请勿将数据库、对象存储或 MCP 端口直接暴露到公网。
 
-**手动启动 Compose 或重试同步**。如果自己启动了 Compose，或安装时同步失败，请保持站点运行，在已安装版本的目录中执行以下命令。
+**手动启动 Compose 或补开按需下载**。保持站点运行，在安装目录执行以下命令。
 
 ```bash
-bash scripts/connector-sync.sh
+bash scripts/connector-sync.sh --on-demand
 ```
+
+首次下载可能需要等待。若遇到 HTTP 503，检查站点到 GitHub 的连接后重试原命令。其他功能仍可使用。管理员也可以运行 `bash scripts/connector-sync.sh` 提前下载本版本全部六个文件。
 
 自动更新会替换 Connector 工作进程。如需同时更新管理器，请在该设备上重新运行完整安装程序。
 
-**离线准备 Connector 文件**。站点 `v2.0.0` 的三端程序均为 `2.0.6`，下载时按站点版本选择 Release，保留文件名中的程序版本。主机无法访问 GitHub Releases 时，从[对应的正式版](https://github.com/LtyFantasy/agent-chamber/releases)下载六个文件，保留原名，平铺在一个专用目录中。`windows-x64`、`linux-x64`、`macos-arm64` 各有一个 `chamber-connector-<版本>-<平台>` 程序（Windows 另加 `.exe`）和一个 `claude-sdk-<平台>-<摘要>.zst`。使用不含链接的绝对路径。离线目录只供 Connector 分发使用，站点构建和原生客户端仍有各自的网络要求。
+**离线准备 Connector 文件**。站点 `v2.0.1` 的三端程序均为 `2.0.6`，下载时按站点版本选择 Release，保留文件名中的程序版本。主机无法访问 GitHub Releases 时，从[对应的正式版](https://github.com/LtyFantasy/agent-chamber/releases)下载六个文件，保留原名，平铺在一个专用目录中。`windows-x64`、`linux-x64`、`macos-arm64` 各有一个 `chamber-connector-<版本>-<平台>` 程序（Windows 另加 `.exe`）和一个 `claude-sdk-<平台>-<摘要>.zst`。使用不含链接的绝对路径。离线目录只供 Connector 分发使用，站点构建和原生客户端仍有各自的网络要求。
 
 ```bash
 CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets bash scripts/connector-sync.sh
 ```
 
-安装脚本从当前终端读取这两个选项，请勿写入 `.env`。若要跳过下载，可在新检出的目录运行 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`。使用一键安装时，把变量放在管道的 `bash` 一侧。离线目录变量也可按相同方式传入。
+安装脚本从当前终端读取这两个选项，请勿写入 `.env`。若要跳过分发配置，可在新检出的目录运行 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`。使用一键安装时，把变量放在管道的 `bash` 一侧。离线目录变量也可按相同方式传入。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | CHAMBER_SKIP_CONNECTORS=1 bash
 ```
 
-跳过同步会保留已有下载文件。后续需要启用时，去掉跳过变量，执行同步命令即可。
+跳过配置会保留原有通道。要启用按需下载，请去掉跳过变量，执行上面的 `--on-demand` 命令。
 
 ## 升级与重启
 

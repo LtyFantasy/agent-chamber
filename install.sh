@@ -64,7 +64,7 @@ Environment variables:
   REPO_URL            Git remote URL (default: https://github.com/LtyFantasy/agent-chamber.git)
   GH_PROXY            URL prefix for GitHub API/raw/clone access (e.g. a mirror), default empty
   CHAMBER_CONNECTOR_ASSETS_DIR  Absolute directory with offline Connector release assets
-  CHAMBER_SKIP_CONNECTORS       Set to 1 to skip distributing Connector packages
+  CHAMBER_SKIP_CONNECTORS       Set to 1 to skip configuring on-demand Connector downloads
   DRY_RUN             Set to 1 to enable dry-run mode
 
 Examples:
@@ -240,7 +240,7 @@ sync_connectors() {
     local files=(scripts/connector-sync.sh scripts/connector-sync.mjs scripts/connector-release.json package.json)
     git ls-files --error-unmatch -- "${files[@]}" >/dev/null &&
       git diff --quiet HEAD -- "${files[@]}" || fail "请先核对当前版本的 Connector 脚本和清单，避免运行本地变更。"
-    run bash scripts/connector-sync.sh "$TARGET_TAG"
+    run bash scripts/connector-sync.sh "$TARGET_TAG" --on-demand
   fi
 }
 

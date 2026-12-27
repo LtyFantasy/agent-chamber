@@ -9,7 +9,7 @@
 准备 Git、Node.js 22、pnpm 9.15.9、PostgreSQL 15 及其客户端工具和可访问的 MinIO。PostgreSQL 需提供 `uuid-ossp`、`pgcrypto`、`pg_trgm`，并允许数据库所有者启用这些扩展。以下命令假设本机管理员角色是 `postgres`。已有数据库请直接跳到升级部分。
 
 ```bash
-git clone --branch v2.0.0 https://github.com/LtyFantasy/agent-chamber.git
+git clone --branch v2.0.1 https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
 createuser -U postgres --pwprompt chamber
 createdb -U postgres -O chamber agent_chamber
@@ -62,7 +62,7 @@ node packages/automcp/dist/cli.js serve \
 
 ## 3. 可选的 Connector 安装包
 
-需要提供远程会话时，在运行 Web 的账号下执行一次。默认从当前站点版本的 GitHub Release 下载并校验三个平台的程序和 SDK。离线时先把六个原名文件放入同一目录，并执行 `export CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets`。使用没有符号链接的绝对路径。
+需要远程会话时，在站点安装或升级后执行以下命令。它只准备签名清单。Web 在电脑首次请求时下载并缓存对应程序或 Claude SDK。离线部署请先把六件原名文件放入同一目录，再执行 `export CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets`，此时会直接校验并导入文件。使用不含符号链接的绝对路径。
 
 ```bash
 export CONNECTOR_ROOT="$HOME/.local/share/agent-chamber/connectors"
@@ -75,20 +75,21 @@ const lock = read('scripts/connector-release.json')
 const packageVersion = read('package.json').version
 const root = process.env.CONNECTOR_ROOT
 const channels = Object.keys(lock.channels)
-for (const channel of channels) mkdirSync(join(root, channel), { recursive: true })
+for (const channel of [...channels, 'cache']) mkdirSync(join(root, channel), { recursive: true })
 await syncConnectors({
   lock, packageVersion, tag: 'v' + lock.version, channels, root: realpathSync(root),
-  offline: process.env.CHAMBER_CONNECTOR_ASSETS_DIR || null
+  onDemand: true, offline: process.env.CHAMBER_CONNECTOR_ASSETS_DIR || null
 })
 JS
 ```
 
-同步成功后停止原 Web 进程，在同一终端用以下命令重新启动。若由服务管理器启动，将三个绝对路径写入 Web 服务环境。
+让 Web 进程能写入缓存目录，并能读取三个分发目录。停止原 Web 进程，在同一终端运行以下命令。使用进程管理器时，将这四个路径配置到 Web 服务。要主动通知已配对设备更新，后端服务也需要前三个目录的只读访问权限和对应的环境变量。
 
 ```bash
 export CHAMBER_CONNECTOR_DIR="$CONNECTOR_ROOT/windows-x64"
 export CHAMBER_LINUX_CONNECTOR_DIR="$CONNECTOR_ROOT/linux-x64"
 export CHAMBER_MACOS_CONNECTOR_DIR="$CONNECTOR_ROOT/macos-arm64"
+export CHAMBER_CONNECTOR_CACHE="$CONNECTOR_ROOT/cache"
 pnpm --dir apps/web-next exec next start -H 127.0.0.1 -p 8742
 ```
 

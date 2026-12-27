@@ -31,8 +31,19 @@ describe('RH-32 Connector publication', () => {
         await expect(publishedVersion(channel)).resolves.toBeUndefined();
         await writeFile(file, JSON.stringify(manifest));
         await expect(publishedVersion(channel)).resolves.toBeUndefined();
+        // Automatic installs announce the exact, signed version to connected
+        // devices. An unrelated marker or an unsafe local file never qualifies.
+        const marker = join(dir, '.on-demand-' + manifest.sha256);
+        await writeFile(join(dir, '.on-demand-' + '1'.repeat(64)), '');
+        await expect(publishedVersion(channel)).resolves.toBeUndefined();
+        await writeFile(marker, '');
+        await expect(publishedVersion(channel)).resolves.toBe('2.0.4');
+        await writeFile(marker, 'unexpected');
+        await expect(publishedVersion(channel)).resolves.toBeUndefined();
+        await writeFile(marker, '');
         await writeFile(binary, 'bad-length');
         await expect(publishedVersion(channel)).resolves.toBeUndefined();
+        await unlink(marker);
         await writeFile(binary, 'abc');
         await expect(publishedVersion(channel)).resolves.toBe('2.0.4');
         for (const path of [file, binary]) {

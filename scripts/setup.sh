@@ -41,7 +41,7 @@ while [[ $# -gt 0 ]]; do
       echo 'Usage: setup.sh [--cn]'
       echo '--cn uses CN build mirrors for this run; shell/.env custom values take priority.'
       echo 'Persistent build sources can be configured in .env.'
-      echo 'Set CHAMBER_CONNECTOR_ASSETS_DIR=/absolute/path for offline assets, or CHAMBER_SKIP_CONNECTORS=1 to skip.'
+      echo 'Connector files are fetched on demand. Set CHAMBER_CONNECTOR_ASSETS_DIR=/absolute/path for offline assets, or CHAMBER_SKIP_CONNECTORS=1 to skip setup.'
       exit 0 ;;
     *) fail "未知参数: $1（--help 查看用法）" ;;
   esac
@@ -300,8 +300,8 @@ else
   echo -e "                改成 typesafe 并填 TYPESAFE_API_KEY，再 docker compose up -d backend"
 fi
 
-# Publish only after migration and the first-login instructions. If a release asset is
-# unavailable the site stays up, and the operator can retry without rebuilding it.
+# Publish metadata after migration and first-login instructions. No binary is
+# needed to install the site. An explicit offline directory still seeds the files.
 if [[ -e scripts/connector-sync.sh || -e scripts/connector-release.json ]]; then
-  bash scripts/connector-sync.sh "${CHAMBER_INSTALL_TAG:-}"
+  bash scripts/connector-sync.sh "${CHAMBER_INSTALL_TAG:-}" --on-demand
 fi

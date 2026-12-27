@@ -1,5 +1,5 @@
 /**
- * AGENT-CODE-HOOK | docs/integrations/oss-dual-repo.md §7, §13–15
+ * AGENT-CODE-HOOK | docs/integrations/oss-dual-repo.md §7, §16–17 (RH-34)
  * The checked-out release pins three Ed25519 publishers and SDK digests.
  * Keep site manifests compatible with rust/src/dist/release.rs (six fields).
  * No path or host comes from the network or from a manifest.
@@ -18,8 +18,7 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isAbsolute, join } from 'node:path';
 
 const platforms = {
   'windows-x64': 'win32-x64',
@@ -273,8 +272,8 @@ async function recoverStagingLink(directory, name, expected) {
   }
 }
 
-async function publishFiles(directory, release, offline) {
-  const tmp = await mkdtemp(join(directory, '.connector-'));
+async function publishFiles(directory, release, offline, onDemand = false) {
+  let tmp;
   try {
     for (const { source, name, expected } of release.assets) {
       const dest = join(directory, name);
@@ -285,6 +284,9 @@ async function publishFiles(directory, release, offline) {
         await verifyStream(existing.createReadStream(), expected);
         continue;
       }
+      // Metadata-only installs verify local files. Cache hits need no staging directory.
+      if (onDemand) continue;
+      tmp ??= await mkdtemp(join(directory, '.connector-'));
       const input = offline
         ? (await regular(join(offline, source), expected.bytes)).createReadStream()
         : await fromGitHub(source, release.version);
@@ -301,13 +303,65 @@ async function publishFiles(directory, release, offline) {
       });
     }
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    if (tmp) await rm(tmp, { recursive: true, force: true });
   }
 }
 
-/** Compose mounts only the installer-owned volumes. Preserve prior immutable files
- * and keep every current manifest active until every selected channel has verified. */
-export async function syncConnectors({ lock, packageVersion, tag, root, channels, offline }) {
+// Only the installer can opt a read-only channel into lazy delivery. Bind the
+// marker to the signed program, so a different release never inherits it.
+function demandMarker(directory, digest) {
+  return join(directory, '.on-demand-' + digest);
+}
+
+/** The Web server and the installer share the same publisher checks and atomic
+ * file writer. Cache filenames come from the lock and already include the OS.
+ * An interrupted client must not cancel another device's download. */
+export function createConnectorCache(lock, packageVersion) {
+  const releases = checkRelease(lock, packageVersion);
+  const pending = new Map();
+  return async function lookup(channel, directory, cache, name, head) {
+    const release = releases.get(channel);
+    const asset = release?.assets.find((entry) => entry.name === name);
+    if (!asset || !cache || !isAbsolute(cache)) return null;
+    const marker = await lstat(demandMarker(directory, release.assets[0].expected.sha256)).catch(
+      () => null,
+    );
+    if (!marker?.isFile() || marker.nlink !== 1 || marker.size !== 0) return null;
+    if ((await readText(join(directory, 'rust-release.json'), 16384, true)) !== release.body)
+      return null;
+    requireValid(
+      (await lstat(cache)).isDirectory() && (await realpath(cache)) === cache,
+      'Unsafe download cache',
+    );
+    const path = join(cache, asset.source);
+    if (!head) {
+      let work = pending.get(path);
+      if (!work) {
+        // One immutable file per request. The SDK is independent of the program.
+        work = publishFiles(cache, {
+          version: release.version,
+          assets: [{ ...asset, name: asset.source }],
+        }).finally(() => pending.delete(path));
+        pending.set(path, work);
+      }
+      await work;
+    }
+    return { path, bytes: asset.expected.bytes };
+  };
+}
+
+/** Compose mounts only installer-owned volumes. Automatic installs publish
+ * signed metadata only. Explicit prefetch and offline imports verify all
+ * selected files before switching any manifest. */
+export async function syncConnectors({
+  lock,
+  packageVersion,
+  tag,
+  root,
+  channels,
+  offline,
+  onDemand = false,
+}) {
   const releases = checkRelease(lock, packageVersion, tag);
   requireValid(
     channels.length &&
@@ -339,25 +393,40 @@ export async function syncConnectors({ lock, packageVersion, tag, root, channels
     }
     updates.push({ channel, dir, path, previous, release });
   }
-  for (const { dir, release } of updates) await publishFiles(dir, release, offline);
+  const lazy = onDemand && !offline;
+  for (const { dir, release } of updates) await publishFiles(dir, release, offline, lazy);
   for (const { dir, path, previous, release } of updates) {
-    if (previous === release.body) continue;
     const tmp = await mkdtemp(join(dir, '.manifest-'));
     try {
+      const marker = demandMarker(dir, release.assets[0].expected.sha256);
+      if (lazy) {
+        const stagedMarker = join(tmp, 'on-demand');
+        await writeFile(stagedMarker, '', { flag: 'wx', mode: 0o644 });
+        await rename(stagedMarker, marker);
+      } else {
+        await rm(marker, { force: true });
+      }
+      if (previous === release.body) continue;
       const staged = join(tmp, 'rust-release.json');
       await writeFile(staged, release.body, { flag: 'wx', mode: 0o644 });
       requireValid((await readText(path, 16384, true)) === previous, 'Concurrent release change');
       await rename(staged, path);
+      if (previous) {
+        const prior = demandMarker(dir, JSON.parse(previous).sha256);
+        if (prior !== marker) await rm(prior, { force: true });
+      }
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Only the isolated Compose runner executes this entry point. Web imports
+// the same module without a CLI side effect.
+async function runInstaller() {
   const [, , tag, mode, ...channels] = process.argv;
   try {
-    requireValid(mode === 'online' || mode === 'offline', 'Invalid delivery mode');
+    requireValid(['online', 'offline', 'on-demand'].includes(mode), 'Invalid delivery mode');
     const lock = JSON.parse(await readText('/input/connector-release.json', 65536));
     const pkg = JSON.parse(await readText('/input/package.json', MiB));
     await syncConnectors({
@@ -367,8 +436,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       channels,
       root: '/store',
       offline: mode === 'offline' ? '/offline' : null,
+      onDemand: mode === 'on-demand',
     });
-    console.log('[connector] ' + lock.version + ' 已核验并装载 ' + channels.join(', '));
+    const action = mode === 'on-demand' ? ' 已启用按需下载 ' : ' 已核验并装载 ';
+    console.log('[connector] ' + lock.version + action + channels.join(', '));
   } catch (error) {
     // Avoid echoing signed CDN URLs, local paths and malformed JSON from the volume.
     const reason = error instanceof SyntaxError ? 'Invalid JSON' : error.code || error.message;
@@ -376,3 +447,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] === '/input/connector-sync.mjs') void runInstaller();

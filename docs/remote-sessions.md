@@ -55,33 +55,35 @@ Reinstalling under the same account normally reuses an intact pairing. If prompt
 
 For a host without Docker, see the [host deployment guide](./host-deployment.md). The commands below use Docker Compose.
 
-Run the [Compose installer](../README.md#quick-start-docker-compose) on the site host. With the default volumes, `install.sh` and `scripts/setup.sh` fetch the matching GitHub Release assets after the site starts. The sync verifies the signed manifests and checks file sizes and digests before publishing. Each computer downloads from your Chamber site. Custom mounts remain operator-managed.
+The [Compose installer](../README.md#quick-start-docker-compose) prepares signed manifests only. Checking a version, switching platforms or upgrading the site downloads no packages. When a computer runs the install command or requests an update, the site fetches its platform’s program from the matching GitHub Release. The Claude SDK is a separate download, triggered only by a device request. The site verifies the size and digest before caching each file on the `connector_downloads` volume for reuse. Custom mounts remain operator-managed.
 
 For access from another machine, configure trusted HTTPS and forward `/connector/` to Web, `/api/v1/` to the API and WebSocket upgrades on `/ws/remote` to the backend. Verify that the pairing screen shows a version for each target. A command for an already installed Connector can't bootstrap a new computer.
 
 Compose now publishes the API on the host's `127.0.0.1:8743` by default. If another machine connects to this port directly, move the proxy onto the host before upgrading. Have it overwrite `X-Forwarded-Proto` with the actual scheme, set `NEXT_PUBLIC_API_URL=https://chamber.example.org/api/v1` to your public address and rebuild Web. Setting a different `CHAMBER_API_BIND_IP` disables local gateway trust for remote sessions. Keep database, object storage and MCP ports off the public internet.
 
-**Manual Compose or retry.** If you started Compose yourself or sync failed, leave the site running and run this from the installed release directory.
+**Manual Compose setup or enabling downloads later.** Leave the site running and run this from the installed release directory.
 
 ```bash
-bash scripts/connector-sync.sh
+bash scripts/connector-sync.sh --on-demand
 ```
+
+The first download can take time. For HTTP 503, check the site’s connection to GitHub and retry the original command. Other features stay available. Administrators can also run `bash scripts/connector-sync.sh` to prefetch all six files for this release.
 
 Automatic updates replace the Connector worker. To update the manager as well, run the full installer again on that device.
 
-**Offline Connector assets.** Site release `v2.0.0` ships Connector `2.0.6` for all three platforms. Select the release by site version and keep the program version in the filenames. If the host cannot reach GitHub Releases, copy all six files from the [matching release](https://github.com/LtyFantasy/agent-chamber/releases) into one dedicated directory, keeping their names. For each of `windows-x64`, `linux-x64` and `macos-arm64`, include the `chamber-connector-<version>-<platform>` binary (add `.exe` on Windows) and `claude-sdk-<platform>-<digest>.zst`. Use an absolute path without symlinks. This covers Connector assets only. The site build and native clients have separate network requirements.
+**Offline Connector assets.** Site release `v2.0.1` ships Connector `2.0.6` for all three platforms. Select the release by site version and keep the program version in the filenames. If the host cannot reach GitHub Releases, copy all six files from the [matching release](https://github.com/LtyFantasy/agent-chamber/releases) into one dedicated directory, keeping their names. For each of `windows-x64`, `linux-x64` and `macos-arm64`, include the `chamber-connector-<version>-<platform>` binary (add `.exe` on Windows) and `claude-sdk-<platform>-<digest>.zst`. Use an absolute path without symlinks. This covers Connector assets only. The site build and native clients have separate network requirements.
 
 ```bash
 CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets bash scripts/connector-sync.sh
 ```
 
-Set these options in the shell running the installer. They are not read from `.env`. To skip Connector downloads on a fresh checkout, run `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`. For the one-command installer, put the variable on the `bash` side of the pipe. Use the offline directory variable in the same way.
+Set these options in the shell running the installer. They are not read from `.env`. To skip configuring Connector downloads on a fresh checkout, run `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`. For the one-command installer, put the variable on the `bash` side of the pipe. Use the offline directory variable in the same way.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | CHAMBER_SKIP_CONNECTORS=1 bash
 ```
 
-Skipping leaves existing downloads in place. To enable downloads later, run the sync command without the skip flag.
+Skipping setup preserves existing channels. To enable on-demand downloads, remove the skip flag and run the `--on-demand` command above.
 
 ## Upgrades and restarts
 

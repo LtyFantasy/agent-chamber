@@ -1,4 +1,6 @@
 /** AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §12.37
+ * RH-34: docs/integrations/oss-dual-repo.md §16–17. An installer-marked
+ * release can be served on demand; scans never download a file.
  * The station publishes immutable files, then atomically replaces rust-release.json.
  * Watch the three local channels once per server, never once per WebSocket.
  * A hint cannot change the worker's trusted key, source, or downgrade policy.
@@ -45,9 +47,19 @@ export async function publishedVersion(channel: ConnectorChannel): Promise<strin
       );
       if (manifest.platform !== platform) return;
       const suffix = channel === 'windows-x64' ? '.exe' : '';
-      const binary = await lstat(join(root, 'chamber-connector-' + manifest.version + suffix));
-      if (binary.isFile() && binary.nlink === 1 && binary.size === manifest.bytes)
-        return manifest.version;
+      const binary = await lstat(
+        join(root, 'chamber-connector-' + manifest.version + suffix),
+      ).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (binary) {
+        if (binary.isFile() && binary.nlink === 1 && binary.size === manifest.bytes)
+          return manifest.version;
+        return;
+      }
+      const marker = await lstat(join(root, '.on-demand-' + manifest.sha256));
+      if (marker.isFile() && marker.nlink === 1 && marker.size === 0) return manifest.version;
     } finally {
       await file.close();
     }

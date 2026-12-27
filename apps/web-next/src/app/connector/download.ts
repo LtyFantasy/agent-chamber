@@ -1,9 +1,14 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import { version } from '../../../../../package.json';
+import lock from '../../../../../scripts/connector-release.json';
+import { createConnectorCache } from '../../../../../scripts/connector-sync.mjs';
 
-/** AGENT-CODE-HOOK | Remote Harness RH-18 / RH-19. One operator-owned directory
- * per platform. The route fixes the channel, never the asset name or query. */
+/** AGENT-CODE-HOOK | docs/integrations/oss-dual-repo.md §16–17 (RH-34).
+ * Read local releases first. Only a missing, explicitly marked release asset
+ * may use the separate cache. The request never supplies an upstream URL. */
+const cachedAsset = createConnectorCache(lock, version);
 const headers = {
   'Cache-Control': 'no-store, no-transform',
   'X-Content-Type-Options': 'nosniff',
@@ -20,6 +25,15 @@ function isExecutable(asset: string, windows: boolean) {
 
 function missing() {
   return new Response(null, { status: 404, headers });
+}
+
+function downloadHeaders(asset: string, size: number, manifest: boolean) {
+  return {
+    ...headers,
+    'Content-Length': String(size),
+    'Content-Type': manifest ? 'application/json' : 'application/octet-stream',
+    ...(!manifest && { 'Content-Disposition': `attachment; filename="${asset}"` }),
+  };
 }
 
 /** Read from the verified handle with backpressure. Never send extra bytes if the file grows. */
@@ -86,8 +100,28 @@ export async function downloadConnector(
     // handle so a concurrent release cannot substitute another file between stat and open.
     const root = resolve(/* turbopackIgnore: true */ directory);
     if (relative(root, await realpath(/* turbopackIgnore: true */ root))) return missing();
-    const path = join(/* turbopackIgnore: true */ root, asset);
-    const before = await lstat(/* turbopackIgnore: true */ path, { bigint: true });
+    const head = request.method === 'HEAD';
+    let path = join(/* turbopackIgnore: true */ root, asset);
+    let before = await lstat(/* turbopackIgnore: true */ path, { bigint: true }).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (!before) {
+      const cache = process.env.CHAMBER_CONNECTOR_CACHE;
+      if (manifest || !cache || (!head && request.method !== 'GET')) return missing();
+      try {
+        const entry = await cachedAsset(channel, root, cache, asset, head);
+        if (!entry) return missing();
+        // Report the known length on a cold HEAD without downloading a single byte.
+        if (head)
+          return new Response(null, { headers: downloadHeaders(asset, entry.bytes, false) });
+        path = entry.path;
+        before = await lstat(/* turbopackIgnore: true */ path, { bigint: true });
+      } catch {
+        // Do not expose a local path or a signed CDN redirect to unauthenticated clients.
+        return new Response(null, { status: 503, headers });
+      }
+    }
     if (!before.isFile() || !before.ino || before.nlink !== 1n) return missing();
     file = await open(
       /* turbopackIgnore: true */ path,
@@ -109,15 +143,9 @@ export async function downloadConnector(
       return missing();
     }
     // Next also dispatches HEAD to GET and omits the body without consuming it.
-    const head = request.method === 'HEAD';
     if (head) await file.close();
     return new Response(head ? null : download(file, size, request.signal), {
-      headers: {
-        ...headers,
-        'Content-Length': String(size),
-        'Content-Type': manifest ? 'application/json' : 'application/octet-stream',
-        ...(!manifest && { 'Content-Disposition': `attachment; filename="${asset}"` }),
-      },
+      headers: downloadHeaders(asset, size, manifest),
     });
   } catch {
     await file?.close().catch(() => {});

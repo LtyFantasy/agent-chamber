@@ -9,7 +9,7 @@ These Bash examples run the API, Web and MCP on one host. Topics, boards, docs a
 Install Git, Node.js 22, pnpm 9.15.9, PostgreSQL 15 and its client tools. Have a MinIO instance ready. PostgreSQL must provide `uuid-ossp`, `pgcrypto` and `pg_trgm`, and the database owner needs permission to enable them. These commands assume the local database administrator is `postgres`. For an existing installation, go directly to the upgrade section.
 
 ```bash
-git clone --branch v2.0.0 https://github.com/LtyFantasy/agent-chamber.git
+git clone --branch v2.0.1 https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
 createuser -U postgres --pwprompt chamber
 createdb -U postgres -O chamber agent_chamber
@@ -62,7 +62,7 @@ Sign in as the administrator at [Web](http://127.0.0.1:8742) and upload and down
 
 ## 3. Optional Connector downloads
 
-To offer remote sessions, run this once as the Web service user. It downloads and verifies the programs and SDKs for three platforms from the site's GitHub Release. For offline installation, put all six files in one directory with their original names and run `export CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets` first. Use absolute paths without symlinks.
+For remote sessions, run this after installing or upgrading the site. It prepares the signed manifests. Web downloads and caches each program or Claude SDK on first request. To import all six files offline, keep their original names in one directory and run `export CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets` first. Use absolute paths without symlinks.
 
 ```bash
 export CONNECTOR_ROOT="$HOME/.local/share/agent-chamber/connectors"
@@ -75,20 +75,21 @@ const lock = read('scripts/connector-release.json')
 const packageVersion = read('package.json').version
 const root = process.env.CONNECTOR_ROOT
 const channels = Object.keys(lock.channels)
-for (const channel of channels) mkdirSync(join(root, channel), { recursive: true })
+for (const channel of [...channels, 'cache']) mkdirSync(join(root, channel), { recursive: true })
 await syncConnectors({
   lock, packageVersion, tag: 'v' + lock.version, channels, root: realpathSync(root),
-  offline: process.env.CHAMBER_CONNECTOR_ASSETS_DIR || null
+  onDemand: true, offline: process.env.CHAMBER_CONNECTOR_ASSETS_DIR || null
 })
 JS
 ```
 
-Once synchronization succeeds, stop the old Web process and start it from the same shell as the sync command. With a service manager, set the three absolute paths in the Web service environment.
+Give Web write access to the cache and read access to the three release directories. Stop the old Web process and restart it from the same shell. With a service manager, set all four paths for Web. For update notifications, give the backend read access to the first three directories and set the corresponding variables for it too.
 
 ```bash
 export CHAMBER_CONNECTOR_DIR="$CONNECTOR_ROOT/windows-x64"
 export CHAMBER_LINUX_CONNECTOR_DIR="$CONNECTOR_ROOT/linux-x64"
 export CHAMBER_MACOS_CONNECTOR_DIR="$CONNECTOR_ROOT/macos-arm64"
+export CHAMBER_CONNECTOR_CACHE="$CONNECTOR_ROOT/cache"
 pnpm --dir apps/web-next exec next start -H 127.0.0.1 -p 8742
 ```
 

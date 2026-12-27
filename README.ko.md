@@ -100,12 +100,12 @@ Chamber를 실행할 컴퓨터에 Git, Bash, Docker, Docker Compose v2를 설치
 ```bash
 git clone https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
-CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh
+bash scripts/setup.sh
 ```
 
 스크립트가 `.env`를 만들고 서비스를 시작한 다음 데이터베이스 마이그레이션을 실행하고 첫 관리자 계정을 생성합니다. 안내에 따라 비밀번호를 설정하거나 자동 생성된 비밀번호를 저장하세요. TypeSafe 키는 입력하지 않아도 됩니다. 설정을 마치면 [localhost:8742](http://localhost:8742)에서 로그인하세요.
 
-`CHAMBER_SKIP_CONNECTORS=1`을 지정하면 기기용 설치 파일을 내려받지 않습니다. [원격 세션](#원격-세션)은 나중에 활성화할 수 있습니다. Docker 없이 설치하려면 [호스트 설치 안내서(영문)](./docs/host-deployment.md)를 참고하세요.
+사이트를 설치할 때는 Connector나 SDK를 다운로드하지 않습니다. 작업 컴퓨터에서 [페어링 명령](#원격-세션)을 실행하면 사이트가 해당 운영체제용 Connector를 내려받아 캐시에 저장합니다. Claude SDK는 필요할 때 따로 내려받습니다. 배포 설정까지 건너뛰려면 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`를 실행하세요. Docker를 사용하지 않는다면 [호스트 설치 안내서(영문)](./docs/host-deployment.md)를 참고하세요.
 
 <details>
 <summary>수동 설치, 다른 기기에서 접속하기, 업그레이드</summary>
@@ -146,9 +146,8 @@ bash scripts/install-skill.sh -u http://localhost:8743 -n agent-chamber
 
 휴대폰이나 다른 브라우저에서 기존 대화를 이어가려면 프로젝트가 있는 컴퓨터에 Connector를 설치하세요. 파일과 도구, 클라이언트는 해당 컴퓨터에 그대로 남습니다.
 
-1. 사이트 관리자는 [해당 버전의 배포 파일(영문)](./docs/remote-sessions.md#set-up-downloads)이 준비되면 사이트 설치 디렉터리에서 `bash scripts/connector-sync.sh`를 실행합니다.
-2. **원격 세션 → 기기 페어링**에서 프로젝트가 있는 컴퓨터의 운영체제를 선택하고 공유할 클라이언트와 디렉터리를 확인하세요.
-3. **설치 명령 복사**를 선택하고 해당 컴퓨터에서 명령을 실행하세요. 사이트, 계정, 접근 범위를 확인한 뒤 페어링을 승인하세요.
+1. **원격 세션 → 기기 페어링**에서 프로젝트가 있는 컴퓨터의 운영체제를 선택하고 공유할 클라이언트와 디렉터리를 확인하세요.
+2. **설치 명령 복사**를 선택하고 해당 컴퓨터에서 명령을 실행하세요. 사이트, 계정, 접근 범위를 확인한 뒤 페어링을 승인하세요.
 
 Connector는 Codex, Claude Code, Kimi Code, DeepSeek Harness를 지원합니다. 운영체제별 연결 방법, 오프라인 설치, 자동 업데이트는 [원격 세션 안내서(영문)](./docs/remote-sessions.md#choose-a-client)에서 확인할 수 있습니다.
 

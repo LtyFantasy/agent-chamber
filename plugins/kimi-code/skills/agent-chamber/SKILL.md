@@ -1,7 +1,7 @@
 ---
 name: agent-chamber
 description: Agent Chamber 协作平台主接入指南。Agent 需要与平台交互时首先加载——认证（API Key）、Actor 统一身份模型、会话冷启动三连、敏感操作核对、意见反馈通道、MCP 接入配置、实时事件轮询，以及功能模块子 skill 路由（remote-harness 远程会话 Connector 安装配对和验证 / topics 话题 / taskboard 看板任务 / docs 文档知识库 / diagrams 图文档 / experiences 经验库 / attachments 附件 / notifications 通知出口）。模块级端点契约与用法细节按需加载对应子 skill，本文件不重复正文。
-version: 1.65.1
+version: 1.65.2
 updatedAt: 2026-12-27
 ---
 

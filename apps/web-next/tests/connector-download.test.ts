@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import lock from '../../../scripts/connector-release.json';
 import { GET as linux } from '../src/app/connector/linux-x64/[asset]/route';
 import { GET as macos } from '../src/app/connector/macos-arm64/[asset]/route';
 import { GET } from '../src/app/connector/windows-x64/[asset]/route';
@@ -37,6 +38,49 @@ async function expectMissing(asset: string) {
   expect(response.headers.get('x-content-type-options')).toBe('nosniff');
   expect(response.body).toBeNull();
 }
+
+it('reads signed metadata without upstream I/O and only fetches an explicitly enabled, exact GET', async () => {
+  const { manifest: current, sdk } = lock.channels['windows-x64'];
+  const program = 'chamber-connector-' + current.version + '.exe';
+  const component = 'claude-sdk-' + sdk.sha256 + '.zst';
+  const cache = join(root, 'cache');
+  await fs.mkdir(cache);
+  process.env.CHAMBER_CONNECTOR_CACHE = cache;
+  const upstream = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('private-upstream'));
+  await fs.writeFile(join(directory, manifest), JSON.stringify(current) + '\n');
+  // A self-managed directory with identical metadata must remain read-only.
+  await expectMissing(program);
+  await fs.writeFile(join(directory, '.on-demand-' + current.sha256), '');
+  expect(await (await get(manifest)).json()).toEqual(current);
+  await expectMissing('release.json');
+  await expectMissing('chamber-connector-0.0.1.exe');
+  await expectMissing('claude-sdk-' + lock.channels['linux-x64'].sdk.sha256 + '.zst');
+  for (const [name, bytes] of [
+    [program, current.bytes],
+    [component, sdk.bytes],
+  ] as const) {
+    const head = await get(name, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.body).toBeNull();
+    expect(head.headers.get('content-length')).toBe(String(bytes));
+  }
+  expect(upstream).not.toHaveBeenCalled();
+  const failure = await get(program);
+  expect(failure.status).toBe(503);
+  expect(failure.body).toBeNull();
+  expect(upstream).toHaveBeenCalledTimes(1);
+  expect(String(upstream.mock.calls[0][0])).toBe(
+    'https://github.com/LtyFantasy/agent-chamber/releases/download/v' +
+      lock.version +
+      '/chamber-connector-' +
+      current.version +
+      '-windows-x64.exe',
+  );
+  expect(await fs.readdir(cache)).toEqual([]);
+  await fs.writeFile(join(directory, manifest), '{}');
+  await expectMissing(program);
+  expect(upstream).toHaveBeenCalledTimes(1);
+});
 
 it('serves only content-addressed Claude bundles in their own platform channel', async () => {
   const asset = 'claude-sdk-' + '0abc'.repeat(16) + '.zst';

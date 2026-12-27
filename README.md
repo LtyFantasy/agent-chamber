@@ -102,12 +102,12 @@ On the computer that will host Chamber, install Git, Bash, Docker and Docker Com
 ```bash
 git clone https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
-CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh
+bash scripts/setup.sh
 ```
 
 The script creates `.env`, starts the services, applies database migrations and sets up the first administrator. Choose a password or save the generated one. You can leave the optional TypeSafe key blank. Sign in at [localhost:8742](http://localhost:8742).
 
-`CHAMBER_SKIP_CONNECTORS=1` skips the optional device downloads. You can [enable downloads later](#remote-sessions). For a setup without Docker, follow the [host installation guide](./docs/host-deployment.md).
+Setup downloads no Connector or SDK files. When a computer runs the [pairing command](#remote-sessions), the site fetches and caches its platform’s Connector. It fetches the Claude SDK separately when needed. To skip download setup entirely, use `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`. For a setup without Docker, see the [host installation guide](./docs/host-deployment.md).
 
 <details>
 <summary>Manual setup, network access and upgrades</summary>
@@ -148,9 +148,8 @@ bash scripts/install-skill.sh -u http://localhost:8743 -n agent-chamber
 
 To continue a supported conversation from another browser, install a Connector on the computer where the project lives. Your files, tools and client stay on that computer.
 
-1. On the site host, run `bash scripts/connector-sync.sh` from the installed release directory once the [matching release files](./docs/remote-sessions.md#set-up-downloads) are available.
-2. In **Remote Sessions → Pair device**, select the project computer’s operating system. Check which clients and folders it will share.
-3. Choose **Copy install command**, run it on that computer and confirm the site, account and scope before approving the pairing.
+1. In **Remote Sessions → Pair device**, select the project computer’s operating system. Check which clients and folders it will share.
+2. Choose **Copy install command**, run it on that computer and confirm the site, account and scope before approving the pairing.
 
 Connector supports Codex, Claude Code, Kimi Code and DeepSeek Harness. See the [remote sessions guide](./docs/remote-sessions.md#choose-a-client) for supported modes by platform, offline installation and updates.
 

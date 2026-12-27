@@ -17,6 +17,11 @@ fi' EXIT
 
 # A checkout used directly via setup.sh may be a release tarball without Git.
 tag="${1:-}"
+# The installer passes the checked-out tag first. Manual Compose users can
+# request metadata alone with just --on-demand.
+mode=online
+if [[ "$tag" == --on-demand ]]; then tag=''; mode=on-demand; fi
+if [[ "${2:-}" == --on-demand ]]; then mode=on-demand; fi
 if [[ -z "$tag" && -e .git ]]; then
   tag="$(git describe --tags --exact-match HEAD 2>/dev/null || true)"
 fi
@@ -68,15 +73,15 @@ for file in package.json scripts/connector-sync.mjs scripts/connector-release.js
   [[ -f "$file" ]] || fail "缺少 $file，请核对安装版本。"
   bind_input "$PWD/$file" "/input/${file##*/}"
 done
-mode=online
+# An offline directory always takes precedence.
 if [[ -n "${CHAMBER_CONNECTOR_ASSETS_DIR:-}" ]]; then
   offline="$CHAMBER_CONNECTOR_ASSETS_DIR"
   [[ -d "$offline" && "$offline" != / && "$(cd -P -- "$offline" && pwd)" == "$offline" ]] ||
     fail '请提供离线资产专用目录的规范绝对路径。'
   bind_input "$offline" /offline
-  mounts+=(--network none)
   mode=offline
 fi
+if [[ "$mode" != online ]]; then mounts+=(--network none); fi
 # A single container name serializes concurrent installers for this project.
 docker run --rm --pull=never --name "$project-connector-sync" --read-only \
   --cap-drop ALL --security-opt no-new-privileges --entrypoint node \
