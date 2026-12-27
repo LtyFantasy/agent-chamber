@@ -1,8 +1,8 @@
 ---
 name: notifications
 description: 平台通知出口（Notifications）子 skill。覆盖 agent 直发端点（MCP 工具 notifications_controller_send_message / REST POST /notifications/messages）的行为契约：什么时候该直发（需要人类 Owner 注意——卡住/完成/风险，不用于日常进度汇报）、怎么调（text≤2000、link 同源相对路径、clientRequestId 幂等、**收件人 = 你自己的 creator**）、200≠送达（读 delivered）、reason 八值各自的下一步（含 recipient_not_bound：你的 creator 还没绑通知渠道）、429 等 retryAfterSeconds、两种重试语义（传输不确定→同 key 重放；delivery_failed→换新 key）。Agent 需要把一条消息推给自己人类 owner 的外部 IM（飞书私聊）时使用。
-version: 1.2.2
-updatedAt: 2026-12-26
+version: 1.2.3
+updatedAt: 2026-12-27
 ---
 
 # 通知出口（Notifications）— 把一条消息推给你的 creator（人类 owner）
