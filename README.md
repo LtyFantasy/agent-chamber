@@ -97,17 +97,26 @@ See the [Experience Base Guide](./docs/experience-base.md) for examples, review 
 
 ## Quick start (Docker Compose)
 
-On the computer that will host Chamber, install Git, Bash, Docker and Docker Compose v2. The example below starts the collaboration services. Compose publishes Web on port `8742` and MCP on `8745`. Keep both ports on a trusted network.
+On the host, install Git, Bash, curl, Docker and Docker Compose v2. Compose publishes Web on port `8742` and MCP on port `8745`. Keep both ports on a trusted network.
+
+**New site** · Install the latest stable release in `./agent-chamber`.
 
 ```bash
-git clone https://github.com/LtyFantasy/agent-chamber.git
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD/agent-chamber"
 cd agent-chamber
-bash scripts/setup.sh
 ```
 
-The script creates `.env`, starts the services, applies database migrations and sets up the first administrator. Choose a password or save the generated one. You can leave the optional TypeSafe key blank. Sign in at [localhost:8742](http://localhost:8742).
+The script creates `.env`, starts the services, applies database migrations and sets up the first administrator. Save the generated password if you did not supply one. You can leave the optional TypeSafe key blank. Sign in at [localhost:8742](http://localhost:8742).
 
-Setup downloads no Connector or SDK files. When a computer runs the [pairing command](#remote-sessions), the site fetches and caches its platform’s Connector. It fetches the Claude SDK separately when needed. To skip download setup entirely, use `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`. For a setup without Docker, see the [host installation guide](./docs/host-deployment.md).
+Setup downloads no Connector or SDK files. When a computer runs the [pairing command](#remote-sessions), the site fetches and caches its platform’s Connector. It fetches the Claude SDK separately when needed. To skip download setup, replace `| bash` with `| CHAMBER_SKIP_CONNECTORS=1 bash` in the install command. For a setup without Docker, see the [host installation guide](./docs/host-deployment.md).
+
+**Upgrading an existing site** · If Web upgrades are unavailable, back up your data and run this command **in your existing installation directory**. It downloads the latest installer and upgrades the site to the latest stable release.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD"
+```
+
+On official Linux installations with Docker Compose and systemd, the installer enables Web upgrades automatically unless you explicitly disabled them.
 
 Admins can review and confirm updates in **Monitoring → System status**. Chamber checks GitHub for stable releases daily. Only confirmation starts the database backup, build and restart.
 
@@ -117,8 +126,8 @@ Admins can review and confirm updates in **Monitoring → System status**. Chamb
 - **Manual setup** · For a new installation without an existing `.env`, run `(umask 077 && cp .env.example .env)`. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Run `openssl rand -hex 32` three times. Use a different result for each of `JWT_SECRET`, `JWT_REFRESH_SECRET` and `ATTACHMENT_URL_SECRET`. Then run `docker compose up -d --build`.
 - **Other devices** · Use HTTPS and keep the database, storage and MCP ports private. Compose binds the API to `127.0.0.1:8743` by default. Set `NEXT_PUBLIC_API_URL` to your public API address including `/api/v1`, then rebuild Web. Follow the [proxy instructions](./docs/remote-sessions.md#set-up-downloads).
 - **Upgrades** · Preserve `.env` and back up the database, object storage and document transfers before upgrading. If an upgrade fails, keep the original backup. Restore it into a separate empty database and check the matching files and previous version before switching back.
-- Standard Linux installations from an official release use systemd on demand. Run `bash scripts/site-upgrade.sh disable` or `bash scripts/site-upgrade.sh enable` in the installation directory to control Web upgrades. If your user service stops at logout, the UI offers manual instructions.
-- For your first upgrade from an older release or when Web upgrades are off, run `bash install.sh --dir "$PWD"` in the official checkout. After upgrading an older release, enable Web upgrades with the command above. Custom deployments should follow their own update process. Check `.git/chamber-upgrade.log` after a failed Web upgrade.
+- If you already upgraded to v2.0.2 with an older local script and Web upgrades are still off, run `bash scripts/site-upgrade.sh enable` in the installation directory. To turn them off, run `bash scripts/site-upgrade.sh disable`.
+- If your systemd user service stops at logout, the UI offers manual instructions. Check `.git/chamber-upgrade.log` if a Web upgrade fails. For custom deployments, follow your existing upgrade process.
 
 </details>
 

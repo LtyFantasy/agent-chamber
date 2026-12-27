@@ -95,17 +95,26 @@ Chamber는 모델을 호스팅하거나 여러 에이전트를 자동으로 실�
 
 ## Docker Compose로 시작하기
 
-Chamber를 실행할 컴퓨터에 Git, Bash, Docker, Docker Compose v2를 설치하세요. 아래 명령을 실행하면 협업에 필요한 서비스가 시작됩니다. Compose가 웹 포트 `8742`와 MCP 포트 `8745`를 열기 때문에 신뢰할 수 있는 네트워크에서만 접근하도록 설정하세요.
+Chamber를 실행할 컴퓨터에 Git, Bash, curl, Docker, Docker Compose v2를 설치하세요. Compose가 웹 포트 `8742`와 MCP 포트 `8745`를 열기 때문에 신뢰할 수 있는 네트워크에서만 접근하도록 설정하세요.
+
+**새로 설치하기** · 최신 안정 버전을 `./agent-chamber`에 설치합니다.
 
 ```bash
-git clone https://github.com/LtyFantasy/agent-chamber.git
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD/agent-chamber"
 cd agent-chamber
-bash scripts/setup.sh
 ```
 
-스크립트가 `.env`를 만들고 서비스를 시작한 다음 데이터베이스 마이그레이션을 실행하고 첫 관리자 계정을 생성합니다. 안내에 따라 비밀번호를 설정하거나 자동 생성된 비밀번호를 저장하세요. TypeSafe 키는 입력하지 않아도 됩니다. 설정을 마치면 [localhost:8742](http://localhost:8742)에서 로그인하세요.
+스크립트가 `.env`를 만들고 서비스를 시작한 다음 데이터베이스 마이그레이션을 실행하고 첫 관리자 계정을 생성합니다. 비밀번호를 미리 지정하지 않았다면 자동으로 생성된 비밀번호를 저장하세요. TypeSafe 키는 입력하지 않아도 됩니다. 설정을 마치면 [localhost:8742](http://localhost:8742)에서 로그인하세요.
 
-사이트를 설치할 때는 Connector나 SDK를 다운로드하지 않습니다. 작업 컴퓨터에서 [페어링 명령](#원격-세션)을 실행하면 사이트가 해당 운영체제용 Connector를 내려받아 캐시에 저장합니다. Claude SDK는 필요할 때 따로 내려받습니다. 배포 설정까지 건너뛰려면 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`를 실행하세요. Docker를 사용하지 않는다면 [호스트 설치 안내서(영문)](./docs/host-deployment.md)를 참고하세요.
+사이트를 설치할 때는 Connector나 SDK를 다운로드하지 않습니다. 작업 컴퓨터에서 [페어링 명령](#원격-세션)을 실행하면 사이트가 해당 운영체제용 Connector를 내려받아 캐시에 저장합니다. Claude SDK는 필요할 때 따로 내려받습니다. 배포 설정을 건너뛰려면 설치 명령에서 `| bash`를 `| CHAMBER_SKIP_CONNECTORS=1 bash`로 바꾸세요. Docker를 사용하지 않는다면 [호스트 설치 안내서(영문)](./docs/host-deployment.md)를 참고하세요.
+
+**기존 사이트 업그레이드** · 웹에서 업그레이드할 수 없다면 데이터를 백업한 뒤 **기존 설치 디렉터리**에서 다음 명령을 실행하세요. 최신 설치 스크립트를 내려받아 사이트를 최신 안정 버전으로 업그레이드합니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD"
+```
+
+Docker Compose와 systemd를 사용하는 Linux 환경에서는 공식 스크립트로 설치하거나 업그레이드할 때 웹 업데이트가 자동으로 켜집니다. 직접 꺼 둔 경우에는 해당 설정이 유지됩니다.
 
 관리자는 **모니터링 → 시스템 상태**에서 변경 사항을 검토하고 업데이트를 승인할 수 있습니다. GitHub 정식 릴리스를 매일 확인하며, 관리자가 승인해야 데이터베이스 백업, 빌드 및 서비스 재시작이 진행됩니다.
 
@@ -115,8 +124,8 @@ bash scripts/setup.sh
 - **수동 설치** · 새로 설치할 때 `.env`가 아직 없다면 `(umask 077 && cp .env.example .env)`를 실행하고 `ADMIN_EMAIL`과 `ADMIN_PASSWORD`를 설정하세요. `openssl rand -hex 32`를 세 번 실행해 서로 다른 값을 `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ATTACHMENT_URL_SECRET`에 하나씩 넣고 `docker compose up -d --build`를 실행하세요.
 - **다른 기기에서 접속하기** · HTTPS를 사용하고 데이터베이스, 오브젝트 스토리지, MCP 포트는 외부에 공개하지 마세요. Compose는 기본적으로 API를 `127.0.0.1:8743`에 바인딩합니다. `NEXT_PUBLIC_API_URL`에 `/api/v1`까지 포함한 외부 API 주소를 지정하고 웹 앱을 다시 빌드하세요. [프록시 설정(영문)](./docs/remote-sessions.md#set-up-downloads)도 확인하세요.
 - **업그레이드** · 기존 `.env`를 보관하고 데이터베이스, 오브젝트 스토리지, 문서 전송 디렉터리를 미리 백업하세요. 복구할 때는 첫 업그레이드 시도 전의 백업을 별도의 빈 데이터베이스에 복원하세요. 관련 파일과 이전 버전이 정상적으로 동작하는지 확인한 뒤 전환하세요.
-- 공식 릴리스를 Linux에 표준 방식으로 설치하면 필요할 때 systemd가 업데이트를 실행합니다. 설치 디렉터리에서 `bash scripts/site-upgrade.sh disable`로 끄거나 `bash scripts/site-upgrade.sh enable`로 켤 수 있습니다. 로그아웃 시 사용자 서비스가 중지되면 수동 업데이트 안내가 표시됩니다.
-- 이전 버전에서 처음 업그레이드하거나 웹 업데이트가 꺼져 있으면 공식 설치 디렉터리에서 `bash install.sh --dir "$PWD"`를 실행하세요. 이전 버전에서 업그레이드한 후 위의 명령으로 웹 업데이트를 켤 수 있습니다. 사용자 지정 배포는 기존 절차를 따르세요. 웹 업데이트 실패 시 `.git/chamber-upgrade.log`를 확인하세요.
+- 이전 버전의 로컬 스크립트로 이미 v2.0.2로 업그레이드했는데 웹 업데이트가 꺼져 있다면 설치 디렉터리에서 `bash scripts/site-upgrade.sh enable`을 실행하세요. 끄려면 `bash scripts/site-upgrade.sh disable`을 실행하세요.
+- 로그아웃할 때 systemd 사용자 서비스가 중지되면 화면에 수동 업데이트 방법이 표시됩니다. 웹 업데이트에 실패하면 `.git/chamber-upgrade.log`를 확인하세요. 사용자 지정 배포는 기존 업그레이드 절차를 따르세요.
 
 </details>
 

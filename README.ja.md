@@ -95,17 +95,26 @@ Web 画面は日本語、英語、簡体字中国語、韓国語に対応して�
 
 ## Docker Compose で起動
 
-Chamber を動かすマシンに Git、Bash、Docker、Docker Compose v2 を用意します。次の手順で共同作業に必要なサービスが起動します。Compose は Web 用の `8742` 番ポートと MCP 用の `8745` 番ポートを公開します。アクセスは信頼できるネットワークに制限してください。
+Chamber を動かすマシンに Git、Bash、curl、Docker、Docker Compose v2 を用意します。Compose は Web 用の `8742` 番ポートと MCP 用の `8745` 番ポートを公開します。アクセスは信頼できるネットワークに制限してください。
+
+**新規インストール** · 最新の安定版を `./agent-chamber` にインストールします。
 
 ```bash
-git clone https://github.com/LtyFantasy/agent-chamber.git
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD/agent-chamber"
 cd agent-chamber
-bash scripts/setup.sh
 ```
 
-スクリプトが `.env` を作成し、各サービスを起動して、データベースのマイグレーションと初期管理者の作成を行います。画面の指示に従ってパスワードを設定するか、自動生成されたパスワードを控えます。任意の TypeSafe キーは空欄でも構いません。設定が終わったら [localhost:8742](http://localhost:8742) にログインします。
+スクリプトが `.env` を作成し、各サービスを起動して、データベースのマイグレーションと初期管理者の作成を行います。パスワードを事前に指定していない場合は、自動生成されたパスワードを控えてください。任意の TypeSafe キーは空欄でも構いません。設定が終わったら [localhost:8742](http://localhost:8742) にログインします。
 
-サイトのセットアップ時に Connector や SDK はダウンロードされません。作業用のマシンで[ペアリングコマンド](#リモートセッション)を実行すると、サイトがその OS 用の Connector を取得してキャッシュします。Claude SDK は必要なときに個別に取得します。配信設定も省略する場合は `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh` を実行してください。Docker を使わない場合は[ホストへのインストール手順（英語）](./docs/host-deployment.md)をご覧ください。
+サイトのセットアップ時に Connector や SDK はダウンロードされません。作業用のマシンで[ペアリングコマンド](#リモートセッション)を実行すると、サイトがその OS 用の Connector を取得してキャッシュします。Claude SDK は必要なときに個別に取得します。配信設定を省略する場合は、インストールコマンドの `| bash` を `| CHAMBER_SKIP_CONNECTORS=1 bash` に置き換えてください。Docker を使わない場合は[ホストへのインストール手順（英語）](./docs/host-deployment.md)をご覧ください。
+
+**既存サイトの更新** · Web から更新できない場合は、データをバックアップしてから、**既存のインストール先ディレクトリ**で次のコマンドを実行してください。最新のインストーラーを取得し、サイトを最新の安定版に更新します。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD"
+```
+
+Docker Compose と systemd が使える Linux 環境では、公式スクリプトでのインストール時や更新時に Web 更新が自動的に有効になります。手動で無効にした場合は、その設定が維持されます。
 
 管理者は **モニタリング → 稼働状況** で変更内容を確認し、更新を実行できます。GitHub の正式版を毎日確認し、管理者が承認したときだけデータベースのバックアップ、ビルド、再起動を行います。
 
@@ -115,8 +124,8 @@ bash scripts/setup.sh
 - **手動インストール** · 新規インストールで `.env` がまだない場合は、`(umask 077 && cp .env.example .env)` を実行し、`ADMIN_EMAIL` と `ADMIN_PASSWORD` を設定します。`openssl rand -hex 32` を 3 回実行し、`JWT_SECRET`、`JWT_REFRESH_SECRET`、`ATTACHMENT_URL_SECRET` にそれぞれ異なる値を設定してから、`docker compose up -d --build` を実行します。
 - **別の端末から接続** · HTTPS を使用し、データベース、オブジェクトストレージ、MCP のポートは外部に公開しないでください。Compose の既定の API バインド先は `127.0.0.1:8743` です。`NEXT_PUBLIC_API_URL` に `/api/v1` まで含めた公開 API の URL を設定し、Web を再ビルドします。[プロキシの設定（英語）](./docs/remote-sessions.md#set-up-downloads)も確認してください。
 - **アップグレード** · `.env` を保持し、データベース、オブジェクトストレージ、ドキュメント転送用ディレクトリを事前にバックアップします。復旧時は最初の更新前のバックアップを別の空のデータベースに復元し、対応するファイルと旧バージョンの動作を確認してから切り替えます。
-- 公式リリースを Linux に標準インストールすると、必要に応じて systemd が更新処理を起動します。インストール先で `bash scripts/site-upgrade.sh disable` を実行すると無効になり、`bash scripts/site-upgrade.sh enable` で有効に戻せます。ログアウト時にユーザーサービスが停止した場合は、手動更新の案内が表示されます。
-- 旧版からの初回更新時や Web 更新が無効な場合は、公式リポジトリのインストール先で `bash install.sh --dir "$PWD"` を実行します。旧版の更新後は上記のコマンドで Web 更新を有効にできます。独自構成では従来の手順で更新してください。Web 更新に失敗した場合は `.git/chamber-upgrade.log` を確認してください。
+- 旧版のローカルスクリプトで v2.0.2 に更新済みで、Web 更新がまだ無効な場合は、インストール先で `bash scripts/site-upgrade.sh enable` を実行してください。無効にするには `bash scripts/site-upgrade.sh disable` を実行します。
+- ログアウト時に systemd のユーザーサービスが停止すると、画面に手動更新の手順が表示されます。Web 更新に失敗した場合は `.git/chamber-upgrade.log` を確認してください。独自構成では従来の手順で更新してください。
 
 </details>
 

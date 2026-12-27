@@ -97,17 +97,26 @@ Chamber 不托管大模型，也不会自动调度一群 Agent 替你执行任�
 
 ## 快速开始（Docker Compose）
 
-在准备部署 Chamber 的电脑上安装 Git、Bash、Docker 和 Docker Compose v2。以下命令先启动协作服务。Compose 默认对外映射网页端口 `8742` 和 MCP 端口 `8745`，请将访问范围限制在可信网络内。
+在部署 Chamber 的电脑上安装 Git、Bash、curl、Docker 和 Docker Compose v2。Compose 默认对外映射网页端口 `8742` 和 MCP 端口 `8745`，请将访问范围限制在可信网络内。
+
+**全新安装** · 将最新正式版安装到 `./agent-chamber`。
 
 ```bash
-git clone https://github.com/LtyFantasy/agent-chamber.git
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD/agent-chamber"
 cd agent-chamber
-bash scripts/setup.sh
 ```
 
-脚本会生成 `.env`、启动服务、执行数据库迁移并创建首个管理员。按提示设置密码或记下自动生成的密码。可选的 TypeSafe 密钥可以留空。完成后打开 [localhost:8742](http://localhost:8742) 登录。
+脚本会生成 `.env`、启动服务、执行数据库迁移并创建首个管理员。如果没有预设密码，请记下自动生成的密码。可选的 TypeSafe 密钥可以留空。完成后打开 [localhost:8742](http://localhost:8742) 登录。
 
-安装站点时不会下载 Connector 或 SDK。工作电脑运行[配对命令](#远程会话)时，站点才会下载并缓存对应平台的 Connector。Claude SDK 按需单独获取。若要跳过分发配置，可用 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`。也可以[直接装在宿主机上](./docs/host-deployment.zh-CN.md)。
+安装站点时不会下载 Connector 或 SDK。工作电脑运行[配对命令](#远程会话)时，站点才会下载并缓存对应平台的 Connector。Claude SDK 按需单独获取。如需跳过分发配置，把安装命令中的 `| bash` 换成 `| CHAMBER_SKIP_CONNECTORS=1 bash`。也可以[直接装在宿主机上](./docs/host-deployment.zh-CN.md)。
+
+**已有站点升级** · 如果还不能在 Web 端升级，请先备份数据，再进入**原安装目录**执行以下命令。它会获取新版安装脚本，将站点升级到最新正式版。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/LtyFantasy/agent-chamber/main/install.sh | bash -s -- --dir "$PWD"
+```
+
+通过官方脚本在 Linux 上安装或升级时，只要 Docker Compose 和 systemd 可用，脚本就会自动启用 Web 升级。手动关闭过的站点会保留原设置。
 
 管理员可在 **运维监控 → 运行状态** 查看新版说明并确认升级。站点每天检查一次 GitHub 正式版，只有确认后才会备份数据库、构建并重启服务。
 
@@ -117,8 +126,8 @@ bash scripts/setup.sh
 - **手动安装** · 全新安装且还没有 `.env` 时，执行 `(umask 077 && cp .env.example .env)`，设置 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD`。执行三次 `openssl rand -hex 32`，把三个不同的结果分别填入 `JWT_SECRET`、`JWT_REFRESH_SECRET` 和 `ATTACHMENT_URL_SECRET`，再执行 `docker compose up -d --build`。
 - **跨设备访问** · 使用 HTTPS，数据库、对象存储和 MCP 端口保留在内网。Compose 默认把 API 绑定在 `127.0.0.1:8743`。将 `NEXT_PUBLIC_API_URL` 设为带 `/api/v1` 的对外 API 地址，再重新构建 Web。详见[反向代理配置](./docs/remote-sessions.zh-CN.md#配置安装包下载)。
 - **升级** · 保留原有 `.env`，提前备份数据库、对象存储和文档传输目录。如果升级中断，保留第一次升级前的备份。需要回退时，先恢复到独立空库，核对配套文件和旧版服务后再切换。
-- 官方正式版的标准 Linux 安装使用 systemd 按需运行升级脚本。可在安装目录用 `bash scripts/site-upgrade.sh disable` 关闭，用 `bash scripts/site-upgrade.sh enable` 开启。普通用户的 systemd 若在登出后停止，网页会提供手动指引。
-- 从旧版首次升级或未启用一键升级时，在官方安装目录运行 `bash install.sh --dir "$PWD"`。旧版升级完成后可用上面的命令开启。自定义部署请按原部署流程更新。Web 升级失败时查看 `.git/chamber-upgrade.log`。
+- 如果已用旧版本地脚本升到 v2.0.2，且 Web 升级仍未启用，可在安装目录运行 `bash scripts/site-upgrade.sh enable`。如需关闭，运行 `bash scripts/site-upgrade.sh disable`。
+- 如果 systemd 用户服务在登出后停止，网页会提供手动升级指引。Web 升级失败时查看 `.git/chamber-upgrade.log`。自定义部署请沿用原有升级流程。
 
 </details>
 
