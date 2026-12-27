@@ -13,6 +13,7 @@
  *            搜索不使用 URL focus 参数、autoFocus 或 storage。仅桌面导航宽度偏好持久化。
  *            侧栏独立滚动，深链只露出当前项，不抢焦点。手机抽屉保持完整菜单。
  * [关联代码] src/components/shell-search-context.ts — 最小注册合同；
+ *           SiteUpdateProvider.tsx — 管理员站点更新提醒（前端架构「Web Next Ops」）；
  *           src/scenes/search/SearchScene.tsx — 全局搜索框；tests/shell.test.tsx — 键盘边界。
  * [修改检查]
  *   □ 已读权威文档，确认修改符合设计意图
@@ -40,6 +41,7 @@ import { cn } from '../utils/cn';
 import { useMediaQuery } from '../lib/use-media-query';
 import { useAuth } from './auth/AuthProvider';
 import { ExperienceReviewBadge } from './ExperienceReviewBadge';
+import { SiteUpdateProvider, useSiteUpdate } from './SiteUpdateProvider';
 import {
   SHELL_SEARCH_NAVIGATE_EVENT,
   ShellSearchInputContext,
@@ -70,6 +72,7 @@ function Navigation({
 }) {
   const tr = useUiText();
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
+  const reminder = useSiteUpdate()?.reminder;
   const flyout = useRef<HTMLDivElement>(null);
 
   // Keep the label outside the scrolling clip but next to its link in Tab order.
@@ -115,6 +118,8 @@ function Navigation({
         const active = activeItem(pathname, item.href);
         const show = collapsed && anchor?.dataset.destination === item.href;
         const reviews = badgeEnabled && item.href === '/experiences';
+        const update =
+          item.href === '/ops' && reminder ? tr('siteUpdate.newer', { version: reminder }) : null;
         return (
           <div
             key={item.href}
@@ -141,6 +146,7 @@ function Navigation({
               href={item.href}
               aria-current={active ? 'page' : undefined}
               onClick={onNavigate}
+              title={update ?? undefined}
               className={cn(
                 'group relative flex items-center gap-3 min-h-11 lg:flex-1 text-left cursor-pointer transition-colors',
                 collapsed ? 'justify-center' : 'pl-3 pr-1 py-2 lg:py-1.5',
@@ -179,6 +185,16 @@ function Navigation({
               >
                 {tr(item.labelKey)}
               </span>
+              {update && (
+                <span
+                  className={cn(
+                    'size-2 shrink-0 rounded-full bg-teal',
+                    collapsed ? 'absolute left-1/2 top-1/2 ml-2 -mt-3' : 'relative ml-auto mr-3',
+                  )}
+                >
+                  <span className="sr-only">{update}</span>
+                </span>
+              )}
             </Link>
             {/* The gap is part of the hover target. Keep the badge mounted across width changes. */}
             {(show || reviews) && (
@@ -198,6 +214,11 @@ function Navigation({
                   {show && (
                     <span aria-hidden="true" className="pr-2 py-1.5 text-body-small text-ink">
                       {tr(item.labelKey)}
+                    </span>
+                  )}
+                  {show && update && (
+                    <span aria-hidden="true" className="pr-2 text-caption text-teal-d">
+                      {update}
                     </span>
                   )}
                   {reviews && <ExperienceReviewBadge inline={collapsed} />}
@@ -336,163 +357,168 @@ export default function Shell({ children }: { children: ReactNode }) {
 
   return (
     <ShellSearchInputContext.Provider value={registerSearchInput}>
-      <div className="group/shell relative h-dvh flex flex-col overflow-hidden">
-        <Background />
-        <div
-          className="pointer-events-none fixed inset-0 z-[1] grid-bg opacity-60"
-          style={{
-            maskImage:
-              'radial-gradient(ellipse at center, var(--color-pure-black) 20%, transparent 75%)',
-          }}
-        />
-        <header className="relative z-20 h-header flex group-has-[[data-remote-detail]]/shell:hidden items-center gap-3 px-4 max-[380px]:gap-1 max-[380px]:px-2 sm:px-6 lg:px-8 shrink-0">
-          <svg
-            className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-            aria-hidden="true"
-          >
-            <line x1="1%" x2="42%" y1="66" y2="66" stroke="var(--color-header-line)" />
-            <line x1="42%" x2="43%" y1="66" y2="61" stroke="var(--color-header-line)" />
-            <line x1="43%" x2="98.6%" y1="61" y2="61" stroke="var(--color-header-line)" />
-            <line x1="98.6%" x2="99.2%" y1="61" y2="55" stroke="var(--color-header-line)" />
-            <line x1="1%" x2="12%" y1="66" y2="66" stroke="var(--color-teal)" strokeWidth="1.5" />
-          </svg>
-          <button
-            type="button"
-            aria-label={tr('components.openNavigation')}
-            aria-expanded={drawerOpen}
-            aria-controls="mobile-navigation"
-            onClick={() => setDrawerOpen(true)}
-            className="lg:hidden relative w-11 h-11 shrink-0 grid place-items-center border border-line text-ink2"
-          >
-            <Icon name="menu" size={18} />
-          </button>
-          <Link
-            href="/"
-            className="relative flex items-center gap-3 max-[380px]:gap-1 text-ink min-w-0"
-            aria-label={tr('components.brandOverview')}
-          >
-            <Logo size={38} animated />
-            <span className="w-px h-5 bg-ink/40 hidden sm:block" />
-            <span className="font-display tracking-brand text-step-15 font-normal max-sm:tracking-wider max-sm:text-step-12 max-[430px]:sr-only">
-              AGENT CHAMBER
-            </span>
-          </Link>
-          <div className="ml-auto relative flex shrink-0 items-center gap-2 max-[380px]:gap-0 sm:gap-3">
-            <Link
-              href="/search"
-              aria-label={tr('components.openSearch')}
-              aria-keyshortcuts="Control+K Meta+K"
-              title={tr('components.searchShortcut')}
-              className={iconButtonClassName('hidden sm:grid')}
-            >
-              <Icon name="search" size={15} />
-            </Link>
-            <LanguageSelect />
-            <ThemeSwitcher />
-            {user && (
-              <span className="hidden md:flex items-center gap-2 border-l border-line pl-3">
-                <Avatar identity={{ id: user.id, name: user.name, kind: 'human' }} size={30} />
-                <span className="max-w-32 truncate text-body-small text-ink2">{user.name}</span>
-              </span>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="whitespace-nowrap max-[380px]:[&>span]:px-2"
-              loading={loggingOut}
-              loadingLabel={tr('components.signingOut')}
-              data-chamber-logout=""
-              onClick={onLogout}
-              aria-label={tr('common.signOutLabel')}
-            >
-              {tr('components.signOut')}
-            </Button>
-          </div>
-        </header>
-        <div className="relative z-10 flex flex-1 min-h-0">
+      <SiteUpdateProvider>
+        <div className="group/shell relative h-dvh flex flex-col overflow-hidden">
+          <Background />
           <div
-            className={cn(
-              'relative z-10 hidden min-h-0 shrink-0 flex-col lg:flex',
-              collapsed ? 'w-20' : 'w-sidebar',
-            )}
-          >
-            <div
+            className="pointer-events-none fixed inset-0 z-[1] grid-bg opacity-60"
+            style={{
+              maskImage:
+                'radial-gradient(ellipse at center, var(--color-pure-black) 20%, transparent 75%)',
+            }}
+          />
+          <header className="relative z-20 h-header flex group-has-[[data-remote-detail]]/shell:hidden items-center gap-3 px-4 max-[380px]:gap-1 max-[380px]:px-2 sm:px-6 lg:px-8 shrink-0">
+            <svg
+              className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
               aria-hidden="true"
-              className="pointer-events-none absolute right-0 top-10 bottom-6 w-px bg-line"
-            />
-            {/* Rows share the available height (44–64px). Only the list scrolls on short screens. */}
-            <aside
-              ref={sidebar}
-              id="desktop-navigation"
-              aria-label={tr('components.workspaceSidebar')}
+            >
+              <line x1="1%" x2="42%" y1="66" y2="66" stroke="var(--color-header-line)" />
+              <line x1="42%" x2="43%" y1="66" y2="61" stroke="var(--color-header-line)" />
+              <line x1="43%" x2="98.6%" y1="61" y2="61" stroke="var(--color-header-line)" />
+              <line x1="98.6%" x2="99.2%" y1="61" y2="55" stroke="var(--color-header-line)" />
+              <line x1="1%" x2="12%" y1="66" y2="66" stroke="var(--color-teal)" strokeWidth="1.5" />
+            </svg>
+            <button
+              type="button"
+              aria-label={tr('components.openNavigation')}
+              aria-expanded={drawerOpen}
+              aria-controls="mobile-navigation"
+              onClick={() => setDrawerOpen(true)}
+              className="lg:hidden relative w-11 h-11 shrink-0 grid place-items-center border border-line text-ink2"
+            >
+              <Icon name="menu" size={18} />
+            </button>
+            <Link
+              href="/"
+              className="relative flex items-center gap-3 max-[380px]:gap-1 text-ink min-w-0"
+              aria-label={tr('components.brandOverview')}
+            >
+              <Logo size={38} animated />
+              <span className="w-px h-5 bg-ink/40 hidden sm:block" />
+              <span className="font-display tracking-brand text-step-15 font-normal max-sm:tracking-wider max-sm:text-step-12 max-[430px]:sr-only">
+                AGENT CHAMBER
+              </span>
+            </Link>
+            <div className="ml-auto relative flex shrink-0 items-center gap-2 max-[380px]:gap-0 sm:gap-3">
+              <Link
+                href="/search"
+                aria-label={tr('components.openSearch')}
+                aria-keyshortcuts="Control+K Meta+K"
+                title={tr('components.searchShortcut')}
+                className={iconButtonClassName('hidden sm:grid')}
+              >
+                <Icon name="search" size={15} />
+              </Link>
+              <LanguageSelect />
+              <ThemeSwitcher />
+              {user && (
+                <span className="hidden md:flex items-center gap-2 border-l border-line pl-3">
+                  <Avatar identity={{ id: user.id, name: user.name, kind: 'human' }} size={30} />
+                  <span className="max-w-32 truncate text-body-small text-ink2">{user.name}</span>
+                </span>
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="whitespace-nowrap max-[380px]:[&>span]:px-2"
+                loading={loggingOut}
+                loadingLabel={tr('components.signingOut')}
+                data-chamber-logout=""
+                onClick={onLogout}
+                aria-label={tr('common.signOutLabel')}
+              >
+                {tr('components.signOut')}
+              </Button>
+            </div>
+          </header>
+          <div className="relative z-10 flex flex-1 min-h-0">
+            <div
               className={cn(
-                'flex min-h-0 w-full flex-1 flex-col overflow-y-auto overscroll-y-contain scroll-py-2 pt-5 pb-2 [@media(max-height:48rem)]:pt-2',
-                collapsed ? 'px-3' : 'pl-4 pr-3',
+                'relative z-10 hidden min-h-0 shrink-0 flex-col lg:flex',
+                collapsed ? 'w-20' : 'w-sidebar',
               )}
             >
-              <Navigation
-                pathname={pathname}
-                badgeEnabled={desktopNavigation}
-                collapsed={collapsed}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute right-0 top-10 bottom-6 w-px bg-line"
               />
-            </aside>
-            <div
-              className={cn('shrink-0 border-t border-line py-2', collapsed ? 'mx-3' : 'ml-4 mr-3')}
-            >
-              <button
-                type="button"
-                aria-expanded={!collapsed}
-                aria-controls="desktop-navigation"
-                aria-label={
-                  collapsed
-                    ? tr('components.expandNavigation')
-                    : tr('components.collapseNavigation')
-                }
-                title={
-                  collapsed
-                    ? tr('components.expandNavigation')
-                    : tr('components.collapseNavigation')
-                }
-                onClick={toggleNavigation}
+              {/* Rows share the available height (44–64px). Only the list scrolls on short screens. */}
+              <aside
+                ref={sidebar}
+                id="desktop-navigation"
+                aria-label={tr('components.workspaceSidebar')}
                 className={cn(
-                  'flex w-full min-h-11 items-center gap-4 text-caption tracking-wider text-ink2 transition-colors hover:bg-teal/5 hover:text-teal-d cursor-pointer',
-                  collapsed ? 'justify-center' : 'pl-4',
+                  'flex min-h-0 w-full flex-1 flex-col overflow-y-auto overscroll-y-contain scroll-py-2 pt-5 pb-2 [@media(max-height:48rem)]:pt-2',
+                  collapsed ? 'px-3' : 'pl-4 pr-3',
                 )}
               >
-                <Icon name={collapsed ? 'arrow' : 'back'} size={19} />
-                {!collapsed && tr('components.collapseNavigation')}
-              </button>
+                <Navigation
+                  pathname={pathname}
+                  badgeEnabled={desktopNavigation}
+                  collapsed={collapsed}
+                />
+              </aside>
+              <div
+                className={cn(
+                  'shrink-0 border-t border-line py-2',
+                  collapsed ? 'mx-3' : 'ml-4 mr-3',
+                )}
+              >
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  aria-controls="desktop-navigation"
+                  aria-label={
+                    collapsed
+                      ? tr('components.expandNavigation')
+                      : tr('components.collapseNavigation')
+                  }
+                  title={
+                    collapsed
+                      ? tr('components.expandNavigation')
+                      : tr('components.collapseNavigation')
+                  }
+                  onClick={toggleNavigation}
+                  className={cn(
+                    'flex w-full min-h-11 items-center gap-4 text-caption tracking-wider text-ink2 transition-colors hover:bg-teal/5 hover:text-teal-d cursor-pointer',
+                    collapsed ? 'justify-center' : 'pl-4',
+                  )}
+                >
+                  <Icon name={collapsed ? 'arrow' : 'back'} size={19} />
+                  {!collapsed && tr('components.collapseNavigation')}
+                </button>
+              </div>
             </div>
+            <main
+              id="main-content"
+              className={cn(
+                'relative flex-1 min-w-0 overflow-y-auto overflow-x-hidden has-[[data-remote-detail]]:overflow-hidden',
+                !remote && !activeItem(pathname, '/docs') && 'scan-overlay',
+              )}
+            >
+              <div aria-live="polite" className="sr-only">
+                {tr('components.currentPage', { value: pageName })}
+              </div>
+              <div className="px-4 sm:px-6 xl:px-10 py-6 sm:py-8 min-h-full max-w-panel mx-auto has-[[data-remote-detail]]:p-0">
+                {children}
+              </div>
+            </main>
           </div>
-          <main
-            id="main-content"
-            className={cn(
-              'relative flex-1 min-w-0 overflow-y-auto overflow-x-hidden has-[[data-remote-detail]]:overflow-hidden',
-              !remote && !activeItem(pathname, '/docs') && 'scan-overlay',
-            )}
+          <Drawer
+            open={drawerOpen}
+            onClose={() => setDrawerOpen(false)}
+            title={tr('components.mainNavigation')}
           >
-            <div aria-live="polite" className="sr-only">
-              {tr('components.currentPage', { value: pageName })}
+            <div id="mobile-navigation">
+              <Navigation
+                pathname={pathname}
+                onNavigate={() => setDrawerOpen(false)}
+                badgeEnabled={!desktopNavigation}
+              />
             </div>
-            <div className="px-4 sm:px-6 xl:px-10 py-6 sm:py-8 min-h-full max-w-panel mx-auto has-[[data-remote-detail]]:p-0">
-              {children}
-            </div>
-          </main>
+          </Drawer>
         </div>
-        <Drawer
-          open={drawerOpen}
-          onClose={() => setDrawerOpen(false)}
-          title={tr('components.mainNavigation')}
-        >
-          <div id="mobile-navigation">
-            <Navigation
-              pathname={pathname}
-              onNavigate={() => setDrawerOpen(false)}
-              badgeEnabled={!desktopNavigation}
-            />
-          </div>
-        </Drawer>
-      </div>
+      </SiteUpdateProvider>
     </ShellSearchInputContext.Provider>
   );
 }

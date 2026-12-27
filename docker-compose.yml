@@ -190,6 +190,8 @@ services:
       NOTIFY_SYSTEM_ALERT_MAX_PER_HOUR: ${NOTIFY_SYSTEM_ALERT_MAX_PER_HOUR:-}
     volumes:
       - doc_transfer_data:/var/lib/agent-chamber/doc-transfers
+      # Only the host's site-upgrade socket. Empty on manual installs. Never mount Docker or the checkout.
+      - ./.chamber-upgrade:/run/chamber-upgrade:ro
       - "${CHAMBER_CONNECTOR_DIR:-connector_releases}:/srv/chamber/connector:ro"
       - "${CHAMBER_LINUX_CONNECTOR_DIR:-connector_linux_releases}:/srv/chamber/linux-x64:ro"
       - "${CHAMBER_MACOS_CONNECTOR_DIR:-connector_macos_releases}:/srv/chamber/macos-arm64:ro"

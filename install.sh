@@ -177,7 +177,7 @@ docker compose version >/dev/null 2>&1 || fail "未找到 docker compose（v2）
 # 无正式版时 API 返回 404 → 优雅报错（脚本随首个正式版发布后可用）。
 latest_stable_tag() {
   local resp
-  resp="$(curl -fsSL "$GH_API")" || fail "获取最新正式版失败：当前可能尚无正式 Release（HTTP 错误）。请稍后重试或到 GitHub 仓库页面确认。"
+  resp="$(curl -fsSL --max-time 30 "$GH_API")" || fail "获取最新正式版失败：当前可能尚无正式 Release（HTTP 错误）。请稍后重试或到 GitHub 仓库页面确认。"
   # 不依赖 jq：tag_name 是响应顶层固定字段，grep/sed 提取
   local tag
   tag="$(printf '%s' "$resp" | grep -m1 '"tag_name"' | sed 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/')"
@@ -227,6 +227,18 @@ fi
 # =============================================================================
 cd "$INSTALL_DIR"
 
+# Web 请求由 scripts/site-upgrade.sh 持锁并传入已确认的源版本。手动更新也参与同一个互斥。
+WEB_FROM="${CHAMBER_WEB_UPGRADE_FROM:-}"
+if [[ -z "$WEB_FROM" && "$DRY_RUN" != 1 ]] && command -v flock >/dev/null; then
+  exec 9>.git/chamber-upgrade.lock
+  flock -n 9 || fail "另一个升级正在进行中"
+fi
+web_stage() {
+  [[ -n "$WEB_FROM" ]] || return 0
+  printf '%s %s\n' "$1" "${TARGET_TAG#v}" > .git/chamber-upgrade.state.tmp
+  mv -f .git/chamber-upgrade.state.tmp .git/chamber-upgrade.state
+}
+
 # AGENT-CODE-HOOK | docs/integrations/oss-dual-repo.md §7 — 源码 tag 不能证明更新完成。
 # 3.1 当前源码版本。运行版本另从 backend 确认。
 CURRENT_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
@@ -257,8 +269,16 @@ backend_ready() {
         const { status, version } = await r.json();
         if (!r.ok || status !== "ok" || version !== process.argv[1]) process.exit(1);
       }).catch(() => process.exit(1));
-  ' "$(strip_v "$TARGET_TAG")" >/dev/null 2>&1
+  ' "$(strip_v "${1:-$TARGET_TAG}")" >/dev/null 2>&1
 }
+
+if [[ -n "$WEB_FROM" ]]; then
+  # 独立核对三项：请求对应本站正在运行的版本、只前进、用户确认的仍是最新正式标签。
+  backend_ready "$WEB_FROM" || fail "运行版本已经变化，请刷新页面"
+  [[ "$(printf '%s\n%s\n' "$WEB_FROM" "${TARGET_TAG#v}" | sort -V | head -n1)" == "$WEB_FROM" &&
+     "$WEB_FROM" != "${TARGET_TAG#v}" ]] || fail "仅允许升级到更高的正式版本"
+  [[ "$TARGET_TAG" == "$(latest_stable_tag)" ]] || fail "最新正式版本已变化，请重新检查"
+fi
 
 # 3.2 检出 tag 后构建可能中断，只有运行版本也匹配才能跳过重建。
 if [[ "$CURRENT_TAG" == "$TARGET_TAG" ]]; then
@@ -283,6 +303,7 @@ fi
 # 3.4 数据库备份（生产 DB 安全第一：升级前必须 pg_dump）
 #     postgres 未运行时先单独拉起等 healthy，否则 exec 直接失败
 info "升级前备份数据库..."
+web_stage backup
 DB_USER="$(grep '^DB_USERNAME=' .env 2>/dev/null | head -n1 | cut -d= -f2- || true)"; DB_USER="${DB_USER:-chamber}"
 DB_NAME="$(grep '^DB_DATABASE=' .env 2>/dev/null | head -n1 | cut -d= -f2- || true)"; DB_NAME="${DB_NAME:-agent_chamber}"
 if ! docker compose ps --status running postgres 2>/dev/null | grep -q postgres; then
@@ -313,7 +334,7 @@ fi
 # 3.5 拉取并切换到目标 tag（浅克隆下必须显式 fetch tag）
 if [[ "$CURRENT_TAG" != "$TARGET_TAG" ]]; then
   run git fetch --depth 1 origin tag "$TARGET_TAG"
-  run git checkout "$TARGET_TAG"
+  run git checkout --detach "refs/tags/$TARGET_TAG"
 fi
 
 # 3.6 .env 漂移检查：新版 .env.example 新增的 key 若 .env 缺失则警告（不自动改用户配置）
@@ -325,6 +346,10 @@ fi
 
 # 3.7 重建并重启（migrations 由 backend 启动时自动执行，失败自动 crash 重启最多 5 次）
 info "重建并重启容器（数据库 migrations 将自动执行）..."
+web_stage building
+if [[ -z "$WEB_FROM" && "$DRY_RUN" != 1 && -f scripts/site-upgrade.sh ]]; then
+  bash scripts/site-upgrade.sh auto || warn "Web 一键升级未启用，仍可手动更新"
+fi
 configure_build_sources "$PWD"
 run docker compose up -d --build || {
   rc=$?
@@ -334,6 +359,7 @@ run docker compose up -d --build || {
 
 # 3.8 与同版快路径使用相同的运行版本判据。
 info "等待 backend 健康检查及运行版本 $TARGET_TAG"
+web_stage verifying
 HEALTHY=0
 if [[ "$DRY_RUN" == "1" ]]; then
   HEALTHY=1

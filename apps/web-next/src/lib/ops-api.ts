@@ -2,10 +2,10 @@
  * =============================================================================
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
- * [功能概念] Web Next 运维监控读取层：健康探针、系统脉冲、活动日志、API 调用日志与用量聚合。
+ * [功能概念] Web Next 运维监控数据层：健康探针、站点更新、系统脉冲、活动日志、API 调用日志与用量聚合。
  * [代码职责] 拼端点、经 lib/http.ts 发包、逐字段运行时校验后返回类型化投影；不缓存、不降级、不补默认值。
  * [权威文档] DocSpace Agent Chamber / docs/frontend/frontend-architecture.md — 「Web Next Ops」；
- *           shared 契约：interfaces#HealthStatus、dto/system-overview.dto.ts、
+ *           shared 契约：interfaces#HealthStatus、dto/site-update.dto.ts、dto/system-overview.dto.ts、
  *           dto/audit-response.dto.ts、usage-stats-query.constants.ts + api-usage-query.service.ts。
  * [关键不变量]
  *   ① 圆桌监控（runners / seats / injection）**不进入本层投影**——产品已明确不迁移这部分；
@@ -24,7 +24,14 @@
  * =============================================================================
  */
 import { uiText } from '../i18n/format';
-import { AuditAction } from '@agent-chamber/shared';
+import {
+  AuditAction,
+  SITE_RELEASE_URL,
+  SITE_RELEASE_VERSION,
+  SITE_UPDATE_COMPARISONS,
+  SITE_UPDATE_STATES,
+  type SiteUpdate,
+} from '@agent-chamber/shared';
 import { HttpError, httpReadRaw, httpRequest, isRecord } from './http';
 
 /** 载荷不可信的统一出口：kind=invalid-response，说明定位到具体字段。 */
@@ -139,6 +146,64 @@ export function parseHealth(value: unknown): OpsHealth {
 /** 读取存活探针。`/health` 无需鉴权，也不接受 Bearer（传了也无害，这里刻意不传）。 */
 export async function readHealth(signal: AbortSignal): Promise<OpsHealth> {
   return parseHealth(await httpReadRaw({ path: '/health', signal }));
+}
+
+/** 只接受正式版和对应的固定仓库地址。说明是外部原文，不作为 HTML 或链接解析。 */
+export function parseSiteUpdate(value: unknown): SiteUpdate {
+  const raw = recordOf(value, 'system/update');
+  const comparison = SITE_UPDATE_COMPARISONS.find((item) => item === raw.comparison);
+  if (!comparison || (comparison === 'unavailable') !== (raw.release === null))
+    throw invalid('comparison');
+  let release: SiteUpdate['release'] = null;
+  if (raw.release !== null) {
+    const source = recordOf(raw.release, 'release');
+    const version = stringField(source, 'version');
+    const url = SITE_RELEASE_URL + version;
+    if (
+      !SITE_RELEASE_VERSION.test(version) ||
+      source.url !== url ||
+      typeof source.notes !== 'string'
+    ) {
+      throw invalid('release');
+    }
+    release = { version, url, notes: source.notes };
+  }
+  let host: SiteUpdate['host'] = null;
+  if (raw.host !== null) {
+    const source = recordOf(raw.host, 'host');
+    const state = SITE_UPDATE_STATES.find((item) => item === source.state);
+    const version = source.version === null ? null : stringField(source, 'version');
+    if (
+      !state ||
+      (state === 'idle' ? version !== null : !version || !SITE_RELEASE_VERSION.test(version))
+    )
+      throw invalid('host');
+    host = { state, version };
+  }
+  return {
+    currentVersion: stringField(raw, 'currentVersion'),
+    checkedAt: isoField(raw, 'checkedAt'),
+    comparison,
+    release,
+    host,
+  };
+}
+
+/** 只有显式确认才带指定版本。重连与日常状态读取始终使用 GET。 */
+export async function requestSiteUpdate(
+  accessToken: string,
+  signal: AbortSignal,
+  action: 'read' | 'check' | { version: string },
+): Promise<SiteUpdate> {
+  return parseSiteUpdate(
+    await httpRequest({
+      method: action === 'read' ? 'GET' : 'POST',
+      path: action === 'check' ? '/system/update/check' : '/system/update',
+      body: typeof action === 'object' ? action : undefined,
+      accessToken,
+      signal,
+    }),
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════

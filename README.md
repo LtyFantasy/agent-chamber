@@ -109,12 +109,16 @@ The script creates `.env`, starts the services, applies database migrations and 
 
 Setup downloads no Connector or SDK files. When a computer runs the [pairing command](#remote-sessions), the site fetches and caches its platform’s Connector. It fetches the Claude SDK separately when needed. To skip download setup entirely, use `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`. For a setup without Docker, see the [host installation guide](./docs/host-deployment.md).
 
+Admins can review and confirm updates in **Monitoring → System status**. Chamber checks GitHub for stable releases daily. Only confirmation starts the database backup, build and restart.
+
 <details>
 <summary>Manual setup, network access and upgrades</summary>
 
 - **Manual setup** · For a new installation without an existing `.env`, run `(umask 077 && cp .env.example .env)`. Set `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Run `openssl rand -hex 32` three times. Use a different result for each of `JWT_SECRET`, `JWT_REFRESH_SECRET` and `ATTACHMENT_URL_SECRET`. Then run `docker compose up -d --build`.
 - **Other devices** · Use HTTPS and keep the database, storage and MCP ports private. Compose binds the API to `127.0.0.1:8743` by default. Set `NEXT_PUBLIC_API_URL` to your public API address including `/api/v1`, then rebuild Web. Follow the [proxy instructions](./docs/remote-sessions.md#set-up-downloads).
 - **Upgrades** · Preserve `.env` and back up the database, object storage and document transfers before upgrading. If an upgrade fails, keep the original backup. Restore it into a separate empty database and check the matching files and previous version before switching back.
+- Standard Linux installations from an official release use systemd on demand. Run `bash scripts/site-upgrade.sh disable` or `bash scripts/site-upgrade.sh enable` in the installation directory to control Web upgrades. If your user service stops at logout, the UI offers manual instructions.
+- For your first upgrade from an older release or when Web upgrades are off, run `bash install.sh --dir "$PWD"` in the official checkout. After upgrading an older release, enable Web upgrades with the command above. Custom deployments should follow their own update process. Check `.git/chamber-upgrade.log` after a failed Web upgrade.
 
 </details>
 

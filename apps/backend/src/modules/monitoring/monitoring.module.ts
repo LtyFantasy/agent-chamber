@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+// AGENT-CODE-HOOK | docs/api-definition.md §17.3：升级入口与公开探针分开，仅限管理员。
+import { SiteUpdateController } from './site-update.controller';
+import { SiteUpdateService } from './site-update.service';
 import { MonitoringController } from './monitoring.controller';
 import { MonitoringService } from './monitoring.service';
 import { AuditLog } from '../../database/entities/audit-log.entity';
@@ -22,7 +25,7 @@ import { SseModule } from '../sse/sse.module';
     ]),
     SseModule, // overview 的 sse.activeConnections gauge 依赖 SseService（1.54.0 埋点批）
   ],
-  controllers: [MonitoringController],
-  providers: [MonitoringService],
+  controllers: [MonitoringController, SiteUpdateController],
+  providers: [MonitoringService, SiteUpdateService],
 })
 export class MonitoringModule {}

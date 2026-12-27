@@ -107,12 +107,16 @@ bash scripts/setup.sh
 
 サイトのセットアップ時に Connector や SDK はダウンロードされません。作業用のマシンで[ペアリングコマンド](#リモートセッション)を実行すると、サイトがその OS 用の Connector を取得してキャッシュします。Claude SDK は必要なときに個別に取得します。配信設定も省略する場合は `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh` を実行してください。Docker を使わない場合は[ホストへのインストール手順（英語）](./docs/host-deployment.md)をご覧ください。
 
+管理者は **モニタリング → 稼働状況** で変更内容を確認し、更新を実行できます。GitHub の正式版を毎日確認し、管理者が承認したときだけデータベースのバックアップ、ビルド、再起動を行います。
+
 <details>
 <summary>手動インストール、別の端末からのアクセス、アップグレード</summary>
 
 - **手動インストール** · 新規インストールで `.env` がまだない場合は、`(umask 077 && cp .env.example .env)` を実行し、`ADMIN_EMAIL` と `ADMIN_PASSWORD` を設定します。`openssl rand -hex 32` を 3 回実行し、`JWT_SECRET`、`JWT_REFRESH_SECRET`、`ATTACHMENT_URL_SECRET` にそれぞれ異なる値を設定してから、`docker compose up -d --build` を実行します。
 - **別の端末から接続** · HTTPS を使用し、データベース、オブジェクトストレージ、MCP のポートは外部に公開しないでください。Compose の既定の API バインド先は `127.0.0.1:8743` です。`NEXT_PUBLIC_API_URL` に `/api/v1` まで含めた公開 API の URL を設定し、Web を再ビルドします。[プロキシの設定（英語）](./docs/remote-sessions.md#set-up-downloads)も確認してください。
 - **アップグレード** · `.env` を保持し、データベース、オブジェクトストレージ、ドキュメント転送用ディレクトリを事前にバックアップします。復旧時は最初の更新前のバックアップを別の空のデータベースに復元し、対応するファイルと旧バージョンの動作を確認してから切り替えます。
+- 公式リリースを Linux に標準インストールすると、必要に応じて systemd が更新処理を起動します。インストール先で `bash scripts/site-upgrade.sh disable` を実行すると無効になり、`bash scripts/site-upgrade.sh enable` で有効に戻せます。ログアウト時にユーザーサービスが停止した場合は、手動更新の案内が表示されます。
+- 旧版からの初回更新時や Web 更新が無効な場合は、公式リポジトリのインストール先で `bash install.sh --dir "$PWD"` を実行します。旧版の更新後は上記のコマンドで Web 更新を有効にできます。独自構成では従来の手順で更新してください。Web 更新に失敗した場合は `.git/chamber-upgrade.log` を確認してください。
 
 </details>
 

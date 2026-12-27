@@ -1,0 +1,3 @@
+# Git must create the socket directory as the checkout owner before Docker binds it.
+*
+!.gitignore

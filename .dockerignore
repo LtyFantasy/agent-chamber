@@ -43,6 +43,7 @@ coverage
 # 版本控制与本地工具元数据
 .git
 .gitnexus
+/.chamber-upgrade
 
 # 运行时噪音与部署备份（仅仓库根级目录：裸名 logs/backups 在 .dockerignore 里匹配任意深度，
 # 曾把 apps/web/src/app/(main)/logs/（/logs 活动日志页面）排出构建上下文，镜像内路由缺失但构建不报错——

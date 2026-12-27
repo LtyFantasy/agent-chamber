@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ToastProvider } from '../src/ui';
+import { SiteUpdateProvider } from '../src/components/SiteUpdateProvider';
 import { httpReadRaw, httpRequest } from '../src/lib/http';
 import {
   parseActivityPage, parseApiLogExport, parseApiLogPage, parseApiUsage, parseHealth, parseSystemPulse,
@@ -13,8 +14,7 @@ jest.mock('../src/components/auth/AuthProvider', () => ({
   useAuth: () => ({
     status: 'authenticated',
     user: mockUser,
-    getAccessToken: () => 'token',
-    refreshAccessToken: jest.fn(),
+    ...mockAccess,
   }),
 }));
 
@@ -30,6 +30,7 @@ jest.mock('../src/lib/http', () => ({
 }));
 
 const request = jest.mocked(httpRequest);
+const mockAccess = { getAccessToken: () => 'token', refreshAccessToken: jest.fn() };
 const raw = jest.mocked(httpReadRaw);
 const mockPush = jest.fn();
 const mockReplace = jest.fn();
@@ -84,6 +85,10 @@ function payloadFor(path: string): unknown {
   if (path.startsWith('/system/api-logs')) return apiLogPayload;
   if (path.startsWith('/system/api-usage')) return usagePayload;
   if (path.startsWith('/system/overview')) return overviewPayload;
+  if (path === '/system/update') return {
+    currentVersion: '9.9.9', checkedAt: ISO, comparison: 'current', host: null,
+    release: { version: '9.9.9', notes: '', url: 'https://github.com/LtyFantasy/agent-chamber/releases/tag/v9.9.9' },
+  };
   if (path.startsWith('/admin/entities')) {
     return {
       items: [{ id: 'actor-1', kind: 'human', name: 'Ada', role: 'admin', status: 'active' }],
@@ -108,7 +113,7 @@ beforeEach(() => {
 function renderScene() {
   return render(
     <ToastProvider>
-      <OpsScene />
+      <SiteUpdateProvider><OpsScene /></SiteUpdateProvider>
     </ToastProvider>,
   );
 }
@@ -206,6 +211,8 @@ describe('OpsScene', () => {
     expect(screen.queryByText(/runner-a/)).not.toBeInTheDocument();
     expect(screen.queryByText(/seat-a/)).not.toBeInTheDocument();
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: '/system/overview' }));
+    expect(await screen.findByText('已是最新正式版')).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ path: '/system/update', method: 'GET' }));
   });
 
   it('非 admin：API 用量显示权限面板且不请求任何 API 端点', async () => {
@@ -221,6 +228,7 @@ describe('OpsScene', () => {
     renderScene();
     expect(await screen.findByText('9.9.9')).toBeInTheDocument();
     expect(screen.getByText(/仅对管理员开放/)).toBeInTheDocument();
+    expect(screen.queryByText('检查更新')).toBeNull();
     await waitFor(() => expect(raw).toHaveBeenCalled());
     expect(request).not.toHaveBeenCalled();
   });

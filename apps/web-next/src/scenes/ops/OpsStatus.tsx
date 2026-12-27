@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] `/ops` 运行状态 Tab：存活探针（版本 / commit / uptime）+ 非圆桌系统脉冲
  *           （事件总线 / Webhook 投递 / SSE 连接数）。
- * [代码职责] 并行读取两个端点、呈现三态、把 null 显示为「未知」而非 0；不发写请求。
+ * [代码职责] 读取健康及脉冲、把 null 显示为「未知」而非 0；管理员站点更新复用 Shell 状态。
  * [权威文档] DocSpace Agent Chamber / docs/frontend/frontend-architecture.md —「Web Next Ops」。
  * [关键不变量]
  *   ① 圆桌监控（runners / seats / injection）**不渲染**——产品已明确不迁移；
@@ -22,6 +22,7 @@ import { readHealth, readSystemPulse, type OpsSystemPulse } from '../../lib/ops-
 import { useAuthenticatedRead, type AuthenticatedRead } from '../../lib/use-authenticated-read';
 import { Button, ErrorState, Kv, Panel, Skeleton, Tag } from '../../ui';
 import { formatMs, formatRate, formatTime, formatUptime } from './ops-format';
+import SiteUpdateControls from './SiteUpdateControls';
 
 export interface OpsStatusProps {
   admin: boolean;
@@ -78,6 +79,7 @@ export default function OpsStatus({ admin }: OpsStatusProps) {
             </div>
           </div>
         )}
+        {admin && <SiteUpdateControls />}
       </Panel>
 
       {!admin ? (

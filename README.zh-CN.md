@@ -109,12 +109,16 @@ bash scripts/setup.sh
 
 安装站点时不会下载 Connector 或 SDK。工作电脑运行[配对命令](#远程会话)时，站点才会下载并缓存对应平台的 Connector。Claude SDK 按需单独获取。若要跳过分发配置，可用 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`。也可以[直接装在宿主机上](./docs/host-deployment.zh-CN.md)。
 
+管理员可在 **运维监控 → 运行状态** 查看新版说明并确认升级。站点每天检查一次 GitHub 正式版，只有确认后才会备份数据库、构建并重启服务。
+
 <details>
 <summary>手动安装、跨设备访问与升级</summary>
 
 - **手动安装** · 全新安装且还没有 `.env` 时，执行 `(umask 077 && cp .env.example .env)`，设置 `ADMIN_EMAIL` 和 `ADMIN_PASSWORD`。执行三次 `openssl rand -hex 32`，把三个不同的结果分别填入 `JWT_SECRET`、`JWT_REFRESH_SECRET` 和 `ATTACHMENT_URL_SECRET`，再执行 `docker compose up -d --build`。
 - **跨设备访问** · 使用 HTTPS，数据库、对象存储和 MCP 端口保留在内网。Compose 默认把 API 绑定在 `127.0.0.1:8743`。将 `NEXT_PUBLIC_API_URL` 设为带 `/api/v1` 的对外 API 地址，再重新构建 Web。详见[反向代理配置](./docs/remote-sessions.zh-CN.md#配置安装包下载)。
 - **升级** · 保留原有 `.env`，提前备份数据库、对象存储和文档传输目录。如果升级中断，保留第一次升级前的备份。需要回退时，先恢复到独立空库，核对配套文件和旧版服务后再切换。
+- 官方正式版的标准 Linux 安装使用 systemd 按需运行升级脚本。可在安装目录用 `bash scripts/site-upgrade.sh disable` 关闭，用 `bash scripts/site-upgrade.sh enable` 开启。普通用户的 systemd 若在登出后停止，网页会提供手动指引。
+- 从旧版首次升级或未启用一键升级时，在官方安装目录运行 `bash install.sh --dir "$PWD"`。旧版升级完成后可用上面的命令开启。自定义部署请按原部署流程更新。Web 升级失败时查看 `.git/chamber-upgrade.log`。
 
 </details>
 

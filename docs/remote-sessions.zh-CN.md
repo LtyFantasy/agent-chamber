@@ -71,7 +71,7 @@ bash scripts/connector-sync.sh --on-demand
 
 自动更新会替换 Connector 工作进程。如需同时更新管理器，请在该设备上重新运行完整安装程序。
 
-**离线准备 Connector 文件**。站点 `v2.0.1` 的三端程序均为 `2.0.6`，下载时按站点版本选择 Release，保留文件名中的程序版本。主机无法访问 GitHub Releases 时，从[对应的正式版](https://github.com/LtyFantasy/agent-chamber/releases)下载六个文件，保留原名，平铺在一个专用目录中。`windows-x64`、`linux-x64`、`macos-arm64` 各有一个 `chamber-connector-<版本>-<平台>` 程序（Windows 另加 `.exe`）和一个 `claude-sdk-<平台>-<摘要>.zst`。使用不含链接的绝对路径。离线目录只供 Connector 分发使用，站点构建和原生客户端仍有各自的网络要求。
+**离线准备 Connector 文件**。站点 `v2.0.2` 的三端程序均为 `2.0.6`，下载时按站点版本选择 Release，保留文件名中的程序版本。主机无法访问 GitHub Releases 时，从[对应的正式版](https://github.com/LtyFantasy/agent-chamber/releases)下载六个文件，保留原名，平铺在一个专用目录中。`windows-x64`、`linux-x64`、`macos-arm64` 各有一个 `chamber-connector-<版本>-<平台>` 程序（Windows 另加 `.exe`）和一个 `claude-sdk-<平台>-<摘要>.zst`。使用不含链接的绝对路径。离线目录只供 Connector 分发使用，站点构建和原生客户端仍有各自的网络要求。
 
 ```bash
 CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets bash scripts/connector-sync.sh

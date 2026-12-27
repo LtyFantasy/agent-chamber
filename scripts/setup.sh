@@ -247,6 +247,9 @@ else
 fi
 
 # ---------- 4. 构建并启动 ----------
+if [[ -f scripts/site-upgrade.sh ]]; then
+  bash scripts/site-upgrade.sh auto || warn "Web 一键升级未启用，仍可手动更新"
+fi
 info "开始构建并启动容器（首次构建需要几分钟）..."
 docker compose up -d --build
 

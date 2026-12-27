@@ -25,5 +25,6 @@ export * from './dto/docspace-response.dto';
 export * from './dto/hint-action.dto';
 export * from './dto/diagram.dto';
 export * from './dto/system-overview.dto';
+export * from './dto/site-update.dto';
 export * from './dto/docspace-transfer.dto';
 export * from './utils/login-redirect';

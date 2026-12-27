@@ -71,7 +71,7 @@ The first download can take time. For HTTP 503, check the site’s connection to
 
 Automatic updates replace the Connector worker. To update the manager as well, run the full installer again on that device.
 
-**Offline Connector assets.** Site release `v2.0.1` ships Connector `2.0.6` for all three platforms. Select the release by site version and keep the program version in the filenames. If the host cannot reach GitHub Releases, copy all six files from the [matching release](https://github.com/LtyFantasy/agent-chamber/releases) into one dedicated directory, keeping their names. For each of `windows-x64`, `linux-x64` and `macos-arm64`, include the `chamber-connector-<version>-<platform>` binary (add `.exe` on Windows) and `claude-sdk-<platform>-<digest>.zst`. Use an absolute path without symlinks. This covers Connector assets only. The site build and native clients have separate network requirements.
+**Offline Connector assets.** Site release `v2.0.2` ships Connector `2.0.6` for all three platforms. Select the release by site version and keep the program version in the filenames. If the host cannot reach GitHub Releases, copy all six files from the [matching release](https://github.com/LtyFantasy/agent-chamber/releases) into one dedicated directory, keeping their names. For each of `windows-x64`, `linux-x64` and `macos-arm64`, include the `chamber-connector-<version>-<platform>` binary (add `.exe` on Windows) and `claude-sdk-<platform>-<digest>.zst`. Use an absolute path without symlinks. This covers Connector assets only. The site build and native clients have separate network requirements.
 
 ```bash
 CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets bash scripts/connector-sync.sh

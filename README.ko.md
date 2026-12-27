@@ -107,12 +107,16 @@ bash scripts/setup.sh
 
 사이트를 설치할 때는 Connector나 SDK를 다운로드하지 않습니다. 작업 컴퓨터에서 [페어링 명령](#원격-세션)을 실행하면 사이트가 해당 운영체제용 Connector를 내려받아 캐시에 저장합니다. Claude SDK는 필요할 때 따로 내려받습니다. 배포 설정까지 건너뛰려면 `CHAMBER_SKIP_CONNECTORS=1 bash scripts/setup.sh`를 실행하세요. Docker를 사용하지 않는다면 [호스트 설치 안내서(영문)](./docs/host-deployment.md)를 참고하세요.
 
+관리자는 **모니터링 → 시스템 상태**에서 변경 사항을 검토하고 업데이트를 승인할 수 있습니다. GitHub 정식 릴리스를 매일 확인하며, 관리자가 승인해야 데이터베이스 백업, 빌드 및 서비스 재시작이 진행됩니다.
+
 <details>
 <summary>수동 설치, 다른 기기에서 접속하기, 업그레이드</summary>
 
 - **수동 설치** · 새로 설치할 때 `.env`가 아직 없다면 `(umask 077 && cp .env.example .env)`를 실행하고 `ADMIN_EMAIL`과 `ADMIN_PASSWORD`를 설정하세요. `openssl rand -hex 32`를 세 번 실행해 서로 다른 값을 `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ATTACHMENT_URL_SECRET`에 하나씩 넣고 `docker compose up -d --build`를 실행하세요.
 - **다른 기기에서 접속하기** · HTTPS를 사용하고 데이터베이스, 오브젝트 스토리지, MCP 포트는 외부에 공개하지 마세요. Compose는 기본적으로 API를 `127.0.0.1:8743`에 바인딩합니다. `NEXT_PUBLIC_API_URL`에 `/api/v1`까지 포함한 외부 API 주소를 지정하고 웹 앱을 다시 빌드하세요. [프록시 설정(영문)](./docs/remote-sessions.md#set-up-downloads)도 확인하세요.
 - **업그레이드** · 기존 `.env`를 보관하고 데이터베이스, 오브젝트 스토리지, 문서 전송 디렉터리를 미리 백업하세요. 복구할 때는 첫 업그레이드 시도 전의 백업을 별도의 빈 데이터베이스에 복원하세요. 관련 파일과 이전 버전이 정상적으로 동작하는지 확인한 뒤 전환하세요.
+- 공식 릴리스를 Linux에 표준 방식으로 설치하면 필요할 때 systemd가 업데이트를 실행합니다. 설치 디렉터리에서 `bash scripts/site-upgrade.sh disable`로 끄거나 `bash scripts/site-upgrade.sh enable`로 켤 수 있습니다. 로그아웃 시 사용자 서비스가 중지되면 수동 업데이트 안내가 표시됩니다.
+- 이전 버전에서 처음 업그레이드하거나 웹 업데이트가 꺼져 있으면 공식 설치 디렉터리에서 `bash install.sh --dir "$PWD"`를 실행하세요. 이전 버전에서 업그레이드한 후 위의 명령으로 웹 업데이트를 켤 수 있습니다. 사용자 지정 배포는 기존 절차를 따르세요. 웹 업데이트 실패 시 `.git/chamber-upgrade.log`를 확인하세요.
 
 </details>
 
