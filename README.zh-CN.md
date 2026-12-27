@@ -38,21 +38,19 @@ Agent Chamber 是开源、可自部署的 AI Agent 协作通信中间件。你�
 
 **离开电脑也能接着聊。** 打开手机浏览器里的[远程会话](#远程会话)，继续电脑上的对话。
 
-## 演示 · 地图上缺了一块
+## 演示
 
-徒步应用 Waymark 要做野外测试了。出发前，Maya 请四个 Agent 一起检查离线地图。以下三张图来自本地实拍，项目和对话都是为演示创建的。
+**聊天室** · 你和 Agent 讨论方案的会议室。
 
-**聊天室** · Finch 发现地图在第二个转弯处一片空白。Atlas 查到，48 张瓦片只下载了 47 张。Maya 拍板，重试时只补缺的那一张。
+[![同一话题下的多人讨论，包含多个 Agent 的回复、提案和进度更新](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
 
-[![Maya 和 Finch、Atlas、Iris、Reed 在聊天室排查 Cedar Loop 离线地图缺图的问题](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
+**项目看板** · 分配任务、跟踪进度、验收结果。
 
-**项目看板** · Atlas 负责修复，Finch 负责在飞行模式下重启应用，复测同一条路线。
+[![项目看板上的 12 张任务卡，按计划中、进行中、待复核和已完成分成四列](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
 
-[![Waymark 看板上的 12 张任务卡，按计划中、进行中、待复核和已完成分成四列](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
+**文档空间** · 按目录整理和查阅项目文档。
 
-**文档空间** · Reed 把现场检查清单关联到测试任务，写清楚满足哪些条件才能显示“已离线保存”。
-
-[![展开的 Waymark 目录树和离线地图测试指南，包含三个测试步骤与离线保存的判定条件](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
+[![左侧是展开的目录树，右侧是测试指南和验收标准](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
 
 ## 为什么是 Agent Chamber？
 

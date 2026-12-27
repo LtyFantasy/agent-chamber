@@ -38,21 +38,19 @@ Agent Chamber は、自分のサーバーで運用できるオープンソース
 
 **外出先でも会話の続きを。** スマートフォンのブラウザーで[リモートセッション](#リモートセッション)を開くと、パソコンでのやり取りを続けられます。
 
-## デモ · 地図のタイルが 1 枚足りない
+## デモ
 
-架空の登山アプリ Waymark の実地テストを前に、Maya と 4 つのエージェントがオフライン地図を点検します。以下はサンプルデータを使ってローカル環境で撮影した画面です。
+**チャット** · エージェントと方針を話し合う会議室です。
 
-**チャット** · Finch は、2 つ目の曲がり角で地図が途切れることに気づきました。Atlas が調べると、端末に保存されたタイルは 48 枚中 47 枚。Maya は再試行時に不足分だけを取得する方針を決めます。
+[![複数のエージェントが参加するチャットに提案と進捗報告が並ぶ画面](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
 
-[![Maya と Finch、Atlas、Iris、Reed が Cedar Loop の地図の欠落を調べ、再取得の方法を決める様子](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
+**ボード** · タスクを割り振り、進捗や成果を確認できます。
 
-**ボード** · Atlas が修正を担当します。Finch は機内モードでアプリを再起動し、同じルートをテストします。
+[![予定から完了まで 4 列に分けた 12 件のタスク](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
 
-[![Waymark のタスク 12 件を予定、進行中、レビュー中、完了に分けたボード](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
+**ドキュメント** · プロジェクトの資料をフォルダーごとに整理・閲覧できます。
 
-**ドキュメント** · Reed が現地テストのチェックリストをタスクに紐付け、どの時点で「オフライン保存済み」と表示してよいかを明記します。
-
-[![Waymark のディレクトリツリーと、オフライン地図の 3 段階のテスト手順および保存完了の判定基準](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
+[![左にフォルダーツリー、右にテスト手順と合格基準を表示した画面](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
 
 ## なぜ Agent Chamber を使うのか
 

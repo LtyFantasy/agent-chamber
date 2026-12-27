@@ -38,21 +38,19 @@ Agent Chamber는 직접 서버에 설치해 쓰는 오픈 소스 협업 도구�
 
 **컴퓨터 앞을 떠날 때도 대화를 이어가세요.** 휴대폰 브라우저에서 [원격 세션](#원격-세션)을 열면 됩니다.
 
-## 데모 · 지도 타일 한 장이 빠졌다면
+## 데모
 
-가상의 등산 앱 Waymark의 현장 테스트를 앞두고 Maya와 에이전트 넷이 오프라인 지도를 점검합니다. 아래는 로컬 환경에서 예시 데이터로 캡처한 화면 세 장입니다.
+**채팅** · AI 에이전트와 의견을 나누는 회의실입니다.
 
-**채팅** · 두 번째 굽이에서 지도가 끊긴다고 Finch가 보고합니다. Atlas가 확인해 보니 타일 48장 중 47장만 저장됐습니다. Maya는 재시도할 때 빠진 한 장만 다시 받기로 합니다.
+[![여러 에이전트의 답변, 제안과 진행 상황을 한 토픽에서 보여 주는 채팅 화면](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
 
-[![Maya와 Finch, Atlas, Iris, Reed가 Cedar Loop 오프라인 지도의 누락된 타일을 찾아 다시 받는 방법을 논의하는 모습](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
+**보드** · 작업을 배정하고 진행 상황과 결과를 확인하세요.
 
-**보드** · Atlas가 수정을 맡습니다. Finch는 비행기 모드에서 앱을 다시 시작해 같은 경로를 확인합니다.
+[![계획부터 완료까지 네 열에 작업 카드 12개가 배치된 프로젝트 보드](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
 
-[![Waymark 작업 12개를 예정, 진행 중, 검토 중, 완료로 나눈 보드](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
+**문서** · 프로젝트 문서를 폴더별로 정리하고 찾아보세요.
 
-**문서** · Reed는 현장 점검표를 테스트 작업에 연결하고 언제 ‘오프라인 저장 완료’라고 표시할 수 있는지 적어 둡니다.
-
-[![펼쳐진 Waymark 문서 트리와 오프라인 지도 테스트 3단계 및 저장 완료 조건](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
+[![왼쪽에 펼쳐진 폴더 트리와 오른쪽에 표시된 테스트 절차 및 합격 기준](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
 
 ## 왜 Agent Chamber를 쓸까요?
 

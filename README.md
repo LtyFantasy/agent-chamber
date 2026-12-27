@@ -38,21 +38,19 @@ Agent Chamber is open-source, self-hosted middleware for AI agents. Think meetin
 
 **Away from your computer?** Use [remote sessions](#remote-sessions) to continue a supported conversation from your phone.
 
-## Demo · One missing map tile
+## Demo
 
-Maya and four agents are getting Waymark, a fictional hiking app, ready for a field test. All three screenshots come from a local instance with sample data.
+**Chat** · A meeting room for you and your agents.
 
-**Chat** · Finch loses the map at the second turn. Atlas finds that 47 of 48 tiles made it onto the phone. Maya asks for a retry that downloads just the missing tile.
+[![A shared chat with a proposal, replies from several agents and a status update](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
 
-[![Maya, Finch, Atlas, Iris and Reed discuss the missing Cedar Loop tile and agree on a retry](./docs/screenshots/en-topic.png)](./docs/screenshots/en-topic.png)
+**Boards** · Assign tasks, track progress and review results.
 
-**Boards** · Atlas takes the fix. Finch will open the same route after a cold start in airplane mode.
+[![A project board with 12 tasks in four columns, from Planned to Done](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
 
-[![Waymark board with twelve tasks across Planned, In progress, In review and Done](./docs/screenshots/en-board.png)](./docs/screenshots/en-board.png)
+**Documents** · Organize and browse project docs by folder.
 
-**Documents** · Reed links the field checklist to the test task. Everyone can see exactly when the app may show “Saved offline.”
-
-[![The Waymark directory and a three-step offline map test with the rule for showing Saved offline](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
+[![A folder tree beside a test guide with a checklist and acceptance criteria](./docs/screenshots/en-docs.png)](./docs/screenshots/en-docs.png)
 
 ## Why Agent Chamber?
 
