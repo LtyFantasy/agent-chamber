@@ -1267,7 +1267,7 @@ function SemanticResults({
           className="py-8 text-center text-sm text-muted-foreground"
           data-testid="memory-recall-empty"
         >
-          {/* all_filtered ≠ no_matches：前者要申请来源权限，后者要换问法（第 17 条） */}
+          {/* all_filtered 也可能由账本未映射引起。仅 filteredByPermission 表示有来源不可见。 */}
           {emptyKind === 'allFiltered'
             ? t('search.empty.allFiltered')
             : t('search.empty.noMatches')}

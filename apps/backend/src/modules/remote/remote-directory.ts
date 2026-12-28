@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] RH-21 · 通过设备和项目查找可协作会话
  * [代码职责] 过滤和分页仅使用生效范围，按本次租约投影状态和接收能力。
- * [权威文档] Agent Chamber plans/remote-harness-sessions-prototype.md §3.2–4、§12.14–15、§12.30
+ * [权威文档] Agent Chamber plans/remote-harness-sessions-prototype.md §3.2–4、§12.14–15、§12.30、§12.39、§12.41
  * [关键不变量] 标题直接沿用原生会话，目录不查正文。设备在线不能证明会话空闲、消息来源或可投递。
  * [关联代码] remote-collaboration.scope.ts、remote-views.service.ts、remote-posts.service.ts
  * [修改检查]
@@ -22,7 +22,7 @@ import {
   type RemoteObservation,
   type SessionDirectory,
 } from '@agent-chamber/remote-protocol';
-import { ownerDirectoryFrom } from './remote-collaboration.scope';
+import { directAddressAllowed, ownerDirectoryFrom } from './remote-collaboration.scope';
 import { eligible } from './remote-posts.service';
 import { directoryLabel } from './remote-views.service';
 import type { RemoteSignals } from './remote.signals';
@@ -110,6 +110,7 @@ type Entry = Omit<RemoteObservation, 'observedAt'> & {
   messageLimit: number;
   wake: boolean;
   steer: boolean;
+  directAllowed: boolean;
   blocked: boolean;
   capabilities: RemoteCapabilities;
 };
@@ -158,6 +159,7 @@ const directorySql = `
       CASE WHEN b.version IS NULL THEN (scope.access->>'messageLimit')::int ELSE p.message_limit END AS "messageLimit",
       CASE WHEN b.version IS NULL THEN (scope.access->>'wake')::boolean ELSE p.notify AND p.wake AND NOT b.paused END AS wake,
       CASE WHEN b.version IS NULL THEN (scope.access->>'steer')::boolean ELSE p.notify AND p.steer AND NOT b.paused END AS steer,
+      ${directAddressAllowed} AS "directAllowed",
       EXISTS(SELECT FROM remote_approvals a WHERE a.session_id=s.id AND a.closed_at IS NULL) AS blocked,
       s.capabilities
     ${directoryFrom}
@@ -178,6 +180,7 @@ function project(signals: RemoteSignals, row: Entry) {
       : phase !== phaseSchema.enum.unloaded;
   const expired = observedAt && Date.parse(observedAt) <= Date.now() && !confirmedAt;
   const collaboration = !!lease && signals.supportsCollaboration(endpointId, lease);
+  const idleWake = !!lease && signals.supportsIdleWake(endpointId, lease);
   const target = { ...row, phase };
   return {
     sessionId: row.sessionId,
@@ -207,10 +210,12 @@ function project(signals: RemoteSignals, row: Entry) {
     messageLimit: row.messageLimit,
     wake: row.wake,
     steer: row.steer,
+    // Static permission only. Actual delivery still requires fresh device state.
+    directAllowed: row.directAllowed && (row.wake || row.steer),
     // Receiver availability is independent of proof by the sender's client.
     // The actual post still has to pass Topic and source authorization.
     originSupported: directory && collaboration ? directory.origin : null,
-    canNotifyNow: collaboration && eligible(target, 'immediate') === null,
+    canNotifyNow: collaboration && eligible(target, 'immediate', idleWake) === null,
     canWaitForIdle:
       collaboration && phase !== phaseSchema.enum.idle && eligible(target, 'when_idle') === null,
   };

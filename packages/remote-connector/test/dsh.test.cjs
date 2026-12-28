@@ -1048,6 +1048,99 @@ test('DSH selection resets the previous effort and usage, history cannot restore
   });
 });
 
+test('DSH wake verifies the same idle writer and cursor before prompt', hostOS, async (t) => {
+  const { home } = fixture(t);
+  const file = prepareDesktop(home);
+  const plugin = require(join(dirname(file), 'host.cjs'));
+  const [{ cwd }] = workspaceGrants([home], 'deepseek-harness');
+  const id = catalog.nativeId;
+  const header = { id, cwd, createdAt: now, version: 4 };
+  const session = { id, header, seq: 6 };
+  const agent = {
+    session,
+    status: 'idle',
+    inbox: { nextTurn: [], nextStep: [] },
+    model: { current: () => undefined },
+  };
+  const agents = new Map([[id, agent]]);
+  let dispose,
+    active = true;
+  const calls = [],
+    frames = [];
+  plugin.apply({
+    agents,
+    sessions: new Map([[id, session]]),
+    approval: { overrideOf: () => 'ask' },
+    sessionController: {
+      list: async () => ({ items: [{ sessionId: id, cwd, updatedAt: now, running: false }] }),
+      async *follow(_, signal) {
+        yield {
+          type: 'snapshot',
+          header,
+          projections: { values: {} },
+          cursor: 5,
+          records: [],
+          hasMore: false,
+        };
+        if (!signal.aborted)
+          await new Promise((done) => signal.addEventListener('abort', done, { once: true }));
+      },
+      state: async () => ({ active, running: false, pendingInput: [], cursor: 5 }),
+      prompt: async (data) => {
+        calls.push(data);
+        return { accepted: true };
+      },
+    },
+    on(name, fn) {
+      if (name === 'dispose') dispose = fn;
+    },
+  });
+  t.after(() => dispose());
+  for (let i = 0; i < 80 && !existsSync(file); i++) await delay(25);
+  const { host, key } = descriptor(file);
+  const pipe = new DshPipe(
+    host,
+    key,
+    (_id, _s, frame) => frames.push(frame),
+    () => {},
+  );
+  t.after(() => pipe.close());
+  const target = { sessionId: id, cwd, stream: randomUUID(), createdAt: header.createdAt };
+  const [item] = await pipe.call('list', {});
+  assert.equal(item.wakeCursor, 5);
+  await pipe.call('follow', target);
+  for (let i = 0; i < 100 && !frames.length; i++) await delay(20);
+  assert.equal(frames[0]?.kind, 'snapshot');
+  const msg = {
+    ...target,
+    wakeCursor: item.wakeCursor,
+    commandId: randomUUID(),
+    text: 'wake',
+    deadline: Date.now() + 8000,
+    turn: null,
+    approval: 'ask',
+    sandbox: null,
+  };
+  agent.inbox.nextTurn.push({});
+  assert.equal((await pipe.call('list', {}))[0].wakeCursor, undefined);
+  await assert.rejects(pipe.call('wake', msg), /busy/);
+  agent.inbox.nextTurn.length = 0;
+  active = false;
+  await assert.rejects(pipe.call('wake', msg), /busy/);
+  active = true;
+  agents.set(id, { ...agent, session: { ...session } });
+  assert.equal((await pipe.call('list', {}))[0].owned, undefined);
+  await assert.rejects(pipe.call('wake', msg), /stale_target/);
+  agents.set(id, agent);
+  await assert.rejects(pipe.call('wake', { ...msg, wakeCursor: 4 }), /stale_target/);
+  assert.equal(calls.length, 0);
+  assert.equal((await pipe.call('wake', msg)).accepted, true);
+  assert.deepEqual(
+    calls.map((c) => [c.sessionId, c.requestId]),
+    [[id, msg.commandId]],
+  );
+});
+
 test(
   'DSH Host scopes model and effort to a single idle agent and validates again before append',
   hostOS,

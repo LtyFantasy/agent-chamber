@@ -176,12 +176,79 @@ impl TestHost {
         println!("PASS native peer input and response {reply}");
         Ok(())
     }
+    async fn native_resume(&self, prompt: Option<&str>) -> Result<()> {
+        let bin = self.home.join(if cfg!(windows) {
+            ".local/bin/claude.exe"
+        } else {
+            ".local/bin/claude"
+        });
+        let status = tokio::process::Command::new(bin)
+            .args(["--bg", "--resume", &self.sid, "--permission-mode", "manual"])
+            .args(prompt)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await?;
+        ensure!(status.success(), "manual test resume failed");
+        Ok(())
+    }
+
+    async fn idle_wake(&self, a: &dyn Adapter) -> Result<()> {
+        // SessionStart has no permission_mode. Let Claude's own prompt
+        // establish it in this process before the first collaboration send.
+        self.native_resume(Some("RH37-NATIVE")).await?;
+        self.wait(a, |v| {
+            v["capabilities"]["claude"] == "catalog"
+                && v["capabilities"]["send"] == false
+                && a.presence()
+                    .iter()
+                    .any(|p| p["nativeId"] == self.sid && p["phase"] == "idle")
+        })
+        .await?;
+        let action =
+            json!({"kind":"send","mode":"auto","expectedTurnId":null,"text":"RH24-SECOND"});
+        ensure!(
+            a.execute(self.ticket(action.clone())).await?["state"] == "rejected",
+            "unflagged send accepted"
+        );
+        let mut t = self.ticket(action);
+        t.command["idleWake"] = json!(true);
+        let r = a.execute(t).await?;
+        ensure!(
+            r["state"] == "accepted" && r["delivery"] == "native",
+            "idle wake {r}"
+        );
+        self.wait(a, |v| {
+            v["phase"] == "idle"
+                && a.presence()
+                    .iter()
+                    .any(|p| p["nativeId"] == self.sid && p["phase"] == "idle")
+        })
+        .await?;
+        ensure!(
+            self.latest()["capabilities"]["claude"] == "catalog" && !self.received("RH24-ONE"),
+            "wake opened history"
+        );
+        // Open only after the receipt to independently read back the reply.
+        ensure!(
+            a.execute(self.ticket(json!({"kind":"open"}))).await?["state"] == "applied",
+            "readback failed"
+        );
+        self.wait(a, |_| self.received("RH24-TWO")).await?;
+        println!("PASS Claude idle wake without Web open, accepted/native and transcript readback");
+        Ok(())
+    }
+
     async fn smoke(&self, a: &dyn Adapter) -> Result<()> {
         a.discover().await?;
         ensure!(
             self.latest()["capabilities"]["claude"] == "catalog" && !self.received("RH24-ONE"),
             "invalid catalog"
         );
+        if env::var("RH37_CLAUDE_WAKE").as_deref() == Ok("1") {
+            return self.idle_wake(a).await;
+        }
         let stale = self.ticket(json!({"kind":"open","resume":true}));
         let open = a.execute(self.ticket(json!({"kind":"open"}))).await?;
         let history = self.latest();
@@ -215,19 +282,7 @@ impl TestHost {
         if dispatch || approval {
             // Native default --bg uses a separate classifier. For this
             // child-only case choose manual in the isolated fixture itself.
-            let bin = self.home.join(if cfg!(windows) {
-                ".local/bin/claude.exe"
-            } else {
-                ".local/bin/claude"
-            });
-            let status = tokio::process::Command::new(bin)
-                .args(["--bg", "--resume", &self.sid, "--permission-mode", "manual"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await?;
-            ensure!(status.success(), "manual test resume failed");
+            self.native_resume(None).await?;
             self.wait(a, |v| v["capabilities"]["claude"] == "live")
                 .await?;
         } else {

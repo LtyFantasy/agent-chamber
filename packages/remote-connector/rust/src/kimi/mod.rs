@@ -1,10 +1,10 @@
 //! =============================================================================
 //! AGENT-CODE-HOOK | 修改本文件前必读
 //! =============================================================================
-//! [功能概念] Kimi Code Desktop / Web · KAP 1.0 · 2.10.x，Desktop 另兼容 2.11.0
+//! [功能概念] Kimi Code Desktop / Web · KAP 1.0 · 2.10.x，Desktop 另兼容 2.11.0、2.11.1
 //! [代码职责] Resolve the verified installation, catalog, history and live session.
 //! [权威文档] Agent Chamber DocSpace /plans/remote-harness-sessions-prototype.md
-//!   §3.5–6, §12.16–18, §12.29–32. Contract in packages/remote-protocol.
+//!   §3.5–6, §12.16–18, §12.29–32, §12.41. Contract in packages/remote-protocol.
 //! [关键不变量] Pin each native ID to one installation. Discovery reads metadata
 //!   only. No process launch without a separate explicit resume. Never replay
 //!   a write after a disconnect or retarget a stale command.
@@ -24,7 +24,9 @@ mod offline;
 mod projection;
 
 use crate::{
-    adapter::{now, uid, Adapter, Context, Grant, Ticket},
+    adapter::{
+        now, uid, Adapter, Context, Grant, Ticket, OBSERVATION_LIMIT, OBSERVATION_MAX_AGE_MS,
+    },
     common::ATTACHMENT_LIMIT as MAX_FILE,
 };
 use anyhow::{anyhow, bail, ensure, Result};
@@ -142,6 +144,11 @@ fn no_additional(project: &V) -> bool {
 }
 fn disabled() -> V {
     json!({"send":false,"busySend":"none","stop":false,"approve":false,"resume":false})
+}
+/// Only a live KAP service can attest idle. The on-disk index can contain the
+/// same fields after shutdown, but never qualifies as an observation.
+fn idle_in_kap(d: &V) -> bool {
+    d["activity"] == "idle" && d["pending_interaction"] == "none" && d["archived"] == false
 }
 fn catalog(d: &V, grant: &Grant, ws: &str, root: bool) -> Option<V> {
     let id = d["id"].as_str()?;
@@ -346,6 +353,8 @@ struct Kimi {
     resuming: AtomicBool,
     index: Mutex<offline::Index>,
     stream: Mutex<String>,
+    // Timestamp the scan, not the later heartbeat that consumes it.
+    listed: Mutex<Option<DateTime<Utc>>>,
 }
 
 pub fn new(ctx: Context) -> Arc<dyn Adapter> {
@@ -358,6 +367,7 @@ pub fn new(ctx: Context) -> Arc<dyn Adapter> {
         resuming: Default::default(),
         index: Default::default(),
         stream: Default::default(),
+        listed: Default::default(),
     })
 }
 impl Kimi {
@@ -409,7 +419,10 @@ impl Kimi {
                 continue;
             }
             for row in sessions(&host, ws).await? {
-                if let Some(item) = catalog(&row, &grant, ws, true) {
+                if let Some(mut item) = catalog(&row, &grant, ws, true) {
+                    if idle_in_kap(&row) {
+                        item["phase"] = json!("idle");
+                    }
                     found.push(Candidate {
                         harness,
                         grant: grant.clone(),
@@ -539,6 +552,7 @@ impl Kimi {
         if self.life.is_cancelled() {
             return Ok(());
         }
+        let listed = Utc::now();
         let stream = self.ctx.stream_id();
         let announce = *self.stream.lock().unwrap() != stream;
         // Wait for both *complete* scans before assigning unlabelled sessions.
@@ -632,6 +646,7 @@ impl Kimi {
                 self.ctx.publish(json!({"session":s,"messages":[]})).await?;
             }
         }
+        *self.listed.lock().unwrap() = Some(listed);
         *self.stream.lock().unwrap() = stream;
         for e in reopen {
             let ctx = self.ctx.clone();
@@ -672,13 +687,50 @@ impl Adapter for Kimi {
             .collect()
     }
     fn presence(&self) -> Vec<V> {
-        self.all()
-            .into_iter()
-            .filter_map(|e| {
+        let listed = self
+            .listed
+            .lock()
+            .unwrap()
+            .filter(|at| (Utc::now() - *at).num_milliseconds() <= OBSERVATION_MAX_AGE_MS);
+        // Existing live subscriptions take priority within the heartbeat limit.
+        let mut live = Vec::new();
+        let mut idle = Vec::new();
+        for e in self.all() {
+            if let Some(ch) = e.channel() {
+                if let Ok(_guard) = e.op.try_lock() {
+                    live.extend(ch.observation());
+                }
+                if live.len() == OBSERVATION_LIMIT {
+                    return live;
+                }
+            } else if listed.is_some() && e.host.is_some() {
+                let catalog = e.catalog.lock().unwrap();
+                if catalog["phase"] == "idle" {
+                    idle.push((catalog["updatedAt"].clone(), e.clone()));
+                }
+            }
+        }
+        let Some(at) = listed else { return live };
+        // More hosted histories can be idle than will fit. Prefer recent work
+        // over arbitrary HashMap iteration, after all subscribed sessions.
+        idle.sort_unstable_by(|(a, _), (b, _)| text(b).cmp(text(a)));
+        let at = json!(at.to_rfc3339_opts(SecondsFormat::Millis, true));
+        live.into_iter()
+            .chain(idle.into_iter().filter_map(|(_, e)| {
                 let _guard = e.op.try_lock().ok()?;
-                e.channel()?.observation()
-            })
-            .take(96)
+                if !e.live(&self.ctx)
+                    || e.channel().is_some()
+                    || e.catalog.lock().unwrap()["phase"] != "idle"
+                {
+                    return None;
+                }
+                let mut target = e.target();
+                target["phase"] = json!("idle");
+                target["turnId"] = V::Null;
+                target["observedAt"] = at.clone();
+                Some(target)
+            }))
+            .take(OBSERVATION_LIMIT)
             .collect()
     }
     fn handover_blocked(&self) -> bool {

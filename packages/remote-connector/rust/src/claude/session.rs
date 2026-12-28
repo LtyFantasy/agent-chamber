@@ -293,11 +293,25 @@ impl Session {
     }
 
     pub fn state(&self) -> Value {
+        self.command_state(false)
+    }
+
+    // A verified inbox can receive one idle send before Web opens history.
+    // Never persist "opened", advance the timeline or enable hook approvals.
+    pub(super) fn command_state(&self, wake: bool) -> Value {
         let mut state = self.grant.target(&self.sid, &self.runtime);
-        let live = self.opened
+        let live = (self.opened
+            || (wake
+                && self.instance.phase() == "idle"
+                && self.phase.is_none_or(|phase| phase == "idle")
+                && self.turn.is_none()
+                && !self.blocked()
+                && self.mode.is_some()
+                && self.file.is_some()
+                && clock() - self.observed <= OBSERVATION_MAX_AGE_MS))
             && self.token.is_some()
             && self.instance.active().is_some_and(|r| r.supported);
-        let kind = if !self.opened {
+        let kind = if !self.opened && !live {
             "catalog"
         } else if matches!(self.instance, Occupant::Absent) {
             "history"
@@ -333,7 +347,7 @@ impl Session {
         if live && turn.is_some() && !self.children.is_empty() {
             caps["native"]["subagents"] = json!({"dispatched":self.children.len(),"running":self.children.values().filter(|v|**v).count()});
         }
-        if self.opened {
+        if self.opened || live {
             let mut controls = if self.timeline.controls.is_object() {
                 self.timeline.controls.clone()
             } else {
@@ -404,10 +418,10 @@ impl Session {
     }
 
     pub fn presence(&self) -> Option<Value> {
-        if !self.opened || self.token.is_none() || clock() - self.observed > 20000 {
+        if self.token.is_none() || clock() - self.observed > OBSERVATION_MAX_AGE_MS {
             return None;
         }
-        let state = self.state();
+        let state = self.command_state(true);
         let phase = s(&state, "phase");
         let expected = match self.instance.phase() {
             "input" if self.blocked() => "approval",
@@ -551,6 +565,8 @@ impl Session {
             self.children.clear();
             self.posts.clear();
             self.approvals = Approvals::default();
+            // A new inbox cannot inherit permission evidence from the old one.
+            self.mode = None;
             self.token = Some(token.into());
             self.persist(ctx)?;
         }

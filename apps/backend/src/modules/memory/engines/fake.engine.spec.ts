@@ -54,6 +54,22 @@ describe('FakeEngine', () => {
     expect(engine.name).toBe('fake');
   });
 
+  it('同一正文的 preserve 不会镜像 remember，重复 preserve 仍为别名', async () => {
+    const original = await engine.nominate(TARGET, nominateInput());
+    const kept = await engine.nominate(TARGET, {
+      ...nominateInput({ ledgerId: 'author' }),
+      intent: 'preserve',
+    });
+    const alias = await engine.nominate(TARGET, {
+      ...nominateInput({ ledgerId: 'alias' }),
+      intent: 'preserve',
+    });
+    expect(original.ok && kept.ok && alias.ok).toBe(true);
+    if (!original.ok || !kept.ok || !alias.ok) return;
+    expect(kept.value.duplicate).toBe(false);
+    expect(kept.value.memoryIds).not.toEqual(original.value.memoryIds);
+    expect(alias.value.canonicalNominationId).toBe(kept.value.engineNominationId);
+  });
   it('确定性：memory_id = mem_ + sha256(workspaceId:content)[:16]（跨实例同正文同 id）', async () => {
     const content = '[ruling] 同样一段正文';
     const first = await engine.nominate(TARGET, nominateInput({ content }));

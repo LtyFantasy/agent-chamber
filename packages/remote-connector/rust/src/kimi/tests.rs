@@ -2,6 +2,23 @@ use super::*;
 use projection::Projection;
 
 #[test]
+fn only_explicit_idle_kap_sessions_without_pending_input_are_candidates() {
+    let mut row = json!({"activity":"idle","pending_interaction":"none","archived":false});
+    assert!(idle_in_kap(&row));
+    for (key, value) in [
+        ("activity", json!("turn")),
+        ("pending_interaction", json!("approval")),
+        ("pending_interaction", V::Null),
+        ("archived", json!(true)),
+        ("archived", V::Null),
+    ] {
+        let old = std::mem::replace(&mut row[key], value);
+        assert!(!idle_in_kap(&row));
+        row[key] = old;
+    }
+}
+
+#[test]
 fn shared_index_registers_only_the_session_owner() {
     assert_eq!(local_owner(true, true, "", None, false), Some(DESKTOP));
     assert_eq!(local_owner(true, true, "cli/web", None, false), Some(WEB));

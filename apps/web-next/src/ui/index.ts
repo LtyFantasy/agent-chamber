@@ -16,8 +16,8 @@
  */
 export { Icon } from './icons';
 export { Logo } from './Logo';
-export { Panel, SectionTitle, Divider, Kv, Tag, StatusDot } from './primitives';
-export type { TagTone } from './primitives';
+export { Panel, PageHeader, Divider, Kv, Tag, StatusDot } from './primitives';
+export type { PageHeaderProps, TagTone } from './primitives';
 export { Avatar } from './avatar';
 export { Button, IconButton, iconButtonClassName } from './buttons';
 export { Field, Input, Textarea, Select, Toggle } from './forms';

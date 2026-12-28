@@ -52,12 +52,15 @@ import {
   Query,
   UseGuards,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
+  Header,
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery, ApiParam, ApiResponse } from '@nestjs/swagger';
 import { TopicService } from './topic.service';
 import { Optional } from '@nestjs/common';
+import { nativeSource, nativeSourceHint, ReplyMessageDto } from '../remote/session-message.dto';
 import { RemotePostsService } from '../remote/remote-posts.service';
 import { PermissionService } from '../../common/services/permission.service';
 import { OwnerProxyService } from '../../common/services/owner-proxy.service';
@@ -623,6 +626,9 @@ export class TopicController {
   @ApiOperation({
     summary: 'Send message',
     description:
+      'For an optional return route, provide fromHarness and fromNativeSessionId together. ' +
+      nativeSourceHint +
+      ' Omit notifyMode to post silently. To alert one @mention, set when_idle. ' +
       'Send a message in the topic. The sender must be a topic participant, or the topic must be publicly visible. ' +
       'Attachments: upload files first via POST /attachments?topicId=<id> (multipart field "file", any type, ≤10MiB), ' +
       'then pass up to 9 returned ids in attachmentIds — every id must exist, be uploaded by you, be bound to this topic, ' +
@@ -656,7 +662,15 @@ export class TopicController {
     await this.permService.ensureCan(topic, actor, 'read', { hasAccess });
     // 透传 senderRole（human admin 对 private 话题发消息放行，见 topic.service sendMessage）
     // AGENT-CODE-HOOK | Remote Harness §3.4、§12.15. Never add a route or proof to a Topic event.
-    const { notifyMode, notifySessionId, ...post } = dto;
+    const source = nativeSource(dto);
+    const {
+      notifyMode,
+      notifySessionId,
+      fromHarness: _h,
+      fromNativeSessionId: _n,
+      fromEndpointId: _e,
+      ...post
+    } = dto;
     const result = await this.topicService.sendMessage(
       topicId,
       actor.id,
@@ -664,18 +678,60 @@ export class TopicController {
       post,
       actor.role,
     );
-    if (!notifyMode || actor.type !== ActorType.AGENT) return result;
+    if ((!notifyMode && !source) || actor.type !== ActorType.AGENT) return result;
     try {
       if (!this.posts) throw new Error('Collaboration unavailable');
       const notification =
         'idempotentReplay' in result && result.idempotentReplay
           ? await this.posts.receipt(actor.id, result.id)
-          : await this.posts.request(actor.id, result.id, notifyMode, notifySessionId);
+          : await this.posts.request(
+              actor.id,
+              result.id,
+              notifyMode ?? 'silent',
+              notifySessionId,
+              source,
+            );
       return { ...result, notification };
     } catch {
       // Publishing already succeeded. An uncertain receipt must never cause a second post or wake.
       return { ...result, notification: { state: 'unknown', reason: 'receipt_unavailable' } };
     }
+  }
+
+  /** RH-35. Only the stored parent selects the route. Topic checks and idempotency stay on the ordinary post path. */
+  @UseGuards(JwtOrApiKeyGuard)
+  @Post('messages/:messageId/reply')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'reply_message',
+    summary:
+      'Reply by messageId to the original direct session or the original Topic. Never chooses a new destination.',
+    description:
+      'Use the received messageId and content. Direct replies return to the exact sender when idle. Topic replies are silent by default. To alert the original Topic author, also supply notifyMode, fromHarness and fromNativeSessionId. ' +
+      nativeSourceHint,
+  })
+  @ApiParam({
+    name: 'messageId',
+    description: 'Received direct message ID or Topic post ID. Never a session or delivery ID.',
+  })
+  async replyMessage(
+    @Param('messageId', ParseUUIDPipe) id: string,
+    @CurrentActor() actor: UnifiedActor,
+    @Body() dto: ReplyMessageDto,
+  ) {
+    if (actor.type !== ActorType.AGENT || !this.posts)
+      throw new ForbiddenException('Agent required');
+    const message = id.toLowerCase();
+    const topic = await this.posts.topicForReply(message);
+    if (!topic) return this.posts.sendDirect(actor.id, dto, message);
+    // Current Connectors only attest topic_controller_send_message. Do not issue
+    // a challenge for a reply tool that cannot produce a matching observation.
+    if (dto.notifyMode && !nativeSource(dto))
+      throw new BadRequestException('A Topic reminder needs fromHarness and fromNativeSessionId');
+    const post = await this.sendMessage(topic, actor, { ...dto, replyTo: message });
+    if (post.topicId !== topic || post.replyTo !== message)
+      throw new ConflictException('Request key already used for a different Topic message');
+    return post;
   }
 
   @UseGuards(JwtOrApiKeyGuard)

@@ -27,7 +27,7 @@ import { readMemoryCorrectionChain, readMemoryNomination } from '../../lib/memor
 import { buildMemoryCorrectionChain, memoryDetailHref, MEMORY_FORMATION_LABEL, MEMORY_STATUS_LABEL, memoryWorkbenchHref, parseMemoryDetailFrom, parseMemoryWorkbenchQuery } from '../../lib/memory-routes';
 import { PageBack } from '../../components/PageBack';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
-import { Button, EmptyState, ErrorState, Kv, Loading, Panel, SectionTitle, Tag } from '../../ui';
+import { Button, EmptyState, ErrorState, Kv, Loading, Panel, PageHeader, Tag } from '../../ui';
 import { MemoryCorrectionChain } from './MemoryCorrectionChain';
 import { MemoryEngineProjection } from './MemoryEngineProjection';
 import { MemorySourceList } from './MemorySourceLinks';
@@ -76,7 +76,7 @@ export default function MemoryDetailScene({ id, urlProject, version, from = null
 
   if (detailRead.state.status === 'loading') return drawer
     ? <Loading label={tr('memory.loadingEntry')} />
-    : <div className="space-y-4"><SectionTitle title={tr('memory.loadingEntry')} /><Loading label={tr('memory.loadingEntry')} /></div>;
+    : <div className="space-y-4"><PageHeader title={tr('memory.loadingEntry')} /><Loading label={tr('memory.loadingEntry')} /></div>;
   if (detailRead.state.status === 'error' || !detail) return drawer
     ? <ErrorState title={tr('memory.entryLoadFailed')} description={detailRead.state.status === 'error' ? detailRead.state.message : tr('memory.entryMissing')} onRetry={detailRead.state.status === 'error' && !(detailRead.state.error instanceof HttpError && detailRead.state.error.status === 404) ? detailRead.retry : undefined} />
     : <div className="space-y-4"><Link href="/memory" className="inline-flex min-h-11 items-center text-teal-d hover:underline">{tr('memory.backToMemory')}</Link><ErrorState title={tr('memory.entryLoadFailed')} description={detailRead.state.status === 'error' ? detailRead.state.message : tr('memory.entryMissing')} onRetry={detailRead.state.status === 'error' && !(detailRead.state.error instanceof HttpError && detailRead.state.error.status === 404) ? detailRead.retry : undefined} action={<Link href="/memory" className="inline-flex min-h-11 items-center text-teal-d hover:underline">{tr('memory.backToProjects')}</Link>} /></div>;
@@ -86,17 +86,23 @@ export default function MemoryDetailScene({ id, urlProject, version, from = null
   const fromQuery = parseMemoryDetailFrom(from ?? undefined);
   const restoredFrom = fromQuery?.project === detail.projectId ? memoryWorkbenchHref(fromQuery) : null;
   const backHref = restoredFrom ?? memoryWorkbenchHref({ ...parseMemoryWorkbenchQuery(''), project: detail.projectId });
-  return <div className="min-w-0 space-y-5" data-testid="memory-detail-scene" data-variant={variant}>
+  return <div className="min-w-0 space-y-3" data-testid="memory-detail-scene" data-variant={variant}>
     <div ref={versionHeading} tabIndex={-1} className="min-w-0 space-y-2 outline-none" data-testid="memory-version-heading">
       {drawer
         ? <>
           <div className="flex flex-wrap gap-2"><Tag tone="teal">{detail.category}</Tag><Tag>{MEMORY_STATUS_LABEL[detail.status]}</Tag><Tag>{MEMORY_FORMATION_LABEL[detail.formationState]}</Tag>{metadata && <Tag tone="amber">{tr('memory.bodyRestricted')}</Tag>}</div>
           <h3 className="break-words font-display text-subtitle text-ink">{metadata ? tr('memory.entryMetadataOnly', { value: detail.category }) : detail.subject}</h3>
         </>
-        : <div className="flex items-start gap-3">
-          <PageBack href={backHref} label={restoredFrom ? tr('memory.backToOriginalLedger') : tr('memory.backToProjectLedger')} className="mt-1" />
-          <div className="min-w-0 flex-1"><SectionTitle title={metadata ? tr('memory.entryMetadataOnly', { value: detail.category }) : detail.subject} right={<div className="flex flex-wrap gap-2"><Tag tone="teal">{detail.category}</Tag><Tag>{MEMORY_STATUS_LABEL[detail.status]}</Tag><Tag>{MEMORY_FORMATION_LABEL[detail.formationState]}</Tag>{metadata && <Tag tone="amber">{tr('memory.bodyRestricted')}</Tag>}</div>} /></div>
-        </div>}
+        : <PageHeader
+          left={<PageBack href={backHref} label={restoredFrom ? tr('memory.backToOriginalLedger') : tr('memory.backToProjectLedger')} />}
+          title={metadata ? tr('memory.entryMetadataOnly', { value: detail.category }) : detail.subject}
+          right={<>
+            <Tag tone="teal">{detail.category}</Tag>
+            <Tag>{MEMORY_STATUS_LABEL[detail.status]}</Tag>
+            <Tag>{MEMORY_FORMATION_LABEL[detail.formationState]}</Tag>
+            {metadata && <Tag tone="amber">{tr('memory.bodyRestricted')}</Tag>}
+          </>}
+        />}
     </div>
     {urlProject && urlProject !== detail.projectId && <p role="status" className="border-l-2 border-amber bg-amber/5 px-3 py-2 text-body-small text-ink2">{tr('memory.projectMismatch')}</p>}
     <div className={drawer ? 'grid min-w-0 gap-5' : 'grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_22rem]'}>

@@ -28,7 +28,7 @@
  *     ∧ **无在途行**。在途行（`formation_state=submitted`）能解释"引擎有你映射不到的记忆"
  *     （刚形成还没收敛）；此时喊狼来了会让消费方怀疑整批数据。
  *   - **`emptyReason` 三值互斥**：有结果 `none` / 引擎零结果 `no_matches` /
- *     有结果但**全被过滤** `all_filtered`——后两者下一步动作不同（换问法 vs 申请来源权限）。
+ *     有结果但**全被过滤** `all_filtered`。无归属映射与来源不可见分别计数。
  *   - **`filtered_count` 只落遥测**（不进响应体）：精确条数会泄露"有多少条你看不到"，
  *     响应只给布尔 `filteredByPermission` + 提示文案。
  *   - **`moved` 只对 doc 有定义**：拿**当前** `docs.content_hash` 与冻结 `versionHash` 比；
@@ -230,8 +230,8 @@ export class MemoryRecallService {
     const engineDataSuspect = unmappedCount > 0 && mapping.hasCommitted && !mapping.hasInFlight;
     if (engineDataSuspect) {
       logger.warn(
-        `memory engine data suspect project=${projectId} unmapped=${unmappedCount} — the engine ` +
-          'returned memories that map to no committed ledger row of this project',
+        `memory recall project=${projectId} unmapped=${unmappedCount} — no committed ledger ` +
+          'mapping for these items. Engine-generated group summaries can also lack a ledger row.',
       );
     }
 

@@ -760,6 +760,9 @@ describe('MemoryRecallService（召回与记忆详情）', () => {
       const { service } = suspectHarness([buildLedgerRow()]);
       const response = await service.recall(agentActor(), PROJECT_ID, recallDto());
       expect(response.engineDataSuspect).toBe(true);
+      expect(response.items).toEqual([]);
+      expect(response.emptyReason).toBe('all_filtered');
+      expect(response.filteredByPermission).toBe(false);
     });
 
     it('存在在途行（submitted）⇒ **不喊狼来了**（在途能解释未映射）', async () => {

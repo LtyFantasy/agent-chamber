@@ -6,7 +6,7 @@
  * [代码职责] 原 admission/来源归属证明、短事务预约、稳定 key、CAS 采纳与公开历史。
  * [权威文档] DocSpace docs/api-definition.md §19.12；docs/spec.md §3.2.32。
  * [关键不变量] 锁序 project→owner→operation；HTTP/Source I/O 锁外；绝不自动 ack/串代。
- * [关联代码] memory-formation.service.ts 的全部父 applyAttempt 共用此串行点。
+ * [关联代码] memory-formation.service.ts 与 memory-projection-collector.service.ts 共用项目锁和原受理证明。
  * [修改检查]
  *   □ 已读权威文档，确认设计意图
  *   □ 已核对不变量与关联代码
@@ -17,10 +17,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { type EntityManager, In, Repository } from 'typeorm';
+import { type EntityManager, In, IsNull, Not, Repository } from 'typeorm';
 import {
   MEMORY_FORMATION_OUTCOME,
   MEMORY_FORMATION_STATE,
+  MEMORY_NOMINATION_INTENT,
   MEMORY_NOMINATION_STATUS,
   MEMORY_PROJECT_STATUS,
 } from '@agent-chamber/shared';
@@ -45,6 +46,7 @@ import { buildSourceLocator } from './memory-content.assembler';
 import {
   buildFormationHint,
   MEMORY_HINT,
+  MEMORY_PROJECTION_ACTION,
   memoryNominationConflict,
   memoryProjectConflict,
   memorySourceRefForbidden,
@@ -73,6 +75,8 @@ export function admissionPayloadDigest(
   return digest([
     project.engineWorkspaceId,
     project.engineActorId,
+    // 旧 remember 的六元组与字节序列不变。新 preserve 增加意图，禁止同正文跨意图认领证明。
+    ...(row.intent === MEMORY_NOMINATION_INTENT.PRESERVE ? [row.intent] : []),
     row.category,
     payload.content,
     payload.rationale,
@@ -592,7 +596,7 @@ export class MemoryReformationService {
           owner,
           operation,
           inspected.failure,
-          'parent_inspect',
+          MEMORY_PROJECTION_ACTION.INSPECT,
         );
         if (!recorded.adopted) return this.result(project, row, recorded.current);
         operation = recorded.current;
@@ -799,6 +803,7 @@ export class MemoryReformationService {
   private frozenInput(row: MemoryNomination) {
     return {
       ledgerId: row.id,
+      intent: row.intent,
       category: row.category,
       content: row.content,
       rationale: row.rationale,
@@ -807,7 +812,7 @@ export class MemoryReformationService {
   }
 
   /** Independently validate either origin against the original key, frozen payload and project identity. */
-  private validAdmission(project: MemoryProject, row: MemoryNomination): boolean {
+  private validAdmission(project: MemoryProject, row: MemoryNomination, wireOnly = false): boolean {
     const sources = admissionSources(row.admissionProof);
     const bound = (record: Record<string, unknown>): boolean =>
       record.key === buildNominationIdempotencyKey(row.id) &&
@@ -832,6 +837,7 @@ export class MemoryReformationService {
         wire.receipt.canonical_nomination_id === wire.receipt.nomination_id)
     )
       return true;
+    if (wireOnly) return false;
     const stored = sources.storedAdmission;
     const proof = stored?.proof;
     return !!(
@@ -853,6 +859,62 @@ export class MemoryReformationService {
         (proof.admission_kind === 'canonical' &&
           proof.nomination_id === proof.canonical_nomination_id))
     );
+  }
+
+  /**
+   * 自动收取只接受原 key 的实收回执。历史缺证不补查，不以当前投影反推原归属；
+   * alias 的 nomination_id 可以与 canonical 相同，必须看原回执的 duplicate。
+   */
+  observedParent(project: MemoryProject, row: MemoryNomination): Record<string, unknown> | null {
+    const wire = admissionSources(row.admissionProof).wireObserved;
+    const receipt = wire?.receipt;
+    if (
+      !this.namespace() ||
+      wire?.credentialRef !== project.engineCredentialRef ||
+      !object(receipt) ||
+      !text(receipt.event_id) ||
+      !text(receipt.job_id) ||
+      receipt.job_id !== row.engineJobId ||
+      receipt.nomination_id !== row.engineNominationId ||
+      (receipt.canonical_nomination_id ?? receipt.nomination_id) !==
+        effectiveAdmissionParent(row) ||
+      (receipt.duplicate === true && !text(receipt.canonical_nomination_id)) ||
+      (receipt.duplicate === false &&
+        digest(locators(receipt)) !== digest(this.frozenInput(row).sourceLocators.sort())) ||
+      !this.validAdmission(project, row, true)
+    )
+      return null;
+    return receipt;
+  }
+
+  /** 只按原 ID 读当前 parent。绝不携带冻结正文、幂等键或启动显式操作。 */
+  async inspectSubmitted(
+    project: MemoryProject,
+    row: MemoryNomination,
+    receipt: Record<string, unknown>,
+  ): Promise<MemoryNominationResult | null> {
+    if (!this.engine || receipt.duplicate !== false || !row.engineNominationId) return null;
+    const result = await this.engine.inspectNomination(this.target(project), {
+      nominationId: row.engineNominationId,
+    });
+    if (!result.ok) return null;
+    const value = result.value;
+    const raw = value.currentEvidence;
+    if (
+      !raw ||
+      raw.accepted !== true ||
+      raw.durable !== true ||
+      raw.duplicate !== false ||
+      raw.deferred !== false ||
+      raw.completeIds !== true ||
+      raw.retry_of_nomination_id ||
+      raw.event_id !== receipt.event_id ||
+      value.jobId !== row.engineJobId ||
+      (value.canonicalNominationId && value.canonicalNominationId !== row.engineNominationId)
+    )
+      return null;
+    this.assertCurrentOwner(project, row, value);
+    return value;
   }
 
   /** Canonical is an admission fact; alias projection IDs never promote an alias to owner. */
@@ -1125,6 +1187,8 @@ export class MemoryReformationService {
         owners.length > 1 ? 'canonical_owner_ambiguous' : 'canonical_admission_unproven',
       );
     const owner = owners[0];
+    if (owner.intent !== request.intent)
+      this.fail(request, MEMORY_HINT.REFORM_OWNER_UNPROVEN, 'canonical_intent_mismatch');
     this.assertCurrentOwner(project, owner, parent);
     const verdicts = await this.access.evaluateSourceRefs(actor, [
       ...(request.sourceRefs ?? []),
@@ -1135,7 +1199,7 @@ export class MemoryReformationService {
   }
 
   /** Lock and compare the exact prepared project before any mutation; all calls use one manager. */
-  private async lockProject(manager: EntityManager, snapshot: MemoryProject): Promise<void> {
+  async lockProject(manager: EntityManager, snapshot: MemoryProject): Promise<void> {
     const fresh = await manager
       .getRepository(MemoryProject)
       .findOne({ where: { id: snapshot.id }, lock: { mode: 'pessimistic_write' } });
@@ -1195,7 +1259,11 @@ export class MemoryReformationService {
           return existing;
         }
         const previous = await manager.getRepository(MemoryFormationEvent).findOne({
-          where: { ledgerId: owner.id },
+          // 不拿已被收取终态取代的迟到回执作为显式操作的父快照。兼容旧 action_kind=NULL。
+          where: [
+            { ledgerId: owner.id, actionKind: Not(MEMORY_PROJECTION_ACTION.LATE) },
+            { ledgerId: owner.id, actionKind: IsNull() },
+          ],
           order: { createdAt: 'DESC', retryCount: 'DESC', id: 'DESC' },
         });
         const raw = parent.currentEvidence!;

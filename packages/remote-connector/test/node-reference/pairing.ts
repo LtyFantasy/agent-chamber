@@ -9,7 +9,6 @@ import {
   discoveryHarnesses,
   type DiscoveryHarness,
   PROTOCOL_VERSION,
-  redeemSchema,
   type Credential,
   type RemoteWorkspace,
 } from '@agent-chamber/remote-protocol';
@@ -18,12 +17,13 @@ import { chamberOrigin } from './origin';
 import { authorizeDevice } from './authorization';
 
 export interface PairOptions {
-  /** Web 与 API 可分站。仅 Web 打开确认页，凭据始终由 API 原站兑换。 */
+  /** Web 与 API 可分站。仅 Web 打开确认页，设备始终向 API 原站领取授权。 */
   webOrigin?: string;
   server: string;
   name?: string;
   workspaces?: string[];
-  code: string;
+  browser: boolean;
+  signal: AbortSignal;
   stateDir?: string;
   /** Only a new pairing may select a different family or Kimi service. */
   harness?: string;
@@ -176,26 +176,13 @@ export function statePaths(dir = account().state()) {
   };
 }
 
-async function redeem(server: string, { code, name }: PairOptions) {
-  const response = await fetch(new URL('/api/v1/remote/pairings/redeem', server), {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(15000),
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(redeemSchema.parse({ code, name: name ?? hostname() })),
-  });
-  if (!response.ok) throw new Error('Pairing failed');
-  const { data } = (await response.json()) as { data?: Credential };
-  return data;
-}
-
 export async function pairConnector(
-  options: PairOptions | (Omit<PairOptions, 'code'> & { browser: boolean; signal: AbortSignal }),
+  options: PairOptions,
+  ui?: Parameters<typeof authorizeDevice>[5],
 ): Promise<{ endpointId: string }> {
   const server = chamberOrigin(options.server).origin;
   const paths = statePaths(options.stateDir);
   const roots = options.workspaces ?? [];
-  if (!roots.length && 'code' in options) throw new Error('Legacy pairing requires workspaces');
   const discovery = !roots.length ? automaticSelection(options.harness) : undefined;
   const grants = roots.length ? workspaceGrants(roots, options.harness) : [];
   // 只固定档案入口，不探测服务或会话。未安装 Kimi 不阻断 Codex 配对。
@@ -212,30 +199,18 @@ export async function pairConnector(
   });
   checkProfile(paths.dir, true);
   if (existsSync(paths.config)) throw new Error('Already paired');
-  // 先确认当前用户凭据存储可用，再消费一次性码。
+  // 在发起授权前先验证当前用户的凭据存储可用。
   account().protect('Protect', randomBytes(32));
-  const data =
-    'code' in options
-      ? await redeem(server, options)
-      : await authorizeDevice(
-          server,
-          options.name ?? hostname(),
-          workspaces,
-          options.browser,
-          options.signal,
-          undefined,
-          discovery,
-          options.webOrigin,
-        );
-  if (
-    !data ||
-    !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(data.endpointId) ||
-    typeof data.token !== 'string' ||
-    !/^[\x21-\x7e]{1,4096}$/.test(data.token)
-  ) {
-    throw new Error('Invalid device credential');
-  }
-  const { endpointId, token } = data;
+  const { endpointId, token } = await authorizeDevice(
+    server,
+    options.name ?? hostname(),
+    workspaces,
+    options.browser,
+    options.signal,
+    ui,
+    discovery,
+    options.webOrigin,
+  );
   const streamId = randomUUID();
   const encryptionKey = randomBytes(32).toString('base64');
   const config: DeviceConfig = {

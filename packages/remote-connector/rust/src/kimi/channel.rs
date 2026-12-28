@@ -157,7 +157,7 @@ impl Channel {
         let p = &s.projection;
         if !p.ready
             || p.state["phase"] == "unknown"
-            || (chrono::Utc::now() - at).num_milliseconds() > 20000
+            || (chrono::Utc::now() - at).num_milliseconds() > OBSERVATION_MAX_AGE_MS
         {
             return None;
         }

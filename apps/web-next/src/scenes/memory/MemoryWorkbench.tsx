@@ -30,7 +30,7 @@ import { withAuthRetry } from '../../lib/auth-retry';
 import { MEMORY_RECALL_QUERY_MAX_LENGTH, readMemoryProjects, type MemoryProject, type MemoryProjectPage } from '../../lib/memory-api';
 import { memoryWorkbenchHref, parseMemoryWorkbenchQuery, type MemorySearchMode, type MemoryViewMode, type MemoryWorkbenchQuery } from '../../lib/memory-routes';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
-import { Button, Drawer, EmptyState, ErrorState, FilterGroup, Input, Loading, SectionTitle, Select, Tag, useToast } from '../../ui';
+import { Button, Drawer, EmptyState, ErrorState, FilterGroup, Input, Loading, PageHeader, Select, Tag, useToast } from '../../ui';
 import MemoryDetailScene from './MemoryDetailScene';
 import { MemoryLedger } from './MemoryLedger';
 import { MemoryProjectCreateDialog } from './MemoryProjectCreateDialog';
@@ -163,7 +163,7 @@ export default function MemoryWorkbench() {
   }
 
   return <div className="min-w-0 space-y-3" data-testid="memory-workbench">
-    <SectionTitle title={tr('nav.memory')} right={<div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 md:w-auto">
+    <PageHeader title={tr('nav.memory')} right={<div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 md:w-auto">
       {/* 切项目视图走 push，保留项目与账本搜索参数。 */}
       <FilterGroup label={tr('memory.view')} className="shrink-0" value={query.view ?? 'ledger'} onChange={(id) => navigate({ ...query, view: id as MemoryViewMode }, true)} items={[
         { id: 'ledger', label: tr('memory.ledger') }, { id: 'graph', label: tr('memory.graph') },

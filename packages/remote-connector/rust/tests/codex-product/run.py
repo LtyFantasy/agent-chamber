@@ -17,9 +17,13 @@ import os
 from pathlib import Path
 import re
 import secrets
+import runpy
 import sys
 import tempfile
 import uuid
+
+
+authorization = runpy.run_path(str(Path(__file__).resolve().parents[1] / "authorization.py"))
 
 
 def check(condition, why):
@@ -115,9 +119,7 @@ def reply(text):
 
 class Loopback:
     def __init__(self):
-        self.token = "rh1_" + secrets.token_urlsafe(32)
-        self.code = secrets.token_hex(16)
-        self.paired = False
+        self.auth = authorization["Authorization"]("codex")
         self.connections = asyncio.Queue()
         self.writers = set()
         self.failed = asyncio.get_running_loop().create_future()
@@ -152,15 +154,12 @@ class Loopback:
             raw = await reader.readexactly(size)
             status = "200 OK"
             mime = "application/json"
-            if method == "POST" and path == "/api/v1/remote/pairings/redeem":
-                check(not self.paired and json.loads(raw) == dict(name="fixture", code=self.code),
-                      "unexpected device pairing")
-                self.paired = True
-                body = json.dumps(dict(data=dict(endpointId=uid(), token=self.token))).encode()
+            if method == "POST" and path.startswith("/api/v1/remote/authorizations/"):
+                body = json.dumps(self.auth.respond(path, h, json.loads(raw))).encode()
             elif method == "POST" and path == "/v1/responses":
                 mime, body = "text/event-stream", self.model(json.loads(raw))
             elif method == "GET" and path == "/ws/remote":
-                check(self.paired and h.get("authorization") == "Bearer " + self.token,
+                check(self.auth.token and h.get("authorization") == "Bearer " + self.auth.token,
                       "unexpected device identity")
                 check(h["upgrade"].lower() == "websocket" and h["sec-websocket-version"] == "13",
                       "websocket handshake")
@@ -448,10 +447,9 @@ trust_level = "trusted"
         children.append(child)
         return child
 
-    async def cli(command, *flags, data=None):
-        child = await spawn(args.bin, command, "--state-dir", state, *flags,
-                            stdin=pipe if data else null, stdout=pipe)
-        output, _ = await asyncio.wait_for(child.communicate(data), 20)
+    async def cli(command, *flags):
+        child = await spawn(args.bin, command, "--state-dir", state, *flags, stdout=pipe)
+        output, _ = await asyncio.wait_for(child.communicate(), 20)
         check(child.returncode == 0, f"connector {command} exited {child.returncode}")
         return output
 
@@ -478,8 +476,11 @@ trust_level = "trusted"
                                    sourceKinds=["cli", "vscode", "appServer"])
         check([t["id"] for t in page["data"]] == [native], "native project filter failed")
         passed("two loaded native threads, fixed project filter returned one")
-        await cli("pair", "--legacy", "--no-browser", "--server", site, "--name", "fixture",
-                  "--workspace", project, "--harness", "codex", data=(peer.code + "\n").encode())
+        enrolled = await asyncio.to_thread(authorization["enroll"], [
+            args.bin, "pair", "--no-browser", "--state-dir", state, "--server", site,
+            "--name", "fixture", "--workspace", project, "--harness", "codex"],
+            cwd=project, env=env, timeout=20)
+        check(enrolled.returncode == 0 and peer.auth.claims == 1, "pairing failed")
         worker = await spawn(args.bin, "run", "--proxy", args.codex, "--state-dir", state)
         cloud = Cloud(peer, project, native, private)
         turns = await cloud.exercise(first)

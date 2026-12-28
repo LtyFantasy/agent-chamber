@@ -2,7 +2,7 @@
 
 /**
  * AGENT-CODE-HOOK | Remote Sessions 工作台
- * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §3、§6、§12.4、§12.9、§12.12、§12.18–12.20、RH-25。
+ * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §3、§6、§12.4、§12.9、§12.12、§12.18–12.20、RH-25、§12.40。
  * 按人类账号隔离内存态，只有用户操作才可打开原会话或新建。切换账号卸载订阅与所有正文。
  * 修改时同步权威文档并回归 tests/remote.test.tsx、Shell 和移动布局。
  */
@@ -13,7 +13,7 @@ import { useAuth } from '../../components/auth/AuthProvider';
 import { remoteApi, type RemoteApi } from '../../lib/remote-api';
 import { useVisualViewport } from '../../lib/use-visual-viewport';
 import { useMediaQuery } from '../../lib/use-media-query';
-import { Button, ErrorState, Icon, IconButton, Loading, StatusDot } from '../../ui';
+import { Button, ErrorState, Icon, IconButton, Loading, PageHeader, StatusDot } from '../../ui';
 import { cn } from '../../utils/cn';
 import { useDirectoryFold } from './use-directory-fold';
 import { useDirectorySwipe } from './use-directory-swipe';
@@ -189,76 +189,79 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
   return (
     <section
       ref={workspace}
+      data-page-fill
       data-remote-detail={detail || undefined}
       className={cn(
         'flex flex-col gap-2 sm:gap-3 text-body-small text-ink2',
         detail
           ? 'relative min-h-0 h-dvh pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]'
-          : 'min-h-60 -my-4 -mx-2 sm:-my-6 sm:mx-0 md:-my-3 h-[calc(100dvh-var(--spacing-header)-1rem)] max-md:pb-[env(safe-area-inset-bottom)] md:h-[calc(100dvh-var(--spacing-header)-2.5rem)]',
+          : 'h-full min-h-60 -mx-2 sm:mx-0 max-md:pb-[env(safe-area-inset-bottom)]',
       )}
     >
-      <header
-        className={cn('flex shrink-0 items-center justify-between gap-2', detail && 'hidden')}
-      >
-        <div className="brackets-tl min-w-0 pl-3 py-1">
-          <h1 className="font-display leading-tight text-subtitle sm:text-title text-ink">
-            {tr('nav.remoteSessions')}
-          </h1>
-        </div>
-        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-          <span className="hidden md:flex gap-2 items-center mr-2 text-code">
-            <StatusDot status={error ? 'offline' : live ? 'online' : 'idle'} />
-            {error
-              ? tr('remote.syncStopped')
-              : live
-                ? tr('remote.live')
-                : tr('remote.reconnecting')}
-          </span>
-          <IconButton
-            aria-label={tr('remote.refreshSessions')}
-            name="retry"
-            className="max-sm:border-transparent"
-            onClick={refresh}
-          />
-          <Button
-            size="sm"
-            onClick={manage}
-            aria-label={
-              (devices.length
-                ? tr('remote.deviceCount', { value: devices.length })
-                : tr('remote.devices')) +
-              (updateFailures ? tr('remote.deviceUpdateAttention', { value: updateFailures }) : '')
-            }
-          >
-            <span className="inline-flex items-center gap-1 whitespace-nowrap text-body-small tracking-normal">
-              {tr('remote.devices')}
-              {devices.length > 0 && <span className="hidden sm:inline"> · {devices.length}</span>}
-              {updateFailures > 0 && (
-                <span
-                  className="inline-grid size-4 place-items-center border border-amber bg-amber/10 font-semibold leading-none text-ink"
-                  title={tr('remote.connectorNeedsAttention')}
-                  aria-hidden="true"
-                >
-                  !
-                </span>
-              )}
-            </span>
-          </Button>
-          {devices.length > 0 && (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={create}
-              disabled={!usable || awaiting(commands.operations.create)}
-            >
-              <span className="flex items-center gap-1 text-body-small tracking-normal whitespace-nowrap">
-                <Icon name="plus" size={14} className="hidden sm:block" />
-                {tr('remote.new')}
+      {!detail && (
+        <PageHeader
+          title={tr('nav.remoteSessions')}
+          right={
+            <div className="flex items-center flex-wrap justify-end gap-1 sm:gap-2">
+              <span className="hidden md:flex gap-2 items-center mr-2 text-code">
+                <StatusDot status={error ? 'offline' : live ? 'online' : 'idle'} />
+                {error
+                  ? tr('remote.syncStopped')
+                  : live
+                    ? tr('remote.live')
+                    : tr('remote.reconnecting')}
               </span>
-            </Button>
-          )}
-        </div>
-      </header>
+              <IconButton
+                aria-label={tr('remote.refreshSessions')}
+                name="retry"
+                className="max-sm:border-transparent"
+                onClick={refresh}
+              />
+              <Button
+                size="sm"
+                onClick={manage}
+                aria-label={
+                  (devices.length
+                    ? tr('remote.deviceCount', { value: devices.length })
+                    : tr('remote.devices')) +
+                  (updateFailures
+                    ? tr('remote.deviceUpdateAttention', { value: updateFailures })
+                    : '')
+                }
+              >
+                <span className="inline-flex items-center gap-1 whitespace-nowrap text-body-small tracking-normal">
+                  {tr('remote.devices')}
+                  {devices.length > 0 && (
+                    <span className="hidden sm:inline"> · {devices.length}</span>
+                  )}
+                  {updateFailures > 0 && (
+                    <span
+                      className="inline-grid size-4 place-items-center border border-amber bg-amber/10 font-semibold leading-none text-ink"
+                      title={tr('remote.connectorNeedsAttention')}
+                      aria-hidden="true"
+                    >
+                      !
+                    </span>
+                  )}
+                </span>
+              </Button>
+              {devices.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={create}
+                  disabled={!usable || awaiting(commands.operations.create)}
+                >
+                  <span className="flex items-center gap-1 text-body-small tracking-normal whitespace-nowrap">
+                    <Icon name="plus" size={14} className="hidden sm:block" />
+                    {tr('remote.new')}
+                  </span>
+                </Button>
+              )}
+            </div>
+          }
+        />
+      )}
       {error && directory && (
         <div
           role="alert"
@@ -428,6 +431,13 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
         <AuthorizationDialog
           api={api}
           lookup={dialog.lookup}
+          refresh={refresh}
+          pairedDevice={(id, after) =>
+            usable && directoryRevision >= after && !pendingScopes.includes(id)
+              ? devices.find((d) => d.id === id)
+              : undefined
+          }
+          configure={(id) => setDialog({ kind: 'collaboration', id, focusedId: id })}
           close={() => setDialog(undefined)}
           pair={pair}
         />

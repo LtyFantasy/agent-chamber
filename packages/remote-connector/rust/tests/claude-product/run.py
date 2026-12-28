@@ -29,6 +29,9 @@ import time
 import uuid
 
 
+authorization = runpy.run_path(str(Path(__file__).resolve().parents[1] / "authorization.py"))
+
+
 def check(ok, reason):
     if not ok:
         raise AssertionError(reason)
@@ -48,7 +51,7 @@ class Frames:
     def __init__(self, handler):
         self.io = handler
         h = handler.headers
-        check(h.get("Authorization") == "Bearer " + token, "unexpected device token")
+        check(h.get("Authorization") == "Bearer " + auth.token, "unexpected device token")
         check(h.get("Upgrade", "").lower() == "websocket", "missing websocket upgrade")
         check(h.get("Sec-WebSocket-Version") == "13", "unsupported websocket version")
         for feature in ("Claude", "Session-Tools", "Offline", "Presence", "Directory"):
@@ -242,13 +245,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length") or 0)
-        if self.path != "/api/v1/remote/pairings/redeem" or not 0 < size <= 2048:
+        if not 0 < size <= 2048:
             return self.send_error(404)
         body = json.loads(self.rfile.read(size))
-        if paired.is_set() or body != {"name": device_name, "code": code}:
-            return self.send_error(403)
-        paired.set()
-        data = json.dumps({"data": {"endpointId": endpoint, "token": token}}).encode()
+        data = json.dumps(auth.respond(self.path, self.headers, body)).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
@@ -256,7 +256,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if not paired.is_set():
+        if not auth.token:
             return self.send_error(403)
         if self.path.startswith("/connector/"):
             if self.path != sdk_route or self.headers.get("Authorization"):
@@ -312,12 +312,12 @@ def run():
             note(f"isolated {root.name}, Connector {version}, Claude {claude('--version').strip()}")
             first = claude("-p", "RH24-FIRST", "--model", env["ANTHROPIC_MODEL"], "--session-id", sid)
             check("RH24-ONE" in first and len(turns) == 1, "native loopback session missing")
-            enrolled = subprocess.run(invoke("pair", "--legacy", "--no-browser", "--server", site,
-                                      "--name", device_name, "--workspace", str(project),
-                                      "--harness", "claude-code"), cwd=project, env=env, timeout=30,
-                                      input=(code + "\n").encode(), stdout=subprocess.PIPE, check=True)
-            check(paired.is_set() and json.loads(enrolled.stdout) ==
-                  {"event": "paired", "endpointId": endpoint}, "pairing failed")
+            enrolled = authorization["enroll"](
+                invoke("pair", "--no-browser", "--server", site, "--name", device_name,
+                       "--workspace", str(project), "--harness", "claude-code"),
+                cwd=project, env=env)
+            check(enrolled.returncode == 0 and auth.claims == 1 and json.loads(enrolled.stdout) ==
+                  {"event": "paired", "endpointId": auth.endpoint}, "pairing failed")
             with subprocess.Popen(invoke("run"), cwd=project, env=env, stdin=subprocess.DEVNULL) as worker:
                 try:
                     end = time.monotonic() + 230
@@ -379,11 +379,11 @@ if __name__ == "__main__":
                                                   "hasCompletedProjectOnboarding": True}}}
     (home / ".claude.json").write_text(json.dumps(profile), encoding="utf-8")
     (config / "settings.json").write_text('{"alwaysThinkingEnabled":false}', encoding="utf-8")
-    sid, endpoint = uid(), uid()
+    sid = uid()
     device_name = "RH24-product-" + secrets.token_hex(4)
-    token, code = "rh1_" + secrets.token_urlsafe(32), secrets.token_urlsafe(24)
+    auth = authorization["Authorization"]("claude-code", device_name)
     downloads, turns = [], []
-    paired, connected, release_sdk = threading.Event(), threading.Event(), threading.Event()
+    connected, release_sdk = threading.Event(), threading.Event()
     finished = queue.Queue()
     keep = {"PATH", "SYSTEMROOT", "USER", "USERNAME", "SHELL", "COMSPEC", "WINDIR",
             "PATHEXT", "PROGRAMFILES", "PROGRAMFILES(X86)", "TERM"}

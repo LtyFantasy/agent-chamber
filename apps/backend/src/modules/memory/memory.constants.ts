@@ -137,8 +137,15 @@ export const MEMORY_CONTENT_EXCERPT_MAX_CHARS = 280;
  */
 export const MEMORY_CONTEXT_EPOCH_MAX = 1_000_000_000;
 
-/** 单次恢复扫描的行数上界（方案 §7：启动扫描与 `POST recover` 共用，防一次扫描烧光配额） */
+/** 单批上界。启动 / POST recover 和只读定时收取共用限额，不共用执行路径。 */
 export const MEMORY_RECOVERY_SCAN_LIMIT = 10;
+
+/** 普通提名收取事件。已在途的旧提交到达后仍记历史，不参与当前恢复路径和证据判定。 */
+export const MEMORY_PROJECTION_ACTION = {
+  INSPECT: 'parent_inspect',
+  MIRROR: 'parent_mirror',
+  LATE: 'parent_late',
+} as const;
 
 /** 账本/项目列表缺省页大小 */
 export const MEMORY_DEFAULT_PAGE_SIZE = 20;
@@ -623,7 +630,7 @@ export const MEMORY_HINT = {
    * 引擎未给 admission cause（含引擎侧幂等冲突分支）。
    */
   CONFLICT_MANUAL: 'conflict_manual',
-  /** 409 逐因：namespace 前缀未结算（在途 blocker 会自愈；终拒未结算只能运营侧结算） */
+  /** 409 逐因：核对 Hub 版本与前序终态。alpha.29 的独立新提名无需跳过旧未知项。 */
   CONFLICT_PREFIX_UNRESOLVED: 'conflict_prefix_unresolved',
   /** 409 逐因：三元（scope + workspace + actor）配额耗尽（退避后**续跑本行**，勿同 key POST） */
   CONFLICT_QUOTA_EXCEEDED: 'conflict_quota_exceeded',
@@ -938,9 +945,12 @@ export function buildFormationHint(input: {
       };
     }
     default:
-      // submitted（含 deferred 标志）
+      // submitted 仍可显式续跑。不要引导调用方用重复提交代替账本查询或后台收取。
       return {
-        hint: `Not converged yet — ${RETRY_ROW_ACTION} Ledger row: ${ledger}.`,
+        hint:
+          `Read ledger row ${ledger} first. Only ordinary submissions with a verified admission ` +
+          'receipt are checked in the background for completed results, without resubmitting. ' +
+          `If explicit recovery is needed and authorized, ${RETRY_ROW_ACTION}`,
         hintCode: MEMORY_HINT.SAME_KEY_RESEND,
       };
   }

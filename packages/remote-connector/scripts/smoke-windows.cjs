@@ -1,11 +1,12 @@
 /**
- * RH-05a. After pnpm build, exercise actual signed Windows SEA releases, Next and
+ * RH-05a. Set RH_NODE_PTY to node-pty's absolute path for the initial authorization.
+ * After pnpm build, exercise signed Windows releases, Next and
  * PowerShell against a disposable local WebSocket peer. Never install a login
  * shortcut or borrow a real device, desktop, native account or signing key.
  */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { randomUUID, randomBytes, createPrivateKey } = require('node:crypto');
+const { randomUUID, createPrivateKey } = require('node:crypto');
 const { once } = require('node:events');
 const {
   copyFileSync,
@@ -20,10 +21,11 @@ const {
 const { createServer, request } = require('node:http');
 const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { isAbsolute, join, resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { WebSocketServer } = require('ws');
 const { generateKey, writeRelease } = require('./windows-release.cjs');
+const { authorizationFixture } = require('../test/authorization-fixture.cjs');
 
 async function until(fn, name, seconds = 95) {
   const deadline = Date.now() + seconds * 1000;
@@ -36,6 +38,7 @@ async function until(fn, name, seconds = 95) {
 }
 async function run() {
   assert.equal(process.platform, 'win32');
+  assert.ok(isAbsolute(process.env.RH_NODE_PTY ?? ''), 'Set an absolute RH_NODE_PTY');
   const web = resolve(__dirname, '../../../apps/web-next');
   const req = createRequire(join(web, 'package.json'));
   const { chromium } = req(process.env.RH_PLAYWRIGHT || 'playwright');
@@ -57,10 +60,10 @@ async function run() {
     avatar: null,
   };
   const endpoint = randomUUID();
+  const auth = authorizationFixture(endpoint);
   let webServer,
     browser,
     siteOrigin,
-    apiCount = 0,
     load = 0;
   let cleanup;
   const env = {
@@ -75,13 +78,13 @@ async function run() {
   for (const k of Object.keys(env))
     if (/^(CHAMBER_|RH_|CHATGPT_|CODEX_APP_|NODE_OPTIONS|PSModulePath)/i.test(k)) delete env[k];
   const isolated = { cwd, env, windowsHide: true };
-  async function child(file, args, input = '', settings = isolated) {
+  async function child(file, args, settings = isolated) {
     const proc = spawn(file, args, { ...settings, stdio: 'pipe', timeout: 100000 });
     let out = '',
       err = '';
     proc.stdout.on('data', (c) => (out += c));
     proc.stderr.on('data', (c) => (err += c));
-    proc.stdin.end(input);
+    proc.stdin.end();
     const [code] = await once(proc, 'close');
     if (code !== 0)
       throw new Error(file.split(/[\\/]/).pop() + ' failed ' + code + ' ' + err.slice(-450));
@@ -97,43 +100,30 @@ async function run() {
     copyFileSync(join(folder, 'release.json'), join(dist, 'pending.json'));
     renameSync(join(dist, 'pending.json'), join(dist, 'release.json'));
   }
-  async function seed(exe) {
-    const output = await child(
-      exe,
-      [
-        'install',
-        '--server',
-        siteOrigin,
-        '--no-startup',
-        '--legacy',
-        '--workspace',
-        cwd,
-        '--harness',
-        'kimi-web',
-      ],
-      randomUUID() + '\n',
-    );
-    const state = JSON.parse(output);
-    cleanup = join(dir, '1.0.0', 'chamber-connector-1.0.0.exe');
-    assert.equal(state.endpointId, endpoint);
-    assert.equal(state.startup, false);
-    await until(async () => (await call(exe, 'status')).event === 'ready', 'mock cloud ready');
-  }
-  async function firstRun(command, exe) {
-    // Drive the actual website installer under ConPTY. Replace only device side
-    // effects that do not belong in a smoke test. No personal browser or shortcut.
+  async function firstRun(command, exe, previous) {
+    // Both clients must support browser authorization. Use an isolated terminal
+    // and the local mock owner, never the user's browser or login shortcut.
     const pty = require(process.env.RH_NODE_PTY);
-    const isolatedCommand = command.replace(
-      " --server '" + siteOrigin + "'",
-      " --server '" + siteOrigin + "' --no-startup --no-browser --harness kimi-web",
-    );
-    assert.notEqual(isolatedCommand, command);
+    const opts = { cols: 110, rows: 34, env, cwd };
+    const flags = ['--no-startup', '--no-browser', '--harness', 'kimi-web'];
     cleanup = exe;
-    const term = pty.spawn(
-      'pwsh.exe',
-      ['-NoProfile', '-EncodedCommand', Buffer.from(isolatedCommand, 'utf16le').toString('base64')],
-      { cols: 110, rows: 34, env, cwd },
-    );
+    let term;
+    if (previous) {
+      term = pty.spawn(
+        previous,
+        ['install', '--server', siteOrigin, ...flags, '--workspace', cwd],
+        opts,
+      );
+    } else {
+      const site = " --server '" + siteOrigin + "'";
+      const isolatedCommand = command.replace(site, site + ' ' + flags.join(' '));
+      assert.notEqual(isolatedCommand, command);
+      term = pty.spawn(
+        'pwsh.exe',
+        ['-NoProfile', '-EncodedCommand', Buffer.from(isolatedCommand, 'utf16le').toString('base64')],
+        opts,
+      );
+    }
     let transcript = '';
     term.onData((part) => {
       transcript = (transcript + part).slice(-16000);
@@ -150,11 +140,18 @@ async function run() {
         else done();
       });
     });
-    assert.equal(apiCount, 1);
-    await version('1.0.0');
-    console.log(
-      'PASS copied command in ConPTY with isolated authorization start, approval and claim',
-    );
+    assert.ok(auth.token);
+    if (previous) {
+      const live = await until(async () => {
+        const state = await call(previous, 'status');
+        return state.event === 'ready' && state;
+      }, 'mock cloud ready');
+      assert.equal(live.endpointId, endpoint);
+      assert.equal(live.startup, false);
+    } else {
+      await version('1.0.0');
+    }
+    console.log('PASS ConPTY with isolated authorization start, approval and claim');
   }
   async function version(expected) {
     return until(async () => {
@@ -179,7 +176,6 @@ async function run() {
       await child(
         process.execPath,
         [join(__dirname, 'package-windows.cjs'), '--release', v, '--out', output],
-        '',
         { cwd, env: { ...process.env, CHAMBER_CONNECTOR_SIGNING_KEY: key }, windowsHide: true },
       );
     }
@@ -212,37 +208,8 @@ async function run() {
       },
     );
     site.on('request', (incoming, res) => {
-      if (incoming.url.startsWith('/api/v1/remote/authorizations/')) {
-        const op = incoming.url.split('/').pop();
-        const replies = {
-          start: {
-            linkId: randomUUID(),
-            userCode: 'ABCD23',
-            deviceCode: randomBytes(32).toString('base64url'),
-            expiresAt: new Date(Date.now() + 300000).toISOString(),
-            intervalSeconds: 3,
-          },
-          poll: {
-            status: 'approved',
-            approvalId: randomUUID(),
-            account: 'Local fixture',
-            confirmOnDevice: false,
-          },
-          claim: { endpointId: endpoint },
-        };
-        if (op === 'claim') apiCount++;
-        incoming.resume();
-        return res
-          .writeHead(200, { 'content-type': 'application/json' })
-          .end(JSON.stringify({ data: replies[op] }));
-      }
-      if (incoming.url === '/api/v1/remote/pairings/redeem') {
-        apiCount++;
-        incoming.resume();
-        return res
-          .writeHead(200, { 'content-type': 'application/json' })
-          .end(JSON.stringify({ data: { endpointId: endpoint, token: randomUUID() } }));
-      }
+      if (incoming.url.startsWith('/api/v1/remote/authorizations/'))
+        return auth.handle(incoming, res);
       if (incoming.url.startsWith('/api/')) {
         return res
           .writeHead(200, { 'content-type': 'application/json' })
@@ -270,7 +237,8 @@ async function run() {
       });
       incoming.pipe(q);
     });
-    clients.on('connection', (ws) =>
+    clients.on('connection', (ws, req) => {
+      assert.equal(req.headers.authorization, 'Bearer ' + auth.token);
       ws.on('message', (raw) => {
         const frame = JSON.parse(raw);
         if (frame.type === 'hello')
@@ -289,8 +257,8 @@ async function run() {
             }),
           );
         if (frame.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
-      }),
-    );
+      });
+    });
     site.listen(0, '127.0.0.1');
     await once(site, 'listening');
     siteOrigin = 'http://127.0.0.1:' + site.address().port;
@@ -366,11 +334,8 @@ async function run() {
     await browser.close();
     browser = undefined;
     console.log('PASS Next release, mobile and desktop copy identical one-line commands');
-    // An actual unpaired installation uses a disposable one-time code and no real
-    // browser or login shortcut. A same-site re-run can then use the exact UI command.
-    const legacy = process.env.RH_OLD_CONNECTOR;
-    if (!legacy && process.env.RH_NODE_PTY) await firstRun(command, first);
-    else await seed(legacy || first);
+    const previous = process.env.RH_OLD_CONNECTOR;
+    await firstRun(command, first, previous);
     const scope = readFileSync(join(profile, 'device.dpapi'));
     for (const shell of [
       join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -382,12 +347,11 @@ async function run() {
         '-EncodedCommand',
         Buffer.from(command, 'utf16le').toString('base64'),
       ]);
-      assert.equal(apiCount, 1);
       const live = await call(manager, 'status');
       assert.ok(live.running && !live.startup && live.endpointId === endpoint);
-      if (legacy) assert.equal(live.update.pending, '1.0.0');
+      if (previous) assert.equal(live.update.pending, '1.0.0');
     }
-    if (legacy) {
+    if (previous) {
       const before = await call(manager, 'stop');
       assert.ok(!before.running);
       await call(manager, 'start');
@@ -396,7 +360,7 @@ async function run() {
     assert.deepEqual(readFileSync(join(profile, 'device.dpapi')), scope);
     console.log(
       'PASS Windows PowerShell and pwsh, original permissions and pairing retained',
-      legacy ? 'legacy' : 'new',
+      previous ? 'previous' : 'new',
     );
     // Restart only our fixture to start a new automatic check window after both downloads.
     await call(manager, 'stop');
@@ -426,7 +390,6 @@ async function run() {
     );
     await version('1.0.1');
     assert.deepEqual(readFileSync(join(profile, 'device.dpapi')), scope);
-    assert.equal(apiCount, 1);
     assert.ok(!readdirSync(join(profile, 'bin')).some((f) => f.endsWith('.part')));
     console.log('PASS failed signed upgrade rolls back and quarantines 1.0.2');
   } finally {
@@ -460,5 +423,5 @@ run()
   .finally(() => {
     // The node-pty ConPTY output worker may retain a handle after onExit.
     // End only this standalone test process, after the fixture's awaited cleanup.
-    if (!process.env.RH_OLD_CONNECTOR && process.env.RH_NODE_PTY) process.exit(process.exitCode ?? 0);
+    if (process.env.RH_NODE_PTY) process.exit(process.exitCode ?? 0);
   });

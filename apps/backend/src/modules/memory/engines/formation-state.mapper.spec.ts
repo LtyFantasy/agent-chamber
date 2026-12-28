@@ -13,6 +13,7 @@ import { MEMORY_FORMATION_STATE } from '@agent-chamber/shared';
 import {
   MEMORY_RECOVERY_PATHS,
   MEMORY_UNRESUMABLE_RECOVERY_PATHS,
+  mapCompletedInspection,
   mapFormationState,
   type FormationMapping,
   type FormationSignal,
@@ -33,6 +34,51 @@ function expectMapping(actual: FormationMapping, expected: Partial<FormationMapp
     ...expected,
   });
 }
+
+describe('mapCompletedInspection（定时收取只认一致终态）', () => {
+  const complete = signal({
+    jobState: 'committed',
+    outcome: 'memory_committed',
+    reasonCode: 'memory_materialized',
+    memoryIds: ['m1', 'm2'],
+  });
+
+  it('收全所有 ID，明确无记忆和明确拒绝不带 ID', () => {
+    expect(mapCompletedInspection(complete)).toMatchObject({
+      formationState: 'committed',
+      memoryIds: ['m1', 'm2'],
+    });
+    expect(
+      mapCompletedInspection(
+        signal({ jobState: 'committed', outcome: 'no_memory', reasonCode: 'no_change_validated' }),
+      ),
+    ).toMatchObject({ formationState: 'no_memory', memoryIds: [] });
+    for (const jobState of ['provider_rejected', 'validation_rejected']) {
+      expect(
+        mapCompletedInspection(signal({ jobState, outcome: 'rejected', reasonCode: jobState })),
+      ).toMatchObject({ formationState: 'rejected', recoveryPath: 'hub_manual_required' });
+    }
+  });
+
+  it.each([
+    { duplicate: true },
+    { deferred: true },
+    { jobState: 'committing' },
+    { jobState: 'no_material' },
+    { jobState: 'provider_outcome_unknown' },
+    { outcome: 'unknown' },
+    { outcome: 'deferred' },
+    { outcome: undefined },
+    { reasonCode: 'stored_diagnostic_invalid' },
+    { memoryIds: [] },
+    { memoryIds: ['m1', ''] },
+    { memoryIds: ['m1', 'm1'] },
+    { outcome: 'no_memory', reasonCode: 'no_change_validated' },
+    { jobState: 'provider_rejected', outcome: 'rejected', reasonCode: 'provider_rejected' },
+  ])('部分、矛盾及在途证据不落账 %j', (change) => {
+    expect(mapCompletedInspection({ ...complete, ...change })).toBeNull();
+  });
+});
 
 describe('mapFormationState（§7 状态机映射表逐值）', () => {
   describe('§7 第 1 行：committed（写 engine_memory_ids）', () => {

@@ -135,7 +135,7 @@ describeDb('Remote directory and read-only session views', () => {
     });
     return person.id;
   }
-  async function agent(ownerId: string) {
+  async function agent(ownerId: string, scope: 'read' | 'write' = 'read') {
     const bot = await actor(ActorType.AGENT);
     const id = bot.id;
     await db.getRepository(Agent).save({
@@ -154,7 +154,7 @@ describeDb('Remote directory and read-only session views', () => {
       keyPrefix: key.slice(0, 8),
       keyHash: createHash('sha256').update(key).digest('hex'),
       name: 'Directory reader',
-      permissions: { scopes: ['read'] },
+      permissions: { scopes: [scope] },
     });
     return { id, key };
   }
@@ -249,7 +249,7 @@ describeDb('Remote directory and read-only session views', () => {
       .expect(201);
 
   /** The store issues a real credential. A command instead of an ACK fails the test. */
-  async function device(workspaces: RemoteWorkspace[]) {
+  async function device(workspaces: RemoteWorkspace[], idleWake = false) {
     const token = 'rh1_' + randomBytes(32).toString('base64url');
     const endpointId = await app
       .get(RemoteStore)
@@ -260,6 +260,9 @@ describeDb('Remote directory and read-only session views', () => {
         'X-Chamber-Directory': '1',
         'X-Chamber-Presence': '1',
         'X-Chamber-Collaboration': '1',
+        'X-Chamber-Claude': '1',
+        'X-Chamber-Dsh': '1',
+        ...(idleWake && { 'X-Chamber-Idle-Wake': '1' }),
         'X-Chamber-Discovery': '1',
         'X-Chamber-Offline': '1',
       },
@@ -290,7 +293,6 @@ describeDb('Remote directory and read-only session views', () => {
       ).body.data;
       await save(path, { ...current, ...change });
     };
-    await policy({ defaults, paused: false });
     let seq = 0;
     const streamId = randomUUID();
     async function report(
@@ -326,10 +328,52 @@ describeDb('Remote directory and read-only session views', () => {
     return { endpointId, policy, report, observe, commands, socket };
   }
 
+  it('shows tool-only progress by default and pages only the last 100 dialogue messages on demand', async () => {
+    const w = project();
+    const d = await device([w]);
+    const active = { ...sample(w, 0), phase: 'active' as const, turnId: 'turn' };
+    const history = Array.from({ length: 103 }, (_, n) => line(n));
+    for (let start = 0; start < history.length; start += 20) {
+      await d.report(active, history.slice(start, start + 20));
+    }
+    await d.report(active, [
+      { ...line(103), role: 'tool', text: 'Command · compiling', status: 'streaming' },
+    ]);
+    await d.observe([active]);
+    const [entry] = (await list({ endpointId: d.endpointId })).items;
+    expect(entry).toMatchObject({
+      messageLimit: 100,
+      canReadActivity: true,
+      wake: true,
+      canNotifyNow: false,
+      canWaitForIdle: true,
+    });
+    const progress = (await activity(entry.sessionId).expect(200)).body.data;
+    expect(progress).toMatchObject({ phase: 'active', currentOperations: [{ kind: 'Command' }] });
+    expect(JSON.stringify(progress)).not.toMatch(/compiling|line 102/);
+    let page = (await messages(entry.sessionId, 1).expect(200)).body.data;
+    expect(page.windowLimit).toBe(100);
+    expect(page.items.map((m: RemoteMessage) => m.text)).toEqual([
+      'line 102',
+      'Command · compiling',
+    ]);
+    const texts = [page.items[0].text];
+    for (let n = 0; n < 2; n++) {
+      expect(page.hasMore).toBe(true);
+      page = (await messages(entry.sessionId, 50).query({ before: page.nextCursor }).expect(200))
+        .body.data;
+      texts.unshift(...page.items.map((m: RemoteMessage) => m.text));
+    }
+    expect(page.hasMore).toBe(false);
+    expect(texts).toEqual(history.slice(3).map((m) => m.text));
+    expect(d.commands).toEqual([]);
+  });
+
   it('finds ten unbound candidates, reads only the selected work and never queues an open', async () => {
     const w = project();
     const sameLabel = { ...project(), installationId: w.installationId };
     const d = await device([w, sameLabel]);
+    await d.policy({ defaults }); // This test deliberately narrows the window to ten messages.
     const other = await device([w]);
     await other.report(sample(w, 42));
     const entries = Array.from({ length: 10 }, (_, n) => sample(w, n));
@@ -649,6 +693,156 @@ describeDb('Remote directory and read-only session views', () => {
     await save('/endpoints/' + d.endpointId + '/revoke', {});
     expect((await list(query)).items).toEqual([]);
   }, 30000);
+
+  it.each(['codex', 'kimi-web', 'kimi-desktop', 'deepseek-harness', 'claude-code'])(
+    'negotiates first contact per lease for %s without opening the directory or widening Web sends',
+    async (harness) => {
+      const sender = await agent(owner, 'write');
+      const workspace = { ...project(), harness };
+      const origin = { ...project(), harness: harness === 'codex' ? 'kimi-web' : 'codex' };
+      // All rows share one owner. The sender's native address must identify
+      // exactly one live thread across every endpoint in the matrix.
+      const source = { ...sample(origin, 301), nativeId: randomUUID() };
+      const target = sample(workspace, 302);
+      target.capabilities = {
+        send: false,
+        busySend: 'none',
+        resume: true,
+        approve: false,
+        stop: false,
+        access: { sandbox: 'unknown', approval: 'unknown' },
+      };
+      if (harness === 'claude-code') {
+        target.capabilities.claude = 'catalog';
+        target.capabilities.resume = false;
+        delete target.capabilities.access;
+      }
+      const legacy = await device([workspace]);
+      await legacy.report(target);
+      await legacy.observe([target]);
+      const oldTarget = (await list({ endpointId: legacy.endpointId })).items[0];
+      expect(oldTarget).toMatchObject({
+        phase: 'idle',
+        directAllowed: true,
+        canNotifyNow: false,
+      });
+
+      const d = await device([workspace, origin], true);
+      await d.report(source);
+      await d.report(target);
+      const directory = async () =>
+        (await list({ endpointId: d.endpointId, harness: workspace.harness })).items[0];
+      expect(await directory()).toMatchObject({ canNotifyNow: false });
+      await d.observe([source, target]);
+      const recipient = await directory();
+      expect(recipient).toMatchObject({
+        loaded: true,
+        phase: 'idle',
+        originSupported: false,
+        canNotifyNow: true,
+      });
+      expect(d.commands).toHaveLength(0);
+      await d.policy({ defaults: { ...defaults, wake: false } });
+      expect(await directory()).toMatchObject({ canNotifyNow: false, directAllowed: false });
+      await d.policy({ defaults });
+      const input = {
+        fromHarness: origin.harness,
+        fromNativeSessionId: source.nativeId,
+        toSessionId: recipient.sessionId,
+        clientRequestId: randomUUID(),
+        content: 'First contact',
+      };
+      const send = (payload = input) =>
+        http()
+          .post(sessions + '/send')
+          .set('X-API-Key', sender.key)
+          .send(payload)
+          .expect(201);
+      expect(
+        (await send({ ...input, toSessionId: oldTarget.sessionId, clientRequestId: randomUUID() }))
+          .body.data,
+      ).toMatchObject({ state: 'skipped', reason: 'unsupported' });
+      const command = once(d.socket, 'message', { signal: AbortSignal.timeout(8000) });
+      const { data } = (await send()).body;
+      expect(data.state).toBe('waiting');
+      const [frame] = await command;
+      expect(serverFrameSchema.parse(JSON.parse(frame.toString()))).toMatchObject({
+        type: 'command',
+        command: {
+          idleWake: true,
+          commandId: data.deliveryId,
+          target: { nativeId: target.nativeId, runtimeId: target.runtimeId },
+          action: { kind: 'send', mode: 'auto', expectedTurnId: null },
+        },
+      });
+      expect((await send()).body.data).toMatchObject({
+        deliveryId: data.deliveryId,
+        idempotentReplay: true,
+      });
+      expect(d.commands).toHaveLength(1);
+      expect(legacy.commands).toHaveLength(0);
+    },
+    20000,
+  );
+
+  it('requires write scope and expires an unbound direct wait without retaining its body', async () => {
+    const sender = await agent(owner, 'write');
+    const codex = project();
+    const dsh = { ...project(), harness: 'deepseek-harness' };
+    const d = await device([codex, dsh]);
+    const from = sample(codex, 111);
+    const target = sample(dsh, 112);
+    target.phase = 'active';
+    target.turnId = 'busy';
+    await d.report(from);
+    await d.report(target);
+    await d.observe([from, target]);
+    const { items } = await list({ endpointId: d.endpointId, harness: dsh.harness });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ directAllowed: true, canWaitForIdle: true });
+
+    const path = sessions + '/send';
+    const input = {
+      fromHarness: codex.harness,
+      fromNativeSessionId: from.nativeId,
+      toSessionId: items[0].sessionId,
+      clientRequestId: randomUUID(),
+      content: 'Temporary direct body',
+    };
+    await http().post(path).set('Authorization', bearer()).send(input).expect(403);
+    await http().post(path).set('X-API-Key', reader.key).send(input).expect(403);
+    const send = () => http().post(path).set('X-API-Key', sender.key).send(input).expect(201);
+    const { data } = (await send()).body;
+    expect(data).toMatchObject({ state: 'waiting', msgType: 'direct' });
+    expect(data).not.toHaveProperty('messageId');
+    const [rows] = await db.query(
+      'UPDATE remote_topic_deliveries SET expires_at=clock_timestamp() WHERE id=$1 RETURNING direct_payload,message_id',
+      [data.deliveryId],
+    );
+    expect(rows[0].direct_payload).toContain(input.content);
+    expect(rows[0].message_id).toBeNull();
+
+    const end = Date.now() + 10000;
+    while (Date.now() < end) {
+      const [row] = await db.query('SELECT state FROM remote_topic_deliveries WHERE id=$1', [
+        data.deliveryId,
+      ]);
+      if (row.state === 'expired') break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect((await send()).body.data).toMatchObject({
+      deliveryId: data.deliveryId,
+      idempotentReplay: true,
+      state: 'expired',
+    });
+    const [result] = await db.query(
+      'SELECT d.direct_payload, m.source_session_id FROM remote_topic_deliveries d JOIN remote_direct_messages m ON m.id=d.direct_message_id WHERE d.id=$1',
+      [data.deliveryId],
+    );
+    expect(result.direct_payload).toBeNull();
+    expect(result.source_session_id).toBeTruthy();
+    expect(d.commands).toHaveLength(0);
+  }, 20000);
 
   it('validates filters before SQL and never accepts human credentials on the Agent route', async () => {
     await http().get(sessions).set('Authorization', bearer()).expect(403);

@@ -10,7 +10,7 @@ use chamber_connector::{
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, IsTerminal},
+    io::IsTerminal,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -27,7 +27,6 @@ chamber-connector pair --server <HTTPS origin> [--name <device>] [--no-browser] 
   Defaults to auto discovery. Use --workspace <absolute path> (repeatable) to restrict projects.
   Windows install prefers the Store desktop for unbound profiles. Add --proxy <absolute Codex CLI path> when pairing or installing for CLI only.
   --harness codex,kimi-desktop,kimi-web,deepseek-harness,claude-code restricts discovery.
-  Use --legacy with fixed workspaces and a one-use code on stdin.
   Native session access and interruption follow each client. History is read-only until explicit resume.
   Claude Code uses hooks, external inbox delivery and Esc in the local terminal. DSH uses a local host plugin.
 chamber-connector run [--proxy <absolute Codex CLI path>]
@@ -66,8 +65,7 @@ impl Args {
             let pair = matches!(mode, "install" | "pair");
             let valid = match key {
                 "state-dir" => true,
-                "server" | "web-origin" | "name" | "workspace" | "harness" | "legacy"
-                | "no-browser" => pair,
+                "server" | "web-origin" | "name" | "workspace" | "harness" | "no-browser" => pair,
                 "proxy" => pair || mode == "run",
                 "reauthorize" => mode == "pair",
                 "once" => mode == "desktop",
@@ -79,7 +77,7 @@ impl Args {
             ensure!(valid, "invalid option");
             if matches!(
                 key,
-                "legacy" | "no-browser" | "once" | "no-startup" | "check" | "reauthorize"
+                "no-browser" | "once" | "no-startup" | "check" | "reauthorize"
             ) {
                 ensure!(o.flags.insert(key.into()), "duplicate option");
                 continue;
@@ -100,7 +98,7 @@ impl Args {
         }
         if o.flag("reauthorize") {
             ensure!(
-                o.get("server").is_some() && !o.flag("legacy"),
+                o.get("server").is_some(),
                 "reauthorize requires a server and browser approval"
             );
         }
@@ -110,8 +108,7 @@ impl Args {
                     && o.harness.is_empty()
                     && o.get("name").is_none()
                     && o.get("web-origin").is_none()
-                    && (!o.flag("no-browser") || mode == "install")
-                    && !o.flag("legacy"),
+                    && (!o.flag("no-browser") || mode == "install"),
                 "missing server"
             )
         }
@@ -157,7 +154,7 @@ fn hostname() -> String {
         .into()
 }
 /// Reinstalling cannot switch sites, widen access or replace a native client.
-fn verify_selection(d: &Device, o: &Args, transport: &Codex, has_code: bool) -> Result<()> {
+fn verify_selection(d: &Device, o: &Args, transport: &Codex) -> Result<()> {
     if let Some(server) = o.get("server") {
         ensure!(
             device::origin(server)? == d.server,
@@ -172,28 +169,20 @@ fn verify_selection(d: &Device, o: &Args, transport: &Codex, has_code: bool) -> 
     }
     ensure!(
         d.matches_selection(&o.paths, &o.harness)?
-            && !has_code
-            && !o.flag("legacy")
             && (matches!(transport, Codex::Auto) || *transport == d.transport),
         "已有设备授权。请用 chamber-connector install 沿用原设置，在网页上调整授权范围。"
     );
     Ok(())
 }
 
-async fn pair_or_open(
-    dir: &Path,
-    o: &Args,
-    install: bool,
-    transport: Codex,
-    code: Option<String>,
-) -> Result<Device> {
+async fn pair_or_open(dir: &Path, o: &Args, install: bool, transport: Codex) -> Result<Device> {
     let _guard = control::lock(dir, "enroll.lock")?.context("already pairing")?;
     let explicit = o.flag("reauthorize");
     let active = dir.join(device::CREDENTIAL).try_exists()?;
     if !explicit && active {
         ensure!(install, "already paired; uninstall then pair --reauthorize --server <origin> for a new authorization");
         let d = Device::read(dir)?;
-        verify_selection(&d, o, &transport, code.is_some())?;
+        verify_selection(&d, o, &transport)?;
         if d.has_journal(dir)? && !manager::rejected(dir, &d)? {
             return Ok(d);
         }
@@ -230,7 +219,7 @@ async fn pair_or_open(
     };
     let reauthorize = explicit || retained.is_some();
     let mut d = if let Some(saved) = retained.filter(|_| !explicit) {
-        verify_selection(&saved, o, &transport, code.is_some())?;
+        verify_selection(&saved, o, &transport)?;
         ensure!(
             !active || Device::read(dir)? == saved,
             "conflicting service profile"
@@ -253,57 +242,33 @@ async fn pair_or_open(
         dist::startup(dir, &std::env::current_exe()?, "preflight")?;
     }
     let name = o.get("name").map(str::to_string).unwrap_or_else(hostname);
-    let code = if o.flag("legacy") && code.is_none() {
-        ensure!(
-            !std::io::stdin().is_terminal(),
-            "pipe a one-use code on stdin"
-        );
-        Some(
-            std::io::stdin()
-                .lock()
-                .lines()
-                .next()
-                .context("missing code")??
-                .trim()
-                .into(),
-        )
-    } else {
-        code
-    };
     ensure!(
-        !reauthorize || code.is_none(),
-        "reauthorize requires browser approval"
+        std::io::stderr().is_terminal(),
+        "请在交互终端中运行命令，由本人在浏览器确认授权。"
     );
-    if code.is_none() {
-        ensure!(
-            std::io::stderr().is_terminal(),
-            "请在交互终端中运行命令，由本人在浏览器确认授权。"
-        );
-        eprintln!(
-            "设备 {name}，站点 {}。{}",
-            d.server,
-            if d.grants.is_empty() {
-                "自动发现所选客户端的全部项目。"
-            } else {
-                "仅共享指定项目。"
-            }
-        );
-        if install && !o.flag("no-startup") {
-            eprintln!("授权后将在当前用户登录时自动启动。");
+    eprintln!(
+        "设备 {name}，站点 {}。{}",
+        d.server,
+        if d.grants.is_empty() {
+            "自动发现所选客户端的全部项目。"
+        } else {
+            "仅共享指定项目。"
         }
-        if cfg!(windows)
-            && !d.excluded.iter().any(|h| h == "codex")
-            && matches!(d.transport, Codex::Auto)
-        {
-            eprintln!("首次自动接入优先使用已安装的商店版 ChatGPT，并设置当前用户的连接地址。只用 CLI 可在安装时指定 --proxy。仅在提示 waitingForDesktop 时，保存工作后自行退出并重开 ChatGPT。部分桌面工具可能不可用。");
-        }
+    );
+    if install && !o.flag("no-startup") {
+        eprintln!("授权后将在当前用户登录时自动启动。");
+    }
+    if cfg!(windows)
+        && !d.excluded.iter().any(|h| h == "codex")
+        && matches!(d.transport, Codex::Auto)
+    {
+        eprintln!("首次自动接入优先使用已安装的商店版 ChatGPT，并设置当前用户的连接地址。只用 CLI 可在安装时指定 --proxy。仅在提示 waitingForDesktop 时，保存工作后自行退出并重开 ChatGPT。部分桌面工具可能不可用。");
     }
     pair::bind(
         &mut d,
         dir,
         &name,
         web.as_deref(),
-        code,
         reauthorize,
         pair::Terminal {
             browse: !o.flag("no-browser"),
@@ -326,7 +291,7 @@ async fn signal(stop: CancellationToken) {
     let _ = tokio::signal::ctrl_c().await;
     stop.cancel()
 }
-async fn execute(mode: &str, o: Args, t: Codex, code: Option<String>) -> Result<()> {
+async fn execute(mode: &str, o: Args, t: Codex) -> Result<()> {
     let dir = if let Some(p) = o.get("state-dir") {
         PathBuf::from(p)
     } else {
@@ -376,7 +341,7 @@ async fn execute(mode: &str, o: Args, t: Codex, code: Option<String>) -> Result<
             // allowing a pending update manager to reacquire launch.lock.
             let _entry = control::acquire(&dir, "entry.lock", 30).await?;
             let launch = control::acquire(&dir, "launch.lock", 5).await?;
-            let d = tokio::select! {_=stop.cancelled()=>bail!("cancelled"),r=pair_or_open(&dir,&o,mode=="install",t,code)=>r?};
+            let d = tokio::select! {_=stop.cancelled()=>bail!("cancelled"),r=pair_or_open(&dir,&o,mode=="install",t)=>r?};
             if mode == "install" {
                 manager::install(&dir, &d, !o.flag("no-startup"), launch).await?
             } else {
@@ -454,7 +419,6 @@ fn run() -> Result<()> {
     } else {
         Codex::Auto
     };
-    let code = std::env::var("CHAMBER_PAIRING_CODE").ok();
     // Single-threaded bootstrap: never forward credentials to native children.
     for k in [
         "CHAMBER_PAIRING_CODE",
@@ -468,7 +432,7 @@ fn run() -> Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?;
-    let result = rt.block_on(execute(mode, o, t, code));
+    let result = rt.block_on(execute(mode, o, t));
     rt.shutdown_timeout(Duration::from_millis(400));
     result
 }
@@ -510,7 +474,7 @@ async fn occupied_manager_blocks_new_enrollment() {
     let previous = bin.join(format!("chamber-connector{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&previous, b"previous manager").unwrap();
     let args = Args::parse("install", &[]).unwrap();
-    let err = pair_or_open(&dir, &args, true, Codex::Auto, None)
+    let err = pair_or_open(&dir, &args, true, Codex::Auto)
         .await
         .err()
         .unwrap();
@@ -533,6 +497,8 @@ fn flags_and_sites_are_not_silently_reused() {
     assert!(Args::parse("pair", &args("--server x --reauthorize")).is_ok());
     assert!(Args::parse("pair", &args("--server x --reauthorize --proxy cli")).is_ok());
     assert!(Args::parse("pair", &args("--reauthorize")).is_err());
-    assert!(Args::parse("pair", &args("--server x --reauthorize --legacy")).is_err());
+    for mode in ["pair", "install"] {
+        assert!(Args::parse(mode, &args("--server x --legacy")).is_err());
+    }
     assert!(Args::parse("run", &args("--reauthorize")).is_err());
 }

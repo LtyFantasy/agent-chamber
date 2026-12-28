@@ -4,7 +4,7 @@
 //! [功能概念] Remote Harness · DeepSeek Harness Cordis Host
 //! [代码职责] 本机注册、离线只读索引、显式唤醒、认证订阅与会话命令。
 //! [权威文档] Agent Chamber DocSpace plans/remote-harness-sessions-prototype.md
-//!   §12.23、§12.26、§12.28–31 及 docs/architecture.md「Remote Harness 的单进程边界」。
+//!   §12.23、§12.26、§12.28–31、§12.41 及 docs/architecture.md「Remote Harness 的单进程边界」。
 //! [关键不变量] 保留原生 Host 和 writer lock。只公开主会话的可见消息。
 //!   命令绑定设备租约、工作目录与原生订阅。结果未知不重投。审批留原生端。
 //! [关联代码] packages/remote-connector/scripts/dsh-host.cjs、rust/examples/dsh-live
@@ -24,7 +24,9 @@ mod projection;
 mod tests;
 
 use crate::{
-    adapter::{now, uid, Adapter, Context, Grant, Ticket},
+    adapter::{
+        now, uid, Adapter, Context, Grant, Ticket, OBSERVATION_LIMIT, OBSERVATION_MAX_AGE_MS,
+    },
     common, vault,
 };
 use anyhow::{ensure, Context as _, Result};
@@ -96,12 +98,20 @@ struct Local {
     launcher: Option<launch::Launcher>,
     profile: Option<(Profile, String)>,
 }
+/// Live Host evidence for a writer that has no Connector subscription yet.
+#[derive(Clone, Copy)]
+struct IdleWriter {
+    created: u64,
+    cursor: u64,
+    observed: i64,
+}
 struct Entry {
     /// Only this Host may operate on the current runtime and subscription.
     profile: Profile,
     // After a writer refusal, wait for a new owner or an explicit reopen.
     // A remembered read-only subscription cannot prove write access.
     writer_refused: bool,
+    idle_writer: Option<IdleWriter>,
     grant: Grant,
     catalog: Value,
     local: Option<Local>,
@@ -133,11 +143,20 @@ impl Entry {
     fn live(&self) -> Option<&View> {
         self.view.as_ref().filter(|v| v.ready)
     }
+    fn idle_writer(&self) -> Option<IdleWriter> {
+        self.idle_writer.filter(|w| {
+            self.view.is_none()
+                && !self.writer_refused
+                && clock() - w.observed <= OBSERVATION_MAX_AGE_MS
+        })
+    }
     fn update(&self) -> Value {
         json!({"session":self.live().map(|v|v.state()).unwrap_or_else(||self.catalog.clone()),"messages":[]})
     }
     fn detach(&mut self) {
         self.view = None;
+        self.idle_writer = None;
+        self.catalog["phase"] = json!("unloaded");
         self.catalog["runtimeId"] = json!(uid());
     }
 }
@@ -449,15 +468,31 @@ impl Core {
             .filter(|e| e.local.is_none() && log.is_none() && e.profile == kind)
             .map(|e| s(&e.catalog, "runtimeId").to_owned())
             .unwrap_or_else(uid);
-        let catalog = projection::catalog(&grant, row, &runtime, log.is_some())?;
+        let mut catalog = projection::catalog(&grant, row, &runtime, log.is_some())?;
+        let idle_writer = if log.is_none() && row["owned"] == true && row["running"] != true {
+            count(&row["createdAt"])
+                .zip(count(&row["wakeCursor"]))
+                .map(|(created, cursor)| {
+                    catalog["phase"] = json!("idle");
+                    IdleWriter {
+                        created,
+                        cursor,
+                        observed: clock(),
+                    }
+                })
+        } else {
+            None
+        };
         let e = state.entries.entry(sid.into()).or_insert_with(|| Entry {
             profile: kind,
             writer_refused: false,
+            idle_writer: None,
             grant,
             catalog: Value::Null,
             local: None,
             view: None,
         });
+        e.idle_writer = idle_writer;
         e.local = log.map(|log| Local {
             log,
             before: None,
@@ -813,22 +848,29 @@ impl Adapter for Dsh {
             .entries
             .iter()
             .filter_map(|(sid, e)| {
-                let view = e.live()?;
-                if !online.contains(&e.profile)
-                    || !core.allowed(e)
-                    || state.busy.contains(sid)
-                    || clock() - view.observed > 20000
-                {
+                // Skip shared history before resolving grants or cloning a catalog.
+                let observed = match e.live() {
+                    Some(view) if clock() - view.observed <= OBSERVATION_MAX_AGE_MS => {
+                        view.observed
+                    }
+                    _ => e.idle_writer()?.observed,
+                };
+                if !online.contains(&e.profile) || state.busy.contains(sid) || !core.allowed(e) {
                     return None;
                 }
-                let current = view.state();
                 let mut target = e.target();
-                target["phase"] = current["phase"].clone();
-                target["turnId"] = current["turnId"].clone();
-                target["observedAt"] = json!(iso(view.observed));
+                if let Some(view) = e.live() {
+                    let mut current = view.state();
+                    target["phase"] = current["phase"].take();
+                    target["turnId"] = current["turnId"].take();
+                } else {
+                    target["phase"] = json!("idle");
+                    target["turnId"] = Value::Null;
+                }
+                target["observedAt"] = json!(iso(observed));
                 Some(target)
             })
-            .take(96)
+            .take(OBSERVATION_LIMIT)
             .collect()
     }
     fn handover_blocked(&self) -> bool {

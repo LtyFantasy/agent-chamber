@@ -42,14 +42,9 @@ async fn post(
     headers: HeaderMap,
     retry: Option<Duration>,
 ) -> Result<Value> {
-    let path = if op == "redeem" {
-        "pairings/redeem".into()
-    } else {
-        format!("authorizations/{op}")
-    };
     loop {
         let mut req = client
-            .post(format!("{server}/api/v1/remote/{path}"))
+            .post(format!("{server}/api/v1/remote/authorizations/{op}"))
             .headers(headers.clone())
             .json(data)
             .timeout(Duration::from_secs(15));
@@ -64,16 +59,14 @@ async fn post(
                 if let Ok(b) = body(r, 65536).await {
                     let v: Value = serde_json::from_slice(&b)?;
                     let d = &v["data"];
-                    if op != "redeem" {
-                        wire::validate(
-                            match op {
-                                "start" => "authorizationStartResult",
-                                "poll" => "authorizationPollResult",
-                                _ => "authorizationClaimResult",
-                            },
-                            d,
-                        )?;
-                    }
+                    wire::validate(
+                        match op {
+                            "start" => "authorizationStartResult",
+                            "poll" => "authorizationPollResult",
+                            _ => "authorizationClaimResult",
+                        },
+                        d,
+                    )?;
                     return Ok(d.clone());
                 }
             } else if !status.is_server_error() && !matches!(status.as_u16(), 408 | 429) {
@@ -157,7 +150,6 @@ pub async fn bind<U: Approval + Send + Sync + 'static>(
     dir: &Path,
     name: &str,
     web: Option<&str>,
-    legacy: Option<String>,
     reauthorize: bool,
     ui: U,
 ) -> Result<()> {
@@ -173,32 +165,11 @@ pub async fn bind<U: Approval + Send + Sync + 'static>(
     let server = d.server.clone();
     let web = origin(web.unwrap_or(&server))?;
     d.web = web.clone();
-    let enrollment = Enrollment::open(dir, &server, reauthorize, legacy.is_some())?;
+    let enrollment = Enrollment::open(dir, &server, reauthorize)?;
     if let Some(approved) = enrollment.resume(dir)? {
         eprintln!("已恢复上次批准的配对，沿用当时确认的授权范围。");
         *d = approved;
         return Ok(());
-    }
-    if let Some(code) = legacy {
-        ensure!(
-            !d.grants.is_empty() && (8..=128).contains(&code.len()),
-            "pairing code requires fixed projects"
-        );
-        let a = post(
-            &client,
-            &server,
-            "redeem",
-            &json!({"name":name,"code":code}),
-            HeaderMap::new(),
-            None,
-        )
-        .await?;
-        return enrollment.commit(
-            dir,
-            d,
-            a["endpointId"].as_str().unwrap_or_default(),
-            a["token"].as_str().unwrap_or_default(),
-        );
     }
     let mut request = json!({"name":name,"workspaces":d.workspaces()});
     if d.grants.is_empty() {

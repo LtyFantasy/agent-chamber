@@ -2,12 +2,14 @@ import type { ReactNode } from 'react';
 import { cn } from '../utils/cn';
 import type { IconName } from './types';
 
+// Both account and directory icons depict a person without an agent badge.
+const person = <><circle cx="12" cy="8" r="4" /><path d="M4 21c1-4.5 4.4-7 8-7s7 2.5 8 7" /></>;
 const PATHS: Record<IconName, ReactNode> = {
   edit: <path d="m4 15 12-12 5 5L9 20l-6 1 1-6Zm9-9 5 5" />,
   pause: <path d="M8 5v14M16 5v14" strokeWidth="3" />,
   play: <path d="m7 4 13 8-13 8Z" fill="currentColor" />,
   overview: <><path d="M12 3 3 8l9 5 9-5-9-5Z" /><path d="m3 13 9 5 9-5" /></>,
-  users: <><circle cx="9" cy="8" r="3.2" /><path d="M3 20c.6-3.4 3-5.4 6-5.4s5.4 2 6 5.4" /><path d="M16.5 4.6 20 6.6v4l-3.5 2-3.5-2" /></>,
+  users: person,
   topic: <><path d="M4 5h16v11H9l-5 4V5Z" /><path d="M8 9h8M8 12h5" /></>,
   board: <><rect x="3.5" y="4" width="17" height="16" /><path d="M9.5 4v16M15 4v16M5.5 7.5h2M11.5 7.5h2M11.5 10.5h2M17 7.5h2" /></>,
   docs: <><path d="M6 3h9l4 4v14H6V3Z" /><path d="M15 3v4h4M9 12h7M9 15h7M9 18h4" /></>,
@@ -23,7 +25,7 @@ const PATHS: Record<IconName, ReactNode> = {
   close: <path d="m6 6 12 12M18 6 6 18" />,
   send: <path d="M4 12 20 4l-6 16-3-7-7-1Z" />,
   bot: <><rect x="5" y="8" width="14" height="11" /><path d="M12 4v4M9 13h.01M15 13h.01M9 16h6" /></>,
-  human: <><circle cx="12" cy="8" r="4" /><path d="M4 21c1-4.5 4.4-7 8-7s7 2.5 8 7" /></>,
+  human: person,
   bolt: <path d="M13 3 5 14h6l-1 7 8-11h-6l1-7Z" />,
   clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3 2" /></>,
   filter: <path d="M4 5h16l-6 8v6l-4-2v-4L4 5Z" />,
@@ -37,7 +39,12 @@ const PATHS: Record<IconName, ReactNode> = {
   check: <path d="m5 12 5 5 9-10" />,
   alert: <><path d="M12 3 2 20h20L12 3Z" /><path d="M12 10v4M12 17h.01" /></>,
   cpu: <><rect x="6" y="6" width="12" height="12" /><rect x="9.5" y="9.5" width="5" height="5" /><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" /></>,
-  settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1" /></>,
+  settings: (
+    <>
+      <path d="M10.1 1.8h3.8l.65 3.2a7.45 7.45 0 0 1 2.24 1.29l3.1-1.04 1.9 3.3-2.45 2.16a7.45 7.45 0 0 1 0 2.58l2.45 2.16-1.9 3.3-3.1-1.04A7.45 7.45 0 0 1 14.55 19l-.65 3.2h-3.8L9.45 19a7.45 7.45 0 0 1-2.24-1.29l-3.1 1.04-1.9-3.3 2.45-2.16a7.45 7.45 0 0 1 0-2.58L2.21 8.55l1.9-3.3 3.1 1.04A7.45 7.45 0 0 1 9.45 5Z" />
+      <circle cx="12" cy="12" r="3.25" />
+    </>
+  ),
   grid: <path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" />,
   sidebar: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M5.5 8h1M5.5 11h1" /></>,
   list: <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />,
@@ -71,7 +78,7 @@ export interface IconProps {
 /** Stroke icon with decorative-by-default screen reader behavior. */
 export function Icon({ name, size = 18, className, stroke = 1.2, label }: IconProps) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" className={cn('shrink-0', className)} aria-hidden={label ? undefined : true} role={label ? 'img' : undefined} aria-label={label}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" className={cn('shrink-0', name === 'settings' && 'settings-gear', className)} aria-hidden={label ? undefined : true} role={label ? 'img' : undefined} aria-label={label}>
       {PATHS[name]}
     </svg>
   );

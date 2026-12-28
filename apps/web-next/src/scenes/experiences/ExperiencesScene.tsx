@@ -34,7 +34,7 @@ import {
   FilterGroup,
   IconButton,
   Input,
-  SectionTitle,
+  PageHeader,
   Select,
   Skeleton,
   Tag,
@@ -423,8 +423,8 @@ export default function ExperiencesScene() {
   }, []);
   const filtered = hasExperienceFilters(query);
   return (
-    <div className="min-w-0 space-y-5" data-testid="experiences-scene">
-      <SectionTitle
+    <div className="min-w-0 space-y-3" data-testid="experiences-scene">
+      <PageHeader
         title={tr('nav.experiences')}
         right={
           <div className="flex flex-wrap gap-2">

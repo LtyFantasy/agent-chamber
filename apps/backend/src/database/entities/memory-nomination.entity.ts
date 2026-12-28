@@ -19,6 +19,8 @@
  *   - 补充: 线上 DocSpace `docs/integrations/hument-integration-research.md` — 合同事实与门禁
  *
  * [关键不变量]
+ *   - intent 是原请求的冻结意图，旧行与更正恒为 remember。preserve 只用于未截断的普通提名。
+ *     见 docs/database.md §4.36、docs/api-definition.md §19.9。
  *   - 本类**零 `@Index`、零 `@ManyToOne`**：7 条索引与 2 条 FK（project_id /
  *     correction_of 自引用，全 `ON DELETE RESTRICT`）都是 migration 裸 SQL 产物
  *   - **`content` / `rationale` 是 `select: false`**：大文本列，列表 getMany 带出 =
@@ -43,6 +45,7 @@
  *     `diagnostics.outcome` 优先、`job_state` 回退（§7，含退化路径）
  *
  * [关联代码]
+ *   - database/migrations/1794400000000-AddMemoryNominationIntent.ts — 冻结普通提名意图
  *   - database/migrations/1791700000000-AddMemoryModule.ts — 建表 + 7 索引 + 2 FK（裸 SQL）
  *   - database/migrations/1791800000000-AddMemoryCorrectionTargetId.ts — 补
  *     `correction_target_memory_id`（更正目标落库，续跑同参）
@@ -68,6 +71,7 @@
  * =============================================================================
  */
 import {
+  Check,
   Column,
   CreateDateColumn,
   DeleteDateColumn,
@@ -78,8 +82,10 @@ import {
 import {
   ActorType,
   MEMORY_FORMATION_STATE,
+  MEMORY_NOMINATION_INTENT,
   MEMORY_NOMINATION_STATUS,
   type MemoryFormationState,
+  type MemoryNominationIntent,
   type MemoryNominationStatus,
   type MemorySourceRefType,
 } from '@agent-chamber/shared';
@@ -127,6 +133,10 @@ export interface MemorySourceRef {
  * - `deferred`：引擎明示的延后标志（与 formation_state=submitted 并存）
  */
 @Entity('memory_nominations')
+@Check(
+  'chk_memory_nominations_intent',
+  "intent = 'remember' OR (intent = 'preserve' AND correction_of IS NULL AND NOT content_truncated)",
+)
 export class MemoryNomination {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -145,6 +155,10 @@ export class MemoryNomination {
   /** 提名者类型（复用 shared `ActorType`：agent / human / system，与 actors.type 同词表） */
   @Column({ type: 'varchar', length: 16, nullable: false, name: 'nominator_type' })
   nominatorType: ActorType;
+
+  /** 首次形成、同键续跑、受理证明与原文读回共享的意图，禁止从正文形状猜测。 */
+  @Column({ type: 'varchar', length: 16, default: MEMORY_NOMINATION_INTENT.REMEMBER })
+  intent: MemoryNominationIntent;
 
   /** 记忆类别（自由但受控的短标签；首个落点 = `ruling`，方案 §1/§7） */
   @Column({ type: 'varchar', length: 64, nullable: false })

@@ -30,7 +30,7 @@ mod session;
 mod tests;
 
 use crate::{
-    adapter::{now, uid, Adapter, Context, Endpoint, Grant, Ticket},
+    adapter::{now, uid, Adapter, Context, Endpoint, Grant, Ticket, OBSERVATION_LIMIT},
     common,
 };
 use anyhow::{ensure, Context as _, Result};
@@ -622,7 +622,7 @@ impl Live {
             }
         }
         samples.sort_by_key(|(v, _)| !loaded.contains(s(&v["nativeId"])));
-        samples.truncate(96);
+        samples.truncate(OBSERVATION_LIMIT);
         self.published().await?;
         *self.observations.lock().unwrap() = samples;
         Ok(found)

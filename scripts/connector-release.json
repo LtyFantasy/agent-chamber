@@ -1,15 +1,15 @@
 {
-  "version": "2.0.2",
+  "version": "2.0.3",
   "channels": {
     "windows-x64": {
       "publicKey": "MCowBQYDK2VwAyEAmBWcNM2tWCY+FK8ppRZpFm7B/0wSZD0tgqZ0Afp3Iz4=",
       "manifest": {
         "schema": 1,
         "platform": "win32-x64",
-        "version": "2.0.6",
-        "bytes": 10723840,
-        "sha256": "7079cb0dbb07bfb4457b0d8989410da13c51f4644c3b83e068450be54a8abdc4",
-        "signature": "tN0rpcxx6htg+gUUUoJcfAptXEmuZafqngjkrVYd1/G9pS4IdEGLwEwlMZIhyjcHMryHHHv8t2v9KFCMNEiaDA=="
+        "version": "2.0.7",
+        "bytes": 10754048,
+        "sha256": "c0219e66953663410fca53b94ecb327e325737b7cae80f82c1948e77cc143ce4",
+        "signature": "jx0P3oO0sJ/cLrVqd2vS2qdhUMs3/L8A6v/3UidqFM1pBgYCITUDJWnrGXbdsbBDqEsoDjf+mP5AtCo9wJFrAQ=="
       },
       "sdk": {
         "bytes": 24148459,
@@ -21,10 +21,10 @@
       "manifest": {
         "schema": 1,
         "platform": "linux-x64",
-        "version": "2.0.6",
-        "bytes": 10834680,
-        "sha256": "f3a56c7645b4f9fae6784886130f55ccbbea6b845b6b5143409db2e24d3056be",
-        "signature": "Xi3LnzZp9cWZO0ULPXqRsL+rXlu3BpURhXbutrvkcYzhk5KwjwEh3unruSHn3v2Y/vOKEmhrHsbwgcxpvQ8kAA=="
+        "version": "2.0.7",
+        "bytes": 11356000,
+        "sha256": "f871abf3a593ae7a2c3e981adf080b9ce950940cfb69b37fc4021e5dd48a21df",
+        "signature": "pku6xl/UWqKOJQfFRWmxo/m9BzUOq1a+L9qe+jAnzFLtg2rqrMtBRQPF8XtAE0sSQOMi3WVKKSuyLFdmRL3NDg=="
       },
       "sdk": {
         "bytes": 34755625,
@@ -36,10 +36,10 @@
       "manifest": {
         "schema": 1,
         "platform": "darwin-arm64",
-        "version": "2.0.6",
-        "bytes": 10785488,
-        "sha256": "d989fd24fc0a7ed1d18345e5bdc3da067a751f7f12725f967362deb399cc8233",
-        "signature": "FSr+thk1073d+D5QvQYbVfqW+yXHLaQXO5dPcW1xXw1TGUyivFHXjisY43FhBtFrXK7J7ZjA+X2vi40FGIpyBA=="
+        "version": "2.0.7",
+        "bytes": 10260928,
+        "sha256": "ddd4b59511b52203f5e05767a766d9b1cbdd1cec3fb5135c3a1b4e3b89938f40",
+        "signature": "lXD32maxgy/6VfE1W0zD9vAXfJ1uzU7ny3H/L0Mz8j9Ky3SiIyo6KegYFz5l28+V+Yn2f1OYaK8AqUl9zbXRCw=="
       },
       "sdk": {
         "bytes": 18514078,

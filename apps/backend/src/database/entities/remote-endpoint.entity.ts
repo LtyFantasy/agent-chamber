@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 配对、授权申请、设备及验证材料，与 AddRemoteEndpoints 和 AddRemoteAuthorizations 对应。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.34、§12.37
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.34、§12.37、§12.42
  * [关键不变量] 用户是授权根；leaseId 和 streamId 不能互换。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -14,10 +14,11 @@
  * =============================================================================
  */
 
-import type {
-  RemoteWorkspace,
-  CollaborationPolicy,
-  EndpointUpdate,
+import {
+  initialCollaboration,
+  type RemoteWorkspace,
+  type CollaborationPolicy,
+  type EndpointUpdate,
 } from '@agent-chamber/remote-protocol';
 import {
   Check,
@@ -84,14 +85,7 @@ export class RemoteEndpointRecord {
   /** Only installations and workspaces explicitly advertised by the current device. */
   @Column('jsonb', { default: [] }) workspaces: RemoteWorkspace[];
   /** RH-21. Read access for the same owner's Agents, separate from human discovery. */
-  @Column('jsonb', {
-    select: false,
-    default: {
-      paused: false,
-      defaults: { directory: true, activity: false, messageLimit: 0, wake: false, steer: false },
-      projects: [],
-    },
-  })
+  @Column('jsonb', { select: false, default: initialCollaboration() })
   collaboration: Omit<CollaborationPolicy, 'version'>;
   @Generated('uuid')
   @Column('uuid', { name: 'collaboration_version' })
@@ -117,6 +111,10 @@ export class RemoteRetiredInstallation {
 }
 
 @Entity('remote_authorizations')
+@Check(
+  'chk_remote_collaboration_choice',
+  "enable_collaboration IS NULL OR status IN ('approved','claimed')",
+)
 @Check(
   'chk_remote_create_another',
   "NOT create_another OR (identity_key IS NOT NULL AND status IN ('approved','claimed') AND replacement_revision IS NULL)",
@@ -172,6 +170,9 @@ export class RemoteAuthorization {
   /** Consent for this one signed request to register a separate, similarly named device. */
   @Column('boolean', { name: 'create_another', default: false, select: false })
   createAnother: boolean;
+  /** RH-38. Only the owner's approval can set this. A legacy recovery stays paused. */
+  @Column('boolean', { name: 'enable_collaboration', nullable: true, select: false })
+  enableCollaboration: boolean | null;
   /** Approved replacement target, or a completed claim receipt until request expiry. */
   @Column('uuid', { name: 'endpoint_id', nullable: true }) endpointId: string | null;
 }

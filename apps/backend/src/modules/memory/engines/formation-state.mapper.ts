@@ -9,6 +9,7 @@
  * [代码职责]
  *   - `mapFormationState(signal)`：§7 全表逐值的唯一入口（**diagnostics.outcome 优先、
  *     job_state 回退**；未映射信号落默认行 `unknown`，绝不落 committed）
+ *   - `mapCompletedInspection`：普通 parent 自动收取额外要求 job 与诊断一致，不改变提交映射。
  *   - `MEMORY_RECOVERY_PATHS` / `MemoryRecoveryPath`：`recovery_path` 值域单源
  *     （`memory_formation_events.recovery_path` 列 + 服务层恢复三通道共用）
  *   - `MEMORY_UNRESUMABLE_RECOVERY_PATHS`：**扫描排除集**（§7：恒错行不得参与自动重扫）
@@ -129,8 +130,9 @@ const HUMENT_OUTCOME = {
   PROVIDER_OUTCOME_UNKNOWN: 'provider_outcome_unknown',
 } as const;
 
-/** Hument `diagnostics.reason_code` 里 §7 用到的两个值（其余 reason_code 不改变分派） */
+/** §7 与普通 parent 终态收取所用的 Hument diagnostics.reason_code。 */
 const HUMENT_REASON_CODE = {
+  MEMORY_MATERIALIZED: 'memory_materialized',
   NO_CHANGE_VALIDATED: 'no_change_validated',
   PROVIDER_OUTCOME_UNKNOWN: 'provider_outcome_unknown',
 } as const;
@@ -308,6 +310,39 @@ function unknownFallback(): FormationMapping {
     memoryIds: [],
     mirrorCanonicalNominationId: null,
   };
+}
+
+/**
+ * 定时收取不推进 Job。只有 inspect 的 Job、诊断和产物一致时才允许替换 submitted。
+ * 尤其 no_material 仍在途，committing 也可能已经带 ID；两者均须等最终回执。
+ */
+export function mapCompletedInspection(signal: FormationSignal): FormationMapping | null {
+  if (signal.duplicate || signal.deferred) return null;
+  const mapping = mapFormationState(signal);
+  if (signal.jobState === HUMENT_JOB_STATE.COMMITTED) {
+    if (
+      signal.outcome === HUMENT_OUTCOME.MEMORY_COMMITTED &&
+      signal.reasonCode === HUMENT_REASON_CODE.MEMORY_MATERIALIZED &&
+      mapping.memoryIds.length > 0 &&
+      mapping.memoryIds.length === signal.memoryIds?.length
+    )
+      return mapping;
+    if (
+      signal.outcome === HUMENT_OUTCOME.NO_MEMORY &&
+      signal.reasonCode === HUMENT_REASON_CODE.NO_CHANGE_VALIDATED &&
+      !signal.memoryIds?.length
+    )
+      return mapping;
+  }
+  if (
+    signal.outcome === HUMENT_OUTCOME.REJECTED &&
+    (signal.jobState === HUMENT_JOB_STATE.PROVIDER_REJECTED ||
+      signal.jobState === HUMENT_JOB_STATE.VALIDATION_REJECTED) &&
+    signal.reasonCode === signal.jobState &&
+    !signal.memoryIds?.length
+  )
+    return mapping;
+  return null;
 }
 
 /**

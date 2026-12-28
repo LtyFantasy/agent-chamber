@@ -19,6 +19,7 @@ const { discoverDesktop } = require('../dist/desktop/windows');
 const { DesktopPeerVerifier } = require('../dist/desktop/peer');
 const { acquireDesktopLease } = require('../dist/desktop/lease');
 const { dpapi, pairConnector } = require('../dist/pairing');
+const { authorizationFixture } = require('../test/authorization-fixture.cjs');
 const { runConnector } = require('../dist/connector');
 
 async function child(role) {
@@ -101,23 +102,16 @@ async function smoke() {
   const root = join(stateDir, 'background');
   const { server: model, calls } = fixtureModel();
   const identity = { id: randomUUID(), endpointId: randomUUID(), home };
-  const server = createServer((req, res) => {
-    assert.equal(req.url, '/api/v1/remote/pairings/redeem');
-    req.resume();
-    res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-      JSON.stringify({
-        code: 200,
-        data: { endpointId: identity.endpointId, token: randomUUID() },
-      }),
-    );
-  });
+  const auth = authorizationFixture(identity.endpointId, 'isolated');
+  const server = createServer(auth.handle);
   const cloud = new WebSocketServer({ server, path: '/ws/remote' });
   const frames = [];
   const children = new Set();
   let socket, db, desktop, worker, bridge, address, engine, safe;
   let launch = randomUUID();
   const send = (obj) => socket.send(JSON.stringify(obj));
-  cloud.on('connection', (ws) => {
+  cloud.on('connection', (ws, req) => {
+    assert.equal(req.headers.authorization, 'Bearer ' + auth.token);
     socket = ws;
     ws.on('message', (body) => {
       const frame = JSON.parse(body);
@@ -178,13 +172,17 @@ async function smoke() {
     );
     db.prepare('INSERT INTO lifecycle VALUES(1,?,NULL,1)').run(launch);
     prepareDesktopHost(db);
-    await pairConnector({
-      server: 'http://127.0.0.1:' + server.address().port,
-      code: randomUUID(),
-      name: 'isolated',
-      stateDir,
-      workspaces: [cwd],
-    });
+    await pairConnector(
+      {
+        server: 'http://127.0.0.1:' + server.address().port,
+        browser: false,
+        signal: AbortSignal.timeout(15000),
+        name: 'isolated',
+        stateDir,
+        workspaces: [cwd],
+      },
+      auth.ui,
+    );
     bridge = start('bridge');
     await until(
       () => address && db.prepare('SELECT instance FROM desktop_host').get(),

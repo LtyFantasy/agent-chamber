@@ -82,21 +82,23 @@ fn running(pid: u32) -> Result<bool> {
 }
 
 fn supported(harness: &str, version: &str) -> bool {
-    // Desktop 1.8.0 ships this exact server. Keep the product, handshake,
+    // Desktop 1.8.0 and 1.8.1 ship these servers. Keep the product, handshake,
     // KAP 1.0 and meta checks in force, including on every revalidation.
-    (harness == DESKTOP && version == "2.11.0")
+    (harness == DESKTOP && matches!(version, "2.11.0" | "2.11.1"))
         || version
             .strip_prefix("2.10.")
             .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[test]
-fn desktop_180_does_not_expand_other_products_or_patch_versions() {
-    assert!(supported(DESKTOP, "2.11.0"));
-    assert!(!supported(WEB, "2.11.0"));
+fn verified_desktop_versions_do_not_expand_web_or_untested_patches() {
+    for version in ["2.11.0", "2.11.1"] {
+        assert!(supported(DESKTOP, version));
+        assert!(!supported(WEB, version));
+    }
     for harness in [DESKTOP, WEB] {
         assert!(supported(harness, "2.10.1"));
-        for version in ["2.10.", "2.10.x", "2.11.0-beta", "2.11.1", "2.12.0"] {
+        for version in ["2.10.", "2.10.x", "2.11.0-beta", "2.11.2", "2.12.0"] {
             assert!(!supported(harness, version));
         }
     }

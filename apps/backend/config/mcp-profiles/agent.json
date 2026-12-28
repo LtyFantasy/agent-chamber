@@ -9,6 +9,8 @@
     "^get_session_activity$",
     "^get_session_messages$",
     "^get_topic_notification$",
+    "^send_session_message$",
+    "^reply_message$",
     "^topic_controller_find_all$",
     "^topic_controller_get_messages$",
     "^topic_controller_send_message$",

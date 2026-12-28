@@ -14,7 +14,7 @@ export class ListPermissionRequestsQueryDto {
   @IsUUID()
   @ApiProperty({
     description: '圆桌 topic id（必填：审批请求按 topic 归属查询，参与者可见）',
-    example: 'a0b17ace-6fde-4ee3-ba52-17c864f757ef',
+    example: '550e8400-e29b-41d4-a716-446655440001',
   })
   topicId: string;
 

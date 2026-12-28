@@ -99,6 +99,7 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
+import type { MemoryNominationIntent } from '@agent-chamber/shared';
 import type { MemoryEngineName } from '../../../config/memory.config';
 
 /**
@@ -149,7 +150,7 @@ export type MemoryEngineFailureKind = 'timeout' | 'unreachable' | 'http' | 'inva
  * Hument **admission 失败因**（`error.details.admission_cause`；合同值域 = 闭合三值）。
  *
  * 值域单源 = Hument 仓 `internal/domain/memory_nomination_admission.go`：
- * - `prefix_unresolved`：namespace 前缀未结算（**两分支**：早先提名在途 / 终拒未结算）
+ * - `prefix_unresolved`：旧 Hub 的前序终态未结算。普通在途任务不阻止独立准入。
  * - `quota_exceeded`：scope + workspace + actor 三元配额耗尽
  * - `exact_content`：内容完全重复（同 digest 的 current representation 已存在）
  *
@@ -189,7 +190,7 @@ export type HumentFailureClass = (typeof HUMENT_FAILURE_CLASSES)[number];
  * JUDGMENT-ERROR-BODY 同族：日志会成为回显通道）。
  *
  * **窄化例外（b4d41314）**：`details` 里只放行白名单键 `admission_cause`（闭合三值），
- * 因为 409 的处置动作**逐因不同**（等一轮 retry / 退避 retry / 放弃），而原因只在那个键里。
+ * 因为 409 的处置动作**逐因不同**（核对前序未结任务 / 退避 retry / 放弃），而原因只在那个键里。
  * 其余 `details` 键继续整体丢弃。
  */
 export interface MemoryEngineFailure {
@@ -305,11 +306,13 @@ export interface MemoryNominationResult {
 export interface NominateMemoryInput {
   /** 账本行 id（幂等键来源：`chamber-<账本id>`；方案 §3 定死，**调用方不自造键**） */
   ledgerId: string;
+  /** 原始提名与 stored_admission 共用账本冻结意图。旧调用方省略时为 remember。 */
+  intent?: MemoryNominationIntent;
   /** 记忆类别（Hument `category`：描述性提示，≤64 UTF-8 bytes） */
   category: string;
   /**
-   * 形成正文（方案 §4 装配产物或 contentOverride；Hument 上限 8192 **字符**
-   * （合同 `maxLength: 8192`），平台侧另按 8192 UTF-8 bytes 截断）。
+   * 形成正文（方案 §4 装配产物或 contentOverride）。平台上限 8192 UTF-8 bytes，
+   * preserve 仅接受明确提供、从未截断的作者原文（docs/api-definition.md §19.9）。
    * ⚠️ **重放必须用账本冻结原文**（`findForReplay`），永不重装配。
    */
   content: string;

@@ -116,6 +116,10 @@ export interface UpdateTopicInput {
  * 发送消息请求输入
  */
 export interface SendMessageInput {
+  /** Optional native return address. These are routing hints, never caller identity. */
+  fromHarness?: string;
+  fromNativeSessionId?: string;
+  fromEndpointId?: string;
   /** Optional collaboration request. Neither field establishes sender identity. */
   notifyMode?: 'silent' | 'if_idle' | 'when_idle' | 'immediate';
   notifySessionId?: string;

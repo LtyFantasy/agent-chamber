@@ -35,7 +35,7 @@ const memoryFeatureEnabled = readMemoryDistribution();
  */
 describe('mcp-profiles (agent.json / full.json 防回归)', () => {
   /**
-   * agent.json（worker profile）include 的固定快照：基础 23 条，内测开启时追加 Memory 19 条。
+   * agent.json（worker profile）include 的固定快照：基础 25 条，内测开启时追加 Memory 19 条。
    *
    * 与 apps/backend/config/mcp-profiles/agent.json 逐字一致（有序断言，JSON 数组顺序即文件顺序）。
    * 任何新增/删除/改写正则都会使快照断言失败。
@@ -64,6 +64,8 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
     '^get_session_activity$',
     '^get_session_messages$',
     '^get_topic_notification$',
+    '^send_session_message$',
+    '^reply_message$',
     '^topic_controller_find_all$',
     '^topic_controller_get_messages$',
     '^topic_controller_send_message$',
@@ -243,7 +245,7 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
     it('should keep the fixed include count for this distribution', async () => {
       const include = await loadInclude('agent');
 
-      expect(include).toHaveLength(memoryFeatureEnabled ? 42 : 23);
+      expect(include).toHaveLength(memoryFeatureEnabled ? 44 : 25);
     });
 
     it('should match the fixed include snapshot for this distribution (逐字防回归)', async () => {

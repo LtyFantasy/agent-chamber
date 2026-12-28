@@ -30,6 +30,7 @@ import shutil
 import stat
 import struct
 import subprocess
+import runpy
 import sys
 import tempfile
 import threading
@@ -45,6 +46,9 @@ TARGETS = {
     "linux": ("linux-x64", "linux-x64", {"x86_64"}),
     "darwin": ("darwin-arm64", "macos-arm64", {"arm64", "aarch64"}),
 }
+
+
+authorization = runpy.run_path(str(pathlib.Path(__file__).resolve().parents[1] / "authorization.py"))
 
 
 def require(ok, message):
@@ -159,14 +163,15 @@ class Profile:
                         and self.root in sub.parents and not sub.is_symlink(),
                         "profile escaped the fixture")
 
-    def command(self, *args, code=None, source=False, implicit=False):
+    def command(self, *args, enroll=False, source=False, implicit=False):
         self.check()
         exe = self.source if source else self.manager
         require(not implicit or self.standard, "unexpected default profile")
         state = [] if implicit else ["--state-dir", self.state]
-        return subprocess.run([regular(exe), *args, *state],
-                              input=(code + "\n").encode() if code else b"",
-                              cwd=self.root, env=self.env, capture_output=True,
+        argv = [regular(exe), *args, *state]
+        if enroll:
+            return authorization["enroll"](argv, cwd=self.root, env=self.env, timeout=65)
+        return subprocess.run(argv, input=b"", cwd=self.root, env=self.env, capture_output=True,
                               timeout=65, creationflags=0x08000000 if WINDOWS else 0)
 
     def reject(self, *args, contains=None):
@@ -175,8 +180,8 @@ class Profile:
                 and (not contains or contains.encode() in result.stderr),
                 f"{self.case} {args[0]} did not fail as expected")
 
-    def run(self, *args, code=None, failure=False, source=False, implicit=False):
-        result = self.command(*args, code=code, source=source, implicit=implicit)
+    def run(self, *args, enroll=False, failure=False, source=False, implicit=False):
+        result = self.command(*args, enroll=enroll, source=source, implicit=implicit)
         require(len(result.stdout) < 65536 and result.stdout,
                 f"{self.case} {args[0]} missing response, exit={result.returncode}")
         value = json.loads(result.stdout)
@@ -203,7 +208,7 @@ class Profile:
         fingerprint = digest(self.state / "binding.v1")
         if self.bound is None:
             self.bound = fingerprint
-        require(self.bound == fingerprint and site.redemptions == 1, "device was rebound")
+        require(self.bound == fingerprint and site.auth.claims == 1, "device was rebound")
         require(regular(self.state / (site.endpoint + ".sqlite")).stat().st_size > 0,
                 "device journal missing")
 
@@ -237,15 +242,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         site = self.server.site
-        require(self.server.role == "api" and self.path == "/api/v1/remote/pairings/redeem",
-                "unexpected authorization endpoint")
+        require(self.server.role == "api", "unexpected authorization origin")
         size = int(self.headers.get("Content-Length", 0))
         require(0 < size < 4096, "unexpected request size")
         body = json.loads(self.rfile.read(size))
-        require(body == {"name": "fixture", "code": site.code} and not site.redemptions,
-                "one-use code mismatch")
-        site.redemptions += 1
-        self.send_body({"data": {"endpointId": site.endpoint, "token": site.token}})
+        self.send_body(site.auth.respond(self.path, self.headers, body))
 
     def do_GET(self):
         site = self.server.site
@@ -308,7 +309,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def websocket(self, site):
         require(self.headers.get("Upgrade", "").lower() == "websocket"
-                and self.headers.get("Authorization") == "Bearer " + site.token,
+                and site.auth.token and self.headers.get("Authorization") == "Bearer " + site.auth.token,
                 "incorrect WebSocket transport or credential")
         self.close_connection = True
         self.connection.settimeout(50)
@@ -403,13 +404,12 @@ class Loopback(http.server.ThreadingHTTPServer):
 
 
 class Site:
-    def __init__(self, release, fail_trial):
-        self.endpoint = str(uuid.uuid4())
-        self.code = secrets.token_urlsafe(24)
-        self.token = "rh1_" + secrets.token_urlsafe(32)
+    def __init__(self, release, fail_trial, harness="kimi-web"):
+        self.auth = authorization["Authorization"](harness)
+        self.endpoint = self.auth.endpoint
         self.offer = (release, None)
         self.fail_trial = fail_trial
-        self.redemptions = self.connections = self.manifests = self.downloads = 0
+        self.connections = self.manifests = self.downloads = 0
         self.grants = None
         self.notify = None
         self.reports = []
@@ -488,9 +488,9 @@ def run_recovery(release):
     try:
         with site.serve() as (api, web):
             profile.cleanup = True
-            profile.run("pair", "--legacy", "--server", api, "--web-origin", web,
+            profile.run("pair", "--no-browser", "--server", api, "--web-origin", web,
                         "--name", "fixture", "--workspace", profile.project, "--harness", "kimi-web",
-                        code=site.code, source=True, implicit=True)
+                        enroll=True, source=True, implicit=True)
             root = profile.state.parent
             keys = list((root / "identity").glob("*.v1"))
             require(len(keys) == 1 and not (profile.state / "account").exists(),
@@ -534,10 +534,10 @@ def run_recovery(release):
             profile.reject("install", "--no-startup", contains="已找到原设备")
             profile.reject("install", "--no-startup", "--server", web)
             require(secret.read_bytes() == original and not (profile.state / "binding.v1").exists()
-                    and not db.exists() and site.connections == 3 and site.redemptions == 1,
+                    and not db.exists() and site.connections == 3 and site.auth.claims == 1,
                     "state loss granted execution without browser confirmation")
             profile.cleanup = False
-            report(case, "recovery-requires-owner", redemptions=site.redemptions)
+            report(case, "recovery-requires-owner", claims=site.auth.claims)
     finally:
         profile.close()
 
@@ -591,10 +591,10 @@ def run_case(old, new, manual, notify=False, disconnect=False, offline_restart=F
             require(not absent["running"] and not absent["installed"] and not absent["paired"],
                     "state directory not empty")
             profile.cleanup = True
-            installed = profile.run("install", "--no-startup", "--no-browser", "--legacy",
+            installed = profile.run("install", "--no-startup", "--no-browser",
                                     "--server", api, "--web-origin", web, "--name", "fixture",
                                     "--workspace", profile.project, "--harness", "kimi-web",
-                                    code=site.code, source=True)
+                                    enroll=True, source=True)
             profile.check_binding(site, installed)
             require(installed["installed"] and installed["running"]
                     and installed["update"]["version"] == old.version, "incorrect installation")
@@ -603,7 +603,7 @@ def run_case(old, new, manual, notify=False, disconnect=False, offline_restart=F
             require(isinstance(pid, int) and pid > 0 and digest(profile.manager) == old.sha,
                     "manager identity mismatch")
             # A retry may repeat grants, but must not change no-startup or
-            # redeem a second device code. Startup tools are unavailable here.
+            # claim another device. Startup tools are unavailable here.
             retry = profile.run("install", "--server", api, "--web-origin", web,
                                 "--workspace", profile.project, "--harness", "kimi-web", source=True)
             profile.check_binding(site, retry)
@@ -755,7 +755,7 @@ def run_case(old, new, manual, notify=False, disconnect=False, offline_restart=F
                     and not profile.manager.exists() and not candidate.exists(),
                     "installed executable survived uninstall")
             profile.cleanup = False
-            report(case, "restart-and-uninstall-verified", paired=True, redemptions=site.redemptions)
+            report(case, "restart-and-uninstall-verified", paired=True, claims=site.auth.claims)
     finally:
         profile.close()
 

@@ -1,4 +1,4 @@
-/** AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §3.2–4、§12.30
+/** AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §3.2–4、§12.30、§12.41
  * The directory, snapshot grants and unbound Topic addresses use the same
  * effective workspace. No joining by path, agent display name or device label.
  */
@@ -37,7 +37,7 @@ export function receiptOwnerScope(writing: boolean) {
    JOIN actors account ON account.id=author.owner_id AND account.type='human'
      AND account.status='active' AND account.deleted_at IS NULL
    WHERE author.id=m.sender_id
-     AND (o.verified_at IS NULL OR EXISTS (
+     AND (o.source_session_id IS NULL AND o.verified_at IS NULL OR EXISTS (
        SELECT FROM remote_sessions src JOIN remote_endpoints origin ON origin.id=src.endpoint_id
        WHERE src.id=o.source_session_id AND origin.owner_user_id=author.owner_id))
      AND (d.endpoint_id IS NULL OR EXISTS (
@@ -51,6 +51,11 @@ export function receiptOwnerScope(writing: boolean) {
  )`;
 }
 
+/** Resolve the harness from the authorized installation and project of this session. */
+export const sessionWorkspaceJoin = `
+ JOIN LATERAL jsonb_array_elements(e.workspaces) w(row)
+   ON w.row->>'installationId'=s.installation_id AND w.row->>'workspaceId'=s.workspace_id`;
+
 /** Fixed aliases only. $1 in ownerDirectoryFrom is the authenticating reader.
  * Unbound lookups must additionally require b.version IS NULL. An existing
  * binding is authoritative, including an empty allow-list. */
@@ -58,8 +63,7 @@ export const ownerScopeJoins = `
  JOIN agents reader ON reader.owner_id=e.owner_user_id
  JOIN actors ra ON ra.id=reader.id AND ra.type='agent' AND ra.status='active' AND ra.deleted_at IS NULL
  JOIN actors h ON h.id=e.owner_user_id AND h.type='human' AND h.status='active' AND h.deleted_at IS NULL
- JOIN LATERAL jsonb_array_elements(e.workspaces) w(row)
-   ON w.row->>'installationId'=s.installation_id AND w.row->>'workspaceId'=s.workspace_id
+ ${sessionWorkspaceJoin}
  CROSS JOIN LATERAL (SELECT COALESCE(
    (SELECT rule->'access' FROM jsonb_array_elements(e.collaboration->'projects') rule
      WHERE rule->>'projectKey'=COALESCE('project:'||(w.row->>'projectId'),'workspace:'||s.workspace_id)),
@@ -71,6 +75,11 @@ export const ownerScopeVisible = `
  AND (scope.access->>'directory')::boolean IS TRUE
  AND EXISTS (SELECT FROM remote_endpoint_credentials c WHERE c.endpoint_id=e.id
    AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp())`;
+
+/** A binding limited to specific Topics cannot authorize direct message bodies.
+ * Unbound addresses inherit the project wake/steer grants checked by the caller. */
+export const directAddressAllowed = `
+ (b.version IS NULL OR (p.notify AND NOT b.paused AND cardinality(p.topic_ids)=0 AND reader.id<>b.agent_id))`;
 
 export const ownerDirectoryFrom = `
  FROM remote_sessions s JOIN remote_endpoints e ON e.id=s.endpoint_id

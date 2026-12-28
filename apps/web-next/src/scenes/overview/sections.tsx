@@ -97,7 +97,10 @@ export function SnapshotStamp({ snapshot }: { snapshot: PlatformSnapshot }) {
     }, null) ?? null;
   const formatted = formatTimestamp(latest);
   return (
-    <div className="text-right anim-up">
+    <div
+      className="flex flex-wrap items-baseline justify-end gap-x-2 text-caption text-mute"
+      title={tr('overview.activityTimeHelp')}
+    >
       <div className="label text-step-9-5 text-mute">{tr('overview.latestActivity')}</div>
       {formatted ? (
         <div
@@ -105,18 +108,18 @@ export function SnapshotStamp({ snapshot }: { snapshot: PlatformSnapshot }) {
           data-provenance="real"
           data-source="max(agentActivity[].lastActiveAt)"
           title={tr('overview.latestField')}
-          className="mono text-code text-ink2 mt-1"
+          className="mono text-code text-ink2"
         >
           {formatted}
         </div>
       ) : (
-        <div className="mono text-code text-mute mt-1">
+        <div className="mono text-code text-mute">
           {snapshot.agentActivity === null
             ? tr('overview.activityUnavailable')
             : tr('overview.noActivityTime')}
         </div>
       )}
-      <div className="text-caption text-mute mt-1">{tr('overview.activityTimeHelp')}</div>
+      <span className="sr-only">{tr('overview.activityTimeHelp')}</span>
     </div>
   );
 }

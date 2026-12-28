@@ -17,7 +17,7 @@
  *   - 固定 header 装配：写动词 `Content-Type: application/json`（逐字）/ `Idempotency-Key`
  *     （按路由规则）/ `X-Hument-Credential-Ref` / `X-Hument-Nomination-Diagnostics: v1`
  *     （**提名与提名 inspect 双路由**）；**读面五端点只带凭据头**
- *   - 固定请求体装配（`schema_version` 逐字、`intent:'remember'`、`mode:'manual'`、
+ *   - 固定请求体装配（`schema_version` 逐字、账本冻结 intent、`mode:'manual'`、
  *     **`temporal_context` 不发送**、`scopes` 缺省）；读面**无 body**，参数全在 query
  *   - 传输 + 超时 + 错误体解析 + 归一化（全部 **never-throw**，见 [关键不变量]）
  *   - `healthCheck()`：**运行时健康探针**用的就绪探测（`GET /v1/health/ready`，**免鉴权、
@@ -125,6 +125,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { Logger } from '@nestjs/common';
+import { MEMORY_NOMINATION_INTENT } from '@agent-chamber/shared';
 import type { MemoryEngineName } from '../../../config/memory.config';
 import {
   HUMENT_ADMISSION_CAUSES,
@@ -271,8 +272,19 @@ export const HUMENT_NOMINATION_SCHEMA_VERSION = 'hument-memory-nomination-v1';
 export const HUMENT_NOMINATION_RESPONSE_SCHEMA_VERSION = 'hument-memory-nomination-response-v1';
 export const HUMENT_NOMINATION_INSPECT_SCHEMA_VERSION = 'hument-memory-nomination-inspect-v2';
 
-/** 提名意图（合同 const；Hument 用它区分提名来源） */
-export const HUMENT_NOMINATION_INTENT = 'remember';
+/** 旧调用方与旧行的默认意图。preserve 必须由首次普通提名显式选定。 */
+export const HUMENT_NOMINATION_INTENT = MEMORY_NOMINATION_INTENT.REMEMBER;
+
+/** 首次提交和按原键验收使用同一业务载荷。省略空来源，保留原顺序和重复项。 */
+function nominationPayload(input: NominateMemoryInput): Record<string, unknown> {
+  return {
+    intent: input.intent ?? HUMENT_NOMINATION_INTENT,
+    category: input.category,
+    content: input.content,
+    rationale: input.rationale,
+    ...(input.sourceLocators.length ? { source_locators: input.sourceLocators } : {}),
+  };
+}
 
 /** 召回模式（方案 §3 定死 `manual`：自动注入留到未来开门四件套） */
 export const HUMENT_RECALL_MODE = 'manual';
@@ -630,14 +642,9 @@ export class HumentEngine implements MemoryEngine {
       schema_version: HUMENT_NOMINATION_SCHEMA_VERSION,
       workspace_id: target.workspaceId,
       actor_id: target.actorId,
-      intent: HUMENT_NOMINATION_INTENT,
-      category: input.category,
-      content: input.content,
-      rationale: input.rationale,
+      ...nominationPayload(input),
       // ⚠️ temporal_context **刻意不发**（方案 §3；见文件头不变量）
     };
-    // 纯著述（无来源）时不发空数组：合同允许 `[]`，但"不发"更接近"没有来源引用"的语义
-    if (input.sourceLocators.length > 0) body.source_locators = input.sourceLocators;
 
     return this.postJson(HUMENT_ROUTES.nominations, headers, body, normalizeNominationResult);
   }
@@ -678,14 +685,6 @@ export class HumentEngine implements MemoryEngine {
     target: MemoryEngineTarget,
     input: StoredAdmissionInput,
   ): Promise<MemoryEngineResult<MemoryStoredAdmission>> {
-    const expected: Record<string, unknown> = {
-      intent: HUMENT_NOMINATION_INTENT,
-      category: input.category,
-      content: input.content,
-      rationale: input.rationale,
-    };
-    // Match nominate's omission, ordering and multiplicity; temporal/privacy were never sent.
-    if (input.sourceLocators.length) expected.source_locators = input.sourceLocators;
     return this.postJson(
       HUMENT_ROUTES.nominationsInspect,
       {
@@ -698,7 +697,7 @@ export class HumentEngine implements MemoryEngine {
         workspace_id: target.workspaceId,
         actor_id: target.actorId,
         idempotency_key: buildNominationIdempotencyKey(input.ledgerId),
-        expected_payload: expected,
+        expected_payload: nominationPayload(input),
       },
       normalizeStoredAdmission,
     );
@@ -1595,7 +1594,26 @@ function normalizeCurrentNominationResult(
     return null;
   const value = normalizeNominationFields(parsed, requestId);
   if (!value) return null;
-  value.currentEvidence = value.admissionEvidence;
+  // 自动收取须区分完整终态与字段缺失/被兼容解析过滤的残缺列表。
+  // 仅附加核对结论，避免把原始响应持久化或改变既有显式操作的解析语义。
+  const diagnostics = isRecord(parsed.diagnostics) ? parsed.diagnostics : undefined;
+  const mutation = diagnostics && isRecord(diagnostics.mutation) ? diagnostics.mutation : undefined;
+  const completeIds = [parsed.memory_ids, mutation?.memory_ids].every(
+    (ids) =>
+      ids === undefined ||
+      (Array.isArray(ids) &&
+        ids.length === value.memoryIds.length &&
+        ids.every((id, index) => id === value.memoryIds[index])),
+  );
+  value.currentEvidence = {
+    ...value.admissionEvidence,
+    deferred: asBoolean(parsed.deferred),
+    completeIds:
+      completeIds &&
+      [parsed.memory_id, mutation?.memory_id].every(
+        (id) => id === undefined || (typeof id === 'string' && value.memoryIds.includes(id)),
+      ),
+  };
   delete value.admissionEvidence;
   return value;
 }

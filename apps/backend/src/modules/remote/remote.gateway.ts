@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 设备独立 WS 握手、帧校验与有界顺序接收。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.29、§12.31、§12.34、§12.37、§12.38
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.29、§12.31、§12.34、§12.37、§12.38、§12.41
  * [关键不变量] 先验证设备再处理 hello；只在数据库提交后 ACK，未知回执不触发命令重放。
  *   新建权限选择随当前连接协商，不改写配对快照或旧设备的 hello 和 ready。
  *   §12.31 原生改名、Goal 和子 Agent 只随当前连接显式协商。
@@ -115,6 +115,8 @@ export class RemoteGateway implements OnGatewayConnection {
           ...lease,
           socket,
           collaboration,
+          // Only server-to-device commands change. Older clients receive the original frame.
+          idleWake: collaboration && req.headers['x-chamber-idle-wake'] === '1',
           creation,
           claude,
           sessionTools,

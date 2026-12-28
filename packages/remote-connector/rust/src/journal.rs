@@ -287,8 +287,12 @@ impl Journal {
     /// cannot disclose the original receipt, even if its new grant is valid.
     pub fn claim(&mut self, c: &Value, scope: &Value) -> Result<Option<Receipt>> {
         let id = c["commandId"].as_str().unwrap();
-        let fingerprint =
-            self.index(&json!([c["action"], c["target"], c["notification"]]).to_string());
+        // Keep the exact pre-RH-37 fingerprint for all unmarked commands.
+        let mut parts = vec![&c["action"], &c["target"], &c["notification"]];
+        if let Some(wake) = c.get("idleWake") {
+            parts.push(wake);
+        }
+        let fingerprint = self.index(&serde_json::to_string(&parts)?);
         let view =
             json!({"installationId":scope["installationId"],"workspaceId":scope["workspaceId"]});
         if self.db.execute(
@@ -429,6 +433,9 @@ mod tests {
         let mut j = Journal::open(&db, &id, [5; 32], false)?;
         assert_eq!(j.recent()?[0].value["state"], "unknown");
         assert_eq!(j.claim(&cmd, &scope)?.unwrap().value["state"], "unknown");
+        let mut wake = cmd.clone();
+        wake["idleWake"] = json!(true);
+        assert_eq!(j.claim(&wake, &scope)?.unwrap().value["state"], "rejected");
         cmd["target"]["installationId"] = json!("two");
         assert_eq!(
             j.claim(&cmd, &cmd["target"])?.unwrap().value["state"],

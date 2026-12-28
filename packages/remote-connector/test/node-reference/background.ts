@@ -107,7 +107,7 @@ interface Command {
   stateDir?: string;
   startup?: boolean;
   proxy?: string;
-  /** Only a fresh install can consume a pairing code. */
+  /** Only a fresh install can request device authorization. */
   pair?: () => Promise<{ endpointId: string }>;
   /** CLI 从本次授权选择或已保存的档案确定。旧安装始终为 Codex。 */
   kimiOnly?: boolean;

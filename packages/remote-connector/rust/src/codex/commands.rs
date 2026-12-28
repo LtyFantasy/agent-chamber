@@ -1,5 +1,7 @@
 //! Native command dispatch. Validate the workspace and runtime before reading
 //! the target, then recheck live state in socket order directly before writing.
+//! AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §12.41
+//! Only a targeted collaboration wake can attach a loaded, idle receiver for a send.
 use super::*;
 use session::Session;
 type Reply = std::result::Result<V, Failure>;
@@ -36,7 +38,7 @@ fn send_plan(
     if !r.attached {
         return Err("open_required");
     }
-    if !t.command["notification"].is_null()
+    if (t.command["idleWake"] == true || !t.command["notification"].is_null())
         && (phase_seq != r.phase_seq || !array(&r.state["approvals"]).is_empty())
     {
         return Err("unavailable");
@@ -134,6 +136,17 @@ impl Live {
                     .inspect(id, |r| r.buffer.is_some() && r.grant == *g)
                     .unwrap_or(false)
         };
+        let wake = t.is_some_and(|ticket| ticket.command["idleWake"] == true);
+        // Never use resume to start a closed thread. Check the live catalog while
+        // the target is held and buffer events across both native calls.
+        if wake
+            && !self
+                .list("thread/loaded/list", json!({}))
+                .await
+                .is_ok_and(|ids| ids.iter().any(|v| v == id))
+        {
+            return Err("unavailable");
+        }
         let mut params = json!({"threadId":id});
         if self.version() >= 179 {
             params["excludeTurns"] = json!(true);
@@ -151,7 +164,12 @@ impl Live {
                         && live.ctx.allowed(&grant)
                         && ticket.as_ref().is_none_or(Ticket::current)
                         && live
-                            .inspect(&target, |r| r.buffer.is_some() && r.grant == grant)
+                            .inspect(&target, |r| {
+                                r.grant == grant
+                                    && r.buffer
+                                        .as_ref()
+                                        .is_some_and(|events| !wake || events.is_empty())
+                            })
                             .unwrap_or(false)
                 }),
             )
@@ -182,9 +200,6 @@ impl Live {
         if !valid() {
             return Err("history_unavailable");
         }
-        self.ctx
-            .save(&cache_key("opened", g, id), &json!(true))
-            .map_err(|_| "unknown")?;
         self.inspect(id, |r| {
             if let Some((turns, next)) = batch {
                 r.attach(thread, &result, &turns, next, true);
@@ -316,7 +331,7 @@ impl Live {
 
     async fn route(self: &Arc<Self>, t: &Ticket, id: &str) -> Reply {
         let a = t.action();
-        let (g, epoch, seq, attached, original) = self.inspect(id, |r| {
+        let (g, mut epoch, seq, attached, original) = self.inspect(id, |r| {
             (
                 r.grant.clone(),
                 r.epoch,
@@ -331,7 +346,21 @@ impl Live {
         if !self.valid(t, &g) {
             return Ok(t.reject("workspace"));
         }
-        if !t.command["notification"].is_null()
+        let wake = t.command["idleWake"] == true;
+        if wake
+            && (!t.idle_wake()
+                || !self.inspect(id, |r| {
+                    r.state["phase"] == "idle"
+                        && r.state["turnId"].is_null()
+                        && array(&r.state["approvals"]).is_empty()
+                        && !r.controls.running()
+                })?)
+        {
+            return Ok(t.reject("unavailable"));
+        }
+        let attach = wake && !attached;
+        if !attach
+            && !t.command["notification"].is_null()
             && self.inspect(id, |r| send_plan(t, r, seq).is_err())?
         {
             return Ok(t.reject("unavailable"));
@@ -348,6 +377,18 @@ impl Live {
         };
         if !self.valid(t, &g) {
             return Ok(t.reject("expired"));
+        }
+        let opening = a["kind"] == "open" && a.get("historyPage").is_none();
+        let joining = attach || (opening && !self.inspect(id, |r| r.attached)?);
+        if joining {
+            if attach && thread["status"]["type"] != "idle" {
+                return Ok(t.reject("unavailable"));
+            }
+            match self.resume(id, &g, Some(t)).await {
+                Ok(()) => epoch += 1, // One attach only. Preserve seq across any intervening turn.
+                Err("unknown") => return Err(Failure::Lost),
+                Err(reason) => return Ok(t.reject(reason)),
+            }
         }
         if a["kind"] == "open" {
             if let Some(token) = a.get("historyPage") {
@@ -383,19 +424,28 @@ impl Live {
                 {
                     return Ok(t.reject("stale_target"));
                 }
-            } else if !self.inspect(id, |r| r.attached)? {
-                match self.resume(id, &g, Some(t)).await {
-                    Ok(()) => {}
-                    Err("unknown") => return Err(Failure::Lost),
-                    Err(reason) => return Ok(t.reject(reason)),
-                }
             } else {
-                self.inspect(id, Session::announce)?;
+                // Only an explicit Web open survives reconnects, including
+                // when a previous collaboration wake already subscribed.
+                self.inspect(id, |r| {
+                    if !r.attached || r.epoch != epoch || r.grant != g {
+                        return Err(Failure::Stale);
+                    }
+                    let key = cache_key("opened", &g, id);
+                    if self.ctx.load(&key) != Some(json!(true)) {
+                        self.ctx
+                            .save(&key, &json!(true))
+                            .map_err(|_| Failure::Lost)?;
+                    }
+                    if !joining {
+                        r.announce();
+                    }
+                    Ok(())
+                })??;
             }
             return Ok(t.receipt("applied"));
         }
-        if !attached
-            || thread["status"]["type"] == "notLoaded"
+        if thread["status"]["type"] == "notLoaded"
             || !self.inspect(id, |r| r.attached && epoch == r.epoch)?
         {
             return Ok(t.reject("open_required"));
@@ -450,7 +500,7 @@ impl Live {
                     }))
                 }
             };
-            if !array(&a["attachments"]).is_empty() {
+            if attach || !array(&a["attachments"]).is_empty() {
                 if !self.valid(t, &g) {
                     return Ok(t.reject("expired"));
                 }

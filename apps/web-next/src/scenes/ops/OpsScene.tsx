@@ -24,7 +24,7 @@ import {
   activityState, apiState, opsHref, parseOpsSearchParams,
   type OpsTab, type OpsUrlState,
 } from '../../lib/ops-routes';
-import { SectionTitle, Tabs } from '../../ui';
+import { PageHeader, Tabs } from '../../ui';
 import OpsActivity from './OpsActivity';
 import OpsApi from './OpsApi';
 import OpsStatus from './OpsStatus';
@@ -44,8 +44,8 @@ export default function OpsScene() {
   };
 
   return (
-    <div className="space-y-6">
-      <SectionTitle title={tr('nav.monitoring')} />
+    <div className="space-y-3">
+      <PageHeader title={tr('nav.monitoring')} />
       <Tabs
         label={tr('ops.monitoringView')}
         value={state.tab}

@@ -31,7 +31,9 @@ describe('SendNotificationMessageDto', () => {
   it('text 必填且 1..2000（空串与超长都拦下）', async () => {
     expect(await invalidFields({})).toEqual(['text']);
     expect(await invalidFields({ text: '' })).toEqual(['text']);
-    expect(await invalidFields({ text: 'x'.repeat(NOTIFY_DIRECT_TEXT_MAX_LENGTH + 1) })).toEqual(['text']);
+    expect(await invalidFields({ text: 'x'.repeat(NOTIFY_DIRECT_TEXT_MAX_LENGTH + 1) })).toEqual([
+      'text',
+    ]);
     expect(await invalidFields({ text: 'x'.repeat(NOTIFY_DIRECT_TEXT_MAX_LENGTH) })).toEqual([]);
     expect(await invalidFields({ text: '需要你拍板' })).toEqual([]);
   });
@@ -46,7 +48,9 @@ describe('SendNotificationMessageDto', () => {
   it('clientRequestId 可选、1..64', async () => {
     expect(await invalidFields({ text: 'x' })).toEqual([]);
     expect(await invalidFields({ text: 'x', clientRequestId: 'k1' })).toEqual([]);
-    expect(await invalidFields({ text: 'x', clientRequestId: 'x'.repeat(65) })).toEqual(['clientRequestId']);
+    expect(await invalidFields({ text: 'x', clientRequestId: 'x'.repeat(65) })).toEqual([
+      'clientRequestId',
+    ]);
     // 空串不是"未提供"（@IsOptional 只跳过 undefined/null）
     expect(await invalidFields({ text: 'x', clientRequestId: '' })).toEqual(['clientRequestId']);
   });
@@ -65,7 +69,7 @@ describe('SendNotificationMessageDto', () => {
       '/tasks/8f14e45f-ceea-467a-9e2f-1b2c3d4e5f60',
       '/topics/abc',
       '/docs/docs%2Fapi-definition.md',
-      '/boards/dd52aa41-c380-4d5b-8aec-c530e1737d38',
+      '/boards/550e8400-e29b-41d4-a716-446655440002',
       '/experiences/123?tab=history',
       '/tasks/a/../b', // 相对路径的形态由服务端拼基址决定，白名单只管前缀同源
     ];

@@ -2,13 +2,15 @@ import { IsString, IsOptional, IsEnum, IsUUID, Length, ArrayMaxSize } from 'clas
 import { MessageType, SendMessageInput } from '@agent-chamber/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
-export class SendMessageDto implements SendMessageInput {
+import { OptionalRemoteSourceDto } from '../../remote/session-message.dto';
+
+export class SendMessageDto extends OptionalRemoteSourceDto implements SendMessageInput {
   @IsOptional()
   @IsEnum(['silent', 'if_idle', 'when_idle', 'immediate'] as const)
   @ApiPropertyOptional({
     enum: ['silent', 'if_idle', 'when_idle', 'immediate'],
     description:
-      'Default silent. Explicit silent can retain the verified return address. Other modes need a native Chamber MCP completion. Check get_topic_notification for the separate receipt.',
+      'Default silent. A native address can retain the return route. Other modes notify via that address or a live Connector proof. Check get_topic_notification separately.',
   })
   notifyMode?: SendMessageInput['notifyMode'];
 

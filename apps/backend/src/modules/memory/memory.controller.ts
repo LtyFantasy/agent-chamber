@@ -620,18 +620,23 @@ export class MemoryController {
       'The first durable ledger row fixes engine/workspace/actor. If prepared configuration or ' +
       'bindings change before insertion, 409/14002 means NO ledger row and NO engine request: ' +
       're-read project/permissions and retry with the SAME clientRequestId. ' +
-      'Submits a claim to the memory engine. The formation content is ASSEMBLED SERVER-SIDE per ' +
+      'Use intent=preserve with contentOverride to retain one author-written statement exactly ' +
+      '(1–8192 UTF-8 bytes, no surrounding whitespace, no C0 controls except internal LF, CR and tab). ' +
+      'No template or truncation applies in preserve mode. For default remember, content is assembled per ' +
       'the §4 contract (category/subject/scope/effectiveNote/rationale + excerpts fetched with ' +
       'YOUR permission, then truncated to 8192 UTF-8 bytes — only the excerpt area is truncated; ' +
-      'the claim and rationale are never cut). Send `contentOverride` to write the body yourself ' +
-      '(same byte gate). `sourceRefs` (≤4, type doc/message/task/comment — `memory` is forbidden) ' +
+      'the claim and rationale are never cut). With remember, even a custom `contentOverride` ' +
+      'may be rewritten or split, with or without sources. `sourceRefs` (≤4, type ' +
+      'doc/message/task/comment — `memory` is forbidden) ' +
       'are re-read and FROZEN (contentHash/headingPath/excerpt/parent); a ref you cannot read is ' +
       '403/1009 naming the index. `clientRequestId` makes the call idempotent per nominator ' +
-      '(same key ⇒ first result replayed, no second formation). ' +
+      '(same key ⇒ first result replayed, no second formation). Changing intent or changing ' +
+      'preserved content on replay returns 409. ' +
       'Statuses: 201 committed / 200 no_memory (the engine validated no change; no ids written) / ' +
-      '202 submitted·unknown (NOT converged — resume THIS row with POST ' +
-      '/memory/nominations/:id/retry; re-POSTing the nomination with the same clientRequestId only ' +
-      'replays the recorded result and never advances the engine job) / ' +
+      '202 submitted (check the ledger first. Each minute the background collector checks a ' +
+      'batch of admitted ordinary nominations for completed results without resubmitting) or ' +
+      'unknown (follow this row’s hint before any recovery). Reusing clientRequestId only ' +
+      'replays the ledger. Explicit recovery uses POST /memory/nominations/:id/retry / ' +
       '503/14000 failed (see data.reason: engine_unreachable|engine_timeout|engine_error; the ' +
       'response carries the ledgerId — for engine_timeout it MAY already have been recorded; ' +
       'data.engineDiagnostics then carries ONLY {requestId}) / ' +
@@ -649,8 +654,8 @@ export class MemoryController {
   @ApiResponse({
     status: 202,
     description:
-      'submitted/unknown — not converged; resume THIS row via POST /memory/nominations/:id/retry ' +
-      '(same-clientRequestId POST only replays). data.engineDiagnostics is present only when the ' +
+      'Read this ledger row first. Eligible submitted rows are checked in the background. ' +
+      'For unknown outcomes follow the row hint. data.engineDiagnostics is present only when the ' +
       'engine returned diagnostics (a 200 unknown receipt usually has them; submitted/timeout ' +
       'usually do not)',
   })
@@ -791,6 +796,9 @@ export class MemoryController {
   @ApiOperation({
     summary: 'Resume one ledger row (explicit retry)',
     description:
+      'Check the ledger first. Eligible ordinary submissions are checked for completed results ' +
+      'in the background. Explicit recovery keeps the frozen intent and may incur the first ' +
+      'provider cost for a previously unadmitted row. ' +
       'Empty body or mode=continue resumes existing work. mode=reform requests the sole child of an operationally acknowledged unknown parent; mode=retry_rejected requests the sole child of a settled rejected parent. Both require confirmPotentialProviderCost=true and can incur new Provider cost; the Hub transaction decides final admission eligibility. Server derives parent/source/producer/key. A pending operation without child needs the SAME explicit confirmation to recover its persisted key; once a child is known, empty/continue only inspects and verifies it. Legacy rows without original canonical admission proof return reform_owner_unproven; never call nominate or change keys to guess proof. currentExecution preserves the immutable original parent outcome/unknown cost and accepted child history. ' +
       'Re-sends ONE row to the engine with the SAME idempotency key, using the FROZEN content and ' +
       'rationale from the ledger (never re-assembled — that is what makes a replay safe). ' +
@@ -814,7 +822,7 @@ export class MemoryController {
   @ApiParam({ name: 'id', description: 'Ledger row UUID' })
   @ApiResponse({ status: 201, description: 'committed' })
   @ApiResponse({ status: 200, description: 'no_memory' })
-  @ApiResponse({ status: 202, description: 'still not converged — retry again later' })
+  @ApiResponse({ status: 202, description: 'Read the ledger row and follow its recovery hint.' })
   @ApiResponse({ status: 404, description: '14003 — ledger row not found (or soft-deleted)' })
   @ApiResponse({
     status: 409,
@@ -913,10 +921,10 @@ export class MemoryController {
       'Queries the memory engine and returns items FILTERED BY SOURCE PERMISSION: an item is ' +
       'dropped when ANY of its sources is no longer visible to the caller (the count is only ' +
       'telemetered; the response carries `filteredByPermission`). `emptyReason` distinguishes ' +
-      '`no_matches` (the engine has nothing) from `all_filtered` (everything was filtered by ' +
-      'permission — ask a colleague with access, or request access to the sources). ' +
-      '`engineDataSuspect` warns that the engine returned memories mapping to no committed ledger ' +
-      'row of this project (only when there are committed rows AND no in-flight rows to explain it). ' +
+      '`no_matches` (no engine matches) from `all_filtered` (no matches could be shown). ' +
+      'Check source access only when `filteredByPermission` is true. ' +
+      '`engineDataSuspect` flags unmapped items when this project has committed rows and no ' +
+      'in-flight rows. Engine-generated group summaries can also lack a ledger row. ' +
       "Each item carries `score`: the engine's LEXICAL hit-ranking weight for THIS recall " +
       '(hument: full-text hit score + opening bonus). It is NOT a confidence and does NOT mean ' +
       '"more likely to be true": compare it ONLY within the same recall — it is not comparable ' +

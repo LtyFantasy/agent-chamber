@@ -11,15 +11,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import shutil
 import subprocess
+import runpy
 import sys
 import tempfile
 import uuid
 
 import aiohttp
 from aiohttp import web
+
+
+authorization = runpy.run_path(str(Path(__file__).resolve().parents[1] / "authorization.py"))
 
 
 def require(test, reason):
@@ -142,9 +145,7 @@ class Device:
         self.native = native
         self.home = native.home
         self.harness = "kimi-" + native.args.mode
-        self.code = secrets.token_urlsafe(24)
-        self.token = secrets.token_urlsafe(32)
-        self.paired = False
+        self.auth = authorization["Authorization"](self.harness)
         self.ws = self.child = self.session = self.stream = None
         self.seq = 0
         self.messages = {}
@@ -153,7 +154,7 @@ class Device:
 
     async def __aenter__(self):
         app = web.Application()
-        app.router.add_post("/api/v1/remote/pairings/redeem", self.redeem)
+        app.router.add_post("/api/v1/remote/authorizations/{operation}", self.authorize)
         app.router.add_get("/ws/remote", self.websocket)
         self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
         await self.runner.setup()
@@ -176,15 +177,11 @@ class Device:
         finally:
             await self.runner.cleanup()
 
-    async def redeem(self, request):
-        q = await request.json()
-        if self.paired or q.get("code") != self.code or q.get("name") != "fixture":
-            raise web.HTTPForbidden()
-        self.paired = True
-        return web.json_response({"data": {"endpointId": uid(), "token": self.token}})
+    async def authorize(self, request):
+        return web.json_response(self.auth.respond(request.path, request.headers, await request.json()))
 
     async def websocket(self, request):
-        if not self.paired or request.headers.get("Authorization") != "Bearer " + self.token:
+        if not self.auth.token or request.headers.get("Authorization") != "Bearer " + self.auth.token:
             raise web.HTTPForbidden()
         socket = web.WebSocketResponse(compress=False)
         await socket.prepare(request)
@@ -236,13 +233,12 @@ class Device:
         directory = str(self.home / "device")
         opts = dict(cwd=self.home, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.child = await asyncio.create_subprocess_exec(
-            str(args.connector), "pair", "--legacy", "--name", "fixture",
+        enrolled = await asyncio.to_thread(authorization["enroll"], [
+            args.connector, "pair", "--no-browser", "--name", "fixture",
             "--server", self.server, "--workspace", str(self.home / "project"),
-            "--harness", self.harness, "--state-dir", directory,
-            env=dict(env(self.home), CHAMBER_PAIRING_CODE=self.code), **opts)
-        code = await asyncio.wait_for(self.child.wait(), 25)
-        require(code == 0 and self.paired, f"product pair failed ({code})")
+            "--harness", self.harness, "--state-dir", directory],
+            cwd=self.home, env=env(self.home), timeout=25)
+        require(enrolled.returncode == 0 and self.auth.claims == 1, "product pair failed")
         self.child = await asyncio.create_subprocess_exec(
             str(args.connector), "run", "--state-dir", directory,
             env=env(self.home), **opts)

@@ -4,12 +4,11 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import {
   userCodeSchema,
   type DiscoveryPolicy,
-  type Pairing,
   type RemoteEndpoint,
   type RemoteSession,
   type RemoteWorkspace,
 } from '@agent-chamber/remote-protocol';
-import { Button, Field, IconButton, Input, Modal, Select, StatusDot, Toggle } from '../../ui';
+import { Button, Field, IconButton, Input, Modal, Select, Toggle } from '../../ui';
 import { HttpError } from '../../lib/http';
 import {
   installerTargets,
@@ -19,12 +18,13 @@ import {
   type InstallerOS,
 } from './connector-install';
 import { DiscoveryEditor, clientId, clientName, clientNames } from './DiscoveryEditor';
+import { DeviceSettings } from './DeviceSettings';
 import { CollaborationDialog } from './CollaborationDialog';
-import { ConnectorStatus } from './ConnectorStatus';
+import { DeviceDetails, DeviceListItem } from './DeviceDetails';
 import type { RemoteApi } from '../../lib/remote-api';
 import { failure, type useDirectory } from './use-remote';
 import { awaiting, type Commands } from './use-commands';
-import { Receipt, time } from './SessionInfo';
+import { Receipt } from './SessionInfo';
 import { AccessWarning, accessLabels } from './SessionControls';
 
 export type Dialog =
@@ -41,9 +41,6 @@ export type Dialog =
 const titles = {
   get devices() {
     return uiText('remote.manageDevices');
-  },
-  get discovery() {
-    return uiText('remote.discoveryScope');
   },
   get pair() {
     return uiText('remote.pairDevice');
@@ -162,10 +159,8 @@ export function AccessDialog({
   const tr = useUiText();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [pair, setPair] = useState<Pairing>();
   const [code, setCode] = useState('');
   const [invalidCode, setInvalidCode] = useState(false);
-  const [expired, setExpired] = useState(false);
   const [os, setOS] = useState<InstallerOS>('windows');
   const unix = os !== 'windows';
   const [fixed, setFixed] = useState(false);
@@ -187,29 +182,13 @@ export function AccessDialog({
   const [key, setKey] = useState(() =>
     dialog.kind === 'create' && dialog.group && targets.length === 1 ? targets[0].key : '',
   );
-  const focusedId = dialog.kind === 'devices' ? dialog.id : undefined;
-  const managed = focusedId ? devices.filter((d) => d.id === focusedId) : devices;
   const target = targets.find((t) => t.key === key);
   // 原目标随租约下线后，即使新目录出现同名同 ID 的工作区，也要求用户重新选择。
   useEffect(() => {
     if (key && !target) setKey('');
   }, [key, target]);
   const operation = useRef<AbortController | null>(null);
-  const initial = useRef(devices.map((d) => d.id));
   useEffect(() => () => operation.current?.abort(), []);
-  useEffect(() => {
-    if (!pair) return;
-    const timer = setTimeout(
-      () => {
-        setExpired(true);
-        setPair(undefined);
-      },
-      Date.parse(pair.expiresAt) - Date.now(),
-    );
-    return () => clearTimeout(timer);
-  }, [pair]);
-  // 目录只报告新增设备，不能据此断言本次码已消费或提前隐藏尚可使用的码。
-  const joined = pair && devices.filter((d) => !initial.current.includes(d.id));
   const { origins, release } = useConnectorInstaller(dialog.kind === 'pair', os);
   const preview = useRef<HTMLDetailsElement>(null);
   // 只拼接上面白名单里的客户端。命令不包含本页 URL、配对码或凭据。
@@ -260,6 +239,7 @@ export function AccessDialog({
       scopeChanged(editing.id);
       setDialog({
         kind: 'devices',
+        id: editing.id,
         notice: tr('remote.scopeSaved', { value: editing.name }),
       });
     } catch (e) {
@@ -285,14 +265,7 @@ export function AccessDialog({
     setBusy(true);
     setError('');
     try {
-      if (dialog.kind === 'pair') {
-        initial.current = devices.map((d) => d.id);
-        const code = await api.pair(signal);
-        if (!signal.aborted) {
-          setPair(code);
-          setExpired(false);
-        }
-      } else if (dialog.kind === 'clear') {
+      if (dialog.kind === 'clear') {
         await api.clear(signal, dialog.session.id);
         if (!signal.aborted) {
           remove(undefined, dialog.session.id);
@@ -314,6 +287,21 @@ export function AccessDialog({
     }
   };
 
+  if (dialog.kind === 'devices' && dialog.id) {
+    return (
+      <DeviceDetails
+        key={dialog.id}
+        api={api}
+        device={devices.find((d) => d.id === dialog.id)}
+        pending={pendingScopes.includes(dialog.id)}
+        notice={dialog.notice}
+        usable={usable}
+        close={close}
+        navigate={setDialog}
+      />
+    );
+  }
+
   if (dialog.kind === 'collaboration') {
     return (
       <CollaborationDialog
@@ -327,6 +315,27 @@ export function AccessDialog({
     );
   }
 
+  if (dialog.kind === 'discovery') {
+    const back = () => setDialog({ kind: 'devices', id: dialog.id });
+    return editing?.discovery ? (
+      <DiscoveryEditor
+        key={editing.id}
+        deviceName={editing.name}
+        discovery={editing.discovery}
+        busy={busy}
+        usable={usable && !pendingScopes.includes(editing.id)}
+        error={error || (!usable ? tr('remote.syncInterrupted') : '')}
+        save={saveDiscovery}
+        close={close}
+        back={back}
+      />
+    ) : (
+      <DeviceSettings title={tr('remote.discoveryScope')} busy={busy} close={close} back={back}>
+        <p role="alert">{tr('remote.deviceUnavailableRefresh')}</p>
+      </DeviceSettings>
+    );
+  }
+
   return (
     <Modal open onClose={close} title={titles[dialog.kind]}>
       <div className="space-y-4 text-body-small text-ink2 [overflow-wrap:anywhere]">
@@ -337,175 +346,30 @@ export function AccessDialog({
                 {dialog.notice}
               </p>
             )}
-            {managed.length === 0 && (
-              <p>
-                {focusedId ? tr('remote.deviceNoLongerAvailable') : tr('remote.noPairedDevices')}
-              </p>
-            )}
-            {managed.map((d) => (
-              <div key={d.id} className="border-b border-line pb-4 space-y-2">
-                <div className="flex items-center gap-2">
-                  <StatusDot status={d.online ? 'online' : 'offline'} />
-                  <strong className="min-w-0 text-ink">
-                    <bdi>{d.name}</bdi>
-                  </strong>
-                  <IconButton
-                    name="edit"
-                    title={tr('remote.renameDevice')}
-                    aria-label={tr('remote.renameDeviceById', {
-                      value: d.name,
-                      value2: d.id.slice(0, 8),
-                    })}
-                    className="shrink-0 border-transparent text-teal-d"
-                    size={17}
-                    disabled={!usable}
-                    onClick={() =>
-                      setDialog({ kind: 'rename', id: d.id, expectedName: d.name, focusedId })
-                    }
-                  />
-                  <span className="ml-auto shrink-0">
-                    {d.online ? tr('common.online') : tr('common.offline')}
-                  </span>
-                </div>
-                <ConnectorStatus device={d} />
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="mono text-code" title={d.id}>
-                    #{d.id.slice(0, 8)}
-                  </span>
-                  <Button
-                    size="sm"
-                    className="ml-auto shrink-0"
-                    disabled={!usable || pendingScopes.includes(d.id)}
-                    onClick={() => setDialog({ kind: 'collaboration', id: d.id, focusedId })}
-                  >
-                    {tr('remote.agentCollaboration')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    className="shrink-0"
-                    onClick={() => setDialog({ kind: 'revoke', device: d })}
-                  >
-                    {tr('remote.disconnectRevoke')}
-                  </Button>
-                </div>
-                {d.lastSeenAt && (
-                  <p className="text-mute-strong">
-                    {tr('remote.lastConnected', { value: time(d.lastSeenAt) })}
-                  </p>
-                )}
-                {pendingScopes.includes(d.id) ? (
-                  <p role="status">
-                    {usable ? tr('remote.refreshingScope') : tr('remote.syncInterrupted')}
-                  </p>
-                ) : d.discovery ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>
-                      {tr('remote.workspaceCount', {
-                        value:
-                          d.discovery.mode === 'selected'
-                            ? tr('remote.originalFoldersOnly')
-                            : tr('remote.autoDiscovery'),
-                        value2: d.workspaces.length,
-                      })}
-                    </span>
-                    <Button
-                      size="sm"
-                      className="ml-auto"
-                      onClick={() => setDialog({ kind: 'discovery', id: d.id })}
-                    >
-                      {tr('remote.editScope')}
-                    </Button>
-                    {!!(
-                      d.discovery.excludedHarnesses.length + d.discovery.excludedProjects.length
-                    ) && (
-                      <p className="w-full">
-                        {tr('remote.exclusionCounts', {
-                          value: d.discovery.excludedHarnesses.length,
-                          value2: d.discovery.excludedProjects.length,
-                        })}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p>{tr('remote.upgradeForDiscovery')}</p>
-                )}
-                {!!d.workspaces.length && (
-                  <details>
-                    <summary className="cursor-pointer py-2 text-teal-d">
-                      {tr('remote.authorizedWorkspaces')}
-                    </summary>
-                    <div className="max-h-48 space-y-1 overflow-y-auto">
-                      {d.workspaces.map((w) => (
-                        <p
-                          className="mono text-code"
-                          key={JSON.stringify([w.installationId, w.workspaceId])}
-                        >
-                          <bdi>{clientName(w.harness)}</bdi> · <bdi>{w.label}</bdi>
-                        </p>
-                      ))}
-                    </div>
-                  </details>
-                )}
-                {!d.online && (
-                  <details>
-                    <summary className="cursor-pointer py-2 text-teal-d">
-                      {tr('remote.checkComputerConnection')}
-                    </summary>
-                    Windows · PowerShell
-                    <code className="mono block select-all break-all">
-                      {installerTargets.windows.command} status
-                    </code>
-                    {tr('remote.linuxTerminal')}
-                    <code className="mono block select-all break-all">
-                      {installerTargets.linux.command} status
-                    </code>
-                    {tr('remote.macTerminal')}
-                    <code className="mono block select-all break-all">
-                      {installerTargets.macos.command} status
-                    </code>
-                  </details>
-                )}
-              </div>
+            {!devices.length && <p>{tr('remote.noPairedDevices')}</p>}
+            {devices.map((device) => (
+              <DeviceListItem
+                key={device.id}
+                device={device}
+                open={() => setDialog({ kind: 'devices', id: device.id })}
+              />
             ))}
-            {focusedId ? (
-              <Button onClick={() => setDialog({ kind: 'devices' })}>
-                {tr('remote.allDevices')}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Button
+                variant="primary"
+                icon="link"
+                disabled={!usable}
+                onClick={() => setDialog({ kind: 'pair' })}
+              >
+                {tr('remote.pairDevice')}
               </Button>
-            ) : (
-              <div className="flex flex-wrap gap-3 justify-between">
-                <Button
-                  variant="primary"
-                  icon="link"
-                  disabled={!usable}
-                  onClick={() => setDialog({ kind: 'pair' })}
-                >
-                  {tr('remote.pairDevice')}
-                </Button>
-                <Button size="sm" onClick={() => setDialog({ kind: 'all' })}>
+              {!!devices.length && (
+                <Button variant="ghost" size="sm" onClick={() => setDialog({ kind: 'all' })}>
                   {tr('remote.revokeAll')}
                 </Button>
-              </div>
-            )}
+              )}
+            </div>
           </>
-        ) : dialog.kind === 'discovery' ? (
-          editing?.discovery ? (
-            <>
-              <p className="text-ink font-medium">
-                <bdi>{editing.name}</bdi> · #{editing.id.slice(0, 8)}
-              </p>
-              <DiscoveryEditor
-                discovery={editing.discovery}
-                busy={busy}
-                usable={usable && !pendingScopes.includes(editing.id)}
-                error={error}
-                save={saveDiscovery}
-                back={() => setDialog({ kind: 'devices' })}
-              />
-              {!usable && <p role="alert">{tr('remote.syncInterrupted')}</p>}
-            </>
-          ) : (
-            <p role="alert">{tr('remote.deviceUnavailableRefresh')}</p>
-          )
         ) : dialog.kind === 'pair' ? (
           <>
             <section className="space-y-2">
@@ -740,45 +604,7 @@ export function AccessDialog({
                 </Button>
               </form>
             </section>
-            <details className="space-y-2 border-t border-line">
-              <summary className="cursor-pointer py-3 text-teal-d font-medium">
-                {tr('remote.legacyPairing')}
-              </summary>
-              <p>
-                {tr('remote.legacyCodeUse')} <code>--legacy</code> {tr('remote.legacyCodeWarning')}
-              </p>
-              {pair ? (
-                <div className="bg-teal/10 py-5 text-center space-y-2">
-                  <output
-                    aria-label={tr('remote.oneTimePairingCode')}
-                    className="mono text-title text-teal-d tracking-code select-all"
-                  >
-                    {pair.code}
-                  </output>
-                  <p>{tr('remote.expiresOnce', { value: time(pair.expiresAt) })}</p>
-                </div>
-              ) : (
-                <>
-                  {expired && <p role="status">{tr('remote.pairingCodeExpired')}</p>}
-                  <Button variant="primary" loading={busy} disabled={!usable} onClick={confirm}>
-                    {tr('remote.generatePairingCode')}
-                  </Button>
-                </>
-              )}
-              {!!joined?.length && (
-                <div className="space-y-2">
-                  <p role="status">
-                    {tr('remote.deviceDetected')}{' '}
-                    {joined.map((d) => d.name + ' #' + d.id.slice(0, 8)).join(' · ')}
-                    {tr('remote.confirmDeviceId')}
-                  </p>
-                  <Button onClick={() => setDialog({ kind: 'devices' })}>
-                    {tr('remote.verifyDevice')}
-                  </Button>
-                </div>
-              )}
-            </details>
-            <DesktopInstructions key={os} os={os} client={client} expanded={!!joined?.length} />
+            <DesktopInstructions key={os} os={os} client={client} />
           </>
         ) : dialog.kind === 'create' ? (
           <>
@@ -834,7 +660,15 @@ export function AccessDialog({
               <p className="border-l-2 border-amber pl-3">{tr('remote.cloudRetentionWarning')}</p>
             )}
             <div className="flex flex-wrap gap-3">
-              <Button disabled={busy} onClick={close}>
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  if (dialog.kind === 'revoke')
+                    setDialog({ kind: 'devices', id: dialog.device.id });
+                  else if (dialog.kind === 'all') setDialog({ kind: 'devices' });
+                  else close();
+                }}
+              >
                 {tr('common.cancel')}
               </Button>
               <Button variant="dark" loading={busy} onClick={confirm}>
@@ -843,21 +677,13 @@ export function AccessDialog({
             </div>
           </>
         )}
-        {error && dialog.kind !== 'discovery' && <p role="alert">{error}</p>}
+        {error && <p role="alert">{error}</p>}
       </div>
     </Modal>
   );
 }
 
-function DesktopInstructions({
-  expanded = false,
-  client,
-  os,
-}: {
-  expanded?: boolean;
-  client: string;
-  os: InstallerOS;
-}) {
+function DesktopInstructions({ client, os }: { client: string; os: InstallerOS }) {
   const tr = useUiText();
   const [action, setAction] = useState('status');
   const [notice, setNotice] = useState<{ command: string; text: string }>();
@@ -871,7 +697,7 @@ function DesktopInstructions({
     }
   };
   return (
-    <details open={expanded} className="space-y-2 border-t border-line">
+    <details className="space-y-2 border-t border-line">
       <summary className="cursor-pointer py-3 text-teal-d font-medium">
         {tr('remote.connectionStep')}
       </summary>

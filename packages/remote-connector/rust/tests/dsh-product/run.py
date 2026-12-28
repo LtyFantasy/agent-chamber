@@ -290,7 +290,7 @@ class Session:
 
     def exercise(self):
         h = self.h
-        require(h.headers["Authorization"] == "Bearer " + site.token
+        require(site.auth.token and h.headers["Authorization"] == "Bearer " + site.auth.token
                 and h.headers["Upgrade"].lower() == "websocket" and site.connections == 0
                 and all(h.headers["X-Chamber-" + k] == "1" for k in ("DSH", "Directory", "Offline")),
                 "wrong WebSocket transport or credentials")
@@ -378,11 +378,11 @@ def run():
     api.RequestHandlerClass = DeviceHandler
     with serve(api):
         profile.version(release)
-        enrollment = profile.run("pair", "--legacy", "--server", api.origin, "--name", "fixture",
+        enrollment = profile.run("pair", "--server", api.origin, "--name", "fixture",
                                  "--workspace", profile.project, "--harness", HARNESS,
-                                 "--no-browser", code=site.code, source=True)
+                                 "--no-browser", enroll=True, source=True)
         require(enrollment == {"event": "paired", "endpointId": site.endpoint}
-                and site.redemptions == 1, "temporary pairing failed")
+                and site.auth.claims == 1, "temporary pairing failed")
         with subprocess.Popen([release.exe, "run", "--state-dir", profile.state],
                               cwd=profile.root, env=profile.env, creationflags=FLAGS,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as worker:
@@ -434,7 +434,7 @@ if __name__ == "__main__":
     tempfile.tempdir = str(args.scratch.resolve(strict=True))
     profile = life["Profile"]("dsh-product", release)
     calls = []
-    site = life["Site"](release, False)
+    site = life["Site"](release, False, HARNESS)
     finished = queue.Queue()
     try:
         with serve(ThreadingHTTPServer(("127.0.0.1", 0), Model)) as model:

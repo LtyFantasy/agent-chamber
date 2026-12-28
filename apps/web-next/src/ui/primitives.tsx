@@ -1,26 +1,38 @@
 import { uiText } from '../i18n/format';
-import type { CSSProperties, HTMLAttributes, ReactNode } from 'react';
+import type { CSSProperties, HTMLAttributes, ReactNode, Ref } from 'react';
 import { cn } from '../utils/cn';
 import type { StatusKind } from './types';
 
-export interface SectionTitleProps {
-  title: string;
-  sub?: string;
+export interface PageHeaderProps {
+  title: ReactNode;
+  /** Hierarchical navigation, typically a PageBack link. */
+  left?: ReactNode;
+  /** Page-owned controls or status. Keep permissions and callbacks in the caller. */
   right?: ReactNode;
-  as?: 'h1' | 'h2';
-  className?: string;
+  /** Optional path or description, separate from the accessible heading name. */
+  description?: string | null;
+  /** Restore keyboard focus to the h1 when a dialog's opener disappears. */
+  ref?: Ref<HTMLHeadingElement>;
 }
 
-/** Animus bracketed page/section heading with a mobile-wrapping action area. */
-export function SectionTitle({ title, sub, right, as: Heading = 'h1', className }: SectionTitleProps) {
+/**
+ * AGENT-CODE-HOOK · docs/frontend/web-next-foundation.md §6 · src/scenes/UIKit.tsx
+ * The workspace owns one compact h1. Allow actions to wrap without shrinking touch targets.
+ */
+export function PageHeader({ title, left, right, description, ref }: PageHeaderProps) {
   return (
-    <div className={cn('flex flex-wrap items-end justify-between gap-4 md:gap-6 anim-up', className)}>
-      <div className="brackets-tl pl-5 py-2 min-w-0">
-        {sub && <div className="mono text-mute-strong mb-1 text-caption break-all">{sub}</div>}
-        <Heading tabIndex={-1} className="font-display font-light text-heading text-ink break-words">{title}</Heading>
+    <header className="flex min-h-9 min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-2 sm:gap-x-3">
+      <div className="flex min-w-0 flex-auto items-center gap-2 sm:gap-3">
+        {left}
+        <div className="brackets-tl min-w-0 py-1 pl-3">
+          <h1 ref={ref} tabIndex={-1} className="font-display text-subtitle leading-tight text-ink [overflow-wrap:anywhere] sm:text-title">
+            {title}
+          </h1>
+          {description && <p className="truncate text-caption text-mute" title={description}>{description}</p>}
+        </div>
       </div>
-      {right && <div className="max-w-full">{right}</div>}
-    </div>
+      {right && <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">{right}</div>}
+    </header>
   );
 }
 

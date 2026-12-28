@@ -29,7 +29,7 @@
  *   - **所有出口 no-store**：200/400/401/403/404/409/429/502/503 全断言。
  *
  * [持久踩坑]
- *   MEMORY-USAGE-E2E-LEGACY-DB: 本套件使用独立临时库的 179250 前快照，保留历史共享负例；
+ *   MEMORY-USAGE-E2E-LEGACY-DB: 独立临时库保留 179250 前共享负例，补齐当前提名所需的增量列。
  *     afterAll 关闭 Nest/数据库连接后释放整库，禁止在共享 dev 表删除当前唯一索引。
  *   MEMORY-USAGE-E2E-ENGINE-CLOCK: FakeEngine 的 usage 行时间 = 记忆的确定性 createdAt
  *     （2026-01-01 UTC 起），故数据断言必须用**显式窗口**；默认窗口（now-7d）只用于
@@ -561,13 +561,12 @@ describeDb('Memory Usage — 真实 PG + 真实 HTTP 集成（alpha.19）', () =
     } as DataSourceOptions);
     await ds.initialize();
     // 历史共享的 active/archived 夹具只在加固前快照出现，测试不篡改新设计数据。
-    const legacyMigrations = ds.migrations.filter(
-      (migration) =>
-        Number((migration.name ?? migration.constructor.name).slice(-13)) < 1792500000000 ||
-        Number((migration.name ?? migration.constructor.name).slice(-13)) === 1792700000000,
-    );
-    // Add phase-A additive execution/proof columns while retaining the pre-hardening shared-identity negatives;
-    // full migration-chain compatibility is gated separately by reform/schema/drift/rebinding/claims suites.
+    // 只补提名链路依赖的执行证明和意图，不启用后续的共享身份唯一约束。
+    // 完整迁移链由 reform/schema/drift/rebinding/claims 单独验证。
+    const legacyMigrations = ds.migrations.filter((migration) => {
+      const stamp = Number((migration.name ?? migration.constructor.name).slice(-13));
+      return stamp < 1792500000000 || stamp === 1792700000000 || stamp === 1794400000000;
+    });
     // DataSource.migrations 属性只读，数组本身可变；保留真实入口已加载的迁移实例。
     ds.migrations.splice(0, ds.migrations.length, ...legacyMigrations);
     await ds.runMigrations();

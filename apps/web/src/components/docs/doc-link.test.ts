@@ -27,10 +27,10 @@ describe('isExternalHref', () => {
 describe('PLATFORM_DOC_LINK_RE', () => {
   it('匹配平台规范链接并提取 spaceId/docId', () => {
     const m = PLATFORM_DOC_LINK_RE.exec(
-      '/docs/56f74b2f-6f13-4fa1-a24a-4feae531535a?doc=5f194825-2b99-43f5-8bcb-ef7142e51062',
+      '/docs/550e8400-e29b-41d4-a716-446655440003?doc=550e8400-e29b-41d4-a716-446655440004',
     );
-    expect(m?.[1]).toBe('56f74b2f-6f13-4fa1-a24a-4feae531535a');
-    expect(m?.[2]).toBe('5f194825-2b99-43f5-8bcb-ef7142e51062');
+    expect(m?.[1]).toBe('550e8400-e29b-41d4-a716-446655440003');
+    expect(m?.[2]).toBe('550e8400-e29b-41d4-a716-446655440004');
   });
 
   it.each([

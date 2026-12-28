@@ -383,7 +383,11 @@ function chunkView(record) {
     case 'text-delta':
     case 'reasoning-delta':
       if (typeof chunk.text === 'string')
-        return { index, type: chunk.type === 'text-delta' ? 'text' : 'reasoning', text: chunk.text };
+        return {
+          index,
+          type: chunk.type === 'text-delta' ? 'text' : 'reasoning',
+          text: chunk.text,
+        };
       break;
     case 'text-chunks':
     case 'reasoning-chunks':
@@ -478,6 +482,17 @@ function busyMode(ctx) {
   return ns?.value?.busyEnter === 'steer' ? 'steer' : 'queue';
 }
 
+// Only an already loaded writer can accept an idle wake. Never resolve an
+// agent from the shared session log to decide ownership.
+function idleWriter(agent) {
+  return (
+    agent?.status === 'idle' &&
+    agent.inbox?.nextTurn?.length === 0 &&
+    Array.isArray(agent.inbox.nextStep) &&
+    !agent.inbox.nextStep.some((m) => m.source.kind === 'user')
+  );
+}
+
 function admissionReason(error) {
   switch (error?.code) {
     case 'session/writer-held':
@@ -516,7 +531,12 @@ function openPipe(ctx, socket, key) {
         // does not prove which process owns the native session writer.
         const session = ctx.sessions.get(item.sessionId);
         const row = summary(item, session?.header);
-        if (session && ctx.agents?.get(item.sessionId)?.session === session) row.owned = true;
+        const agent = ctx.agents?.get(item.sessionId);
+        if (session && agent?.session === session) {
+          row.owned = true;
+          if (!row.running && idleWriter(agent) && Number.isSafeInteger(session.seq))
+            row.wakeCursor = session.seq - 1;
+        }
         return row;
       });
   };
@@ -761,14 +781,7 @@ function openPipe(ctx, socket, key) {
       msg.approval !== (sub.approval ?? null)
     )
       throw Error('settings_changed');
-    if (
-      !state.active ||
-      state.running ||
-      state.pendingInput.length ||
-      agent.status !== 'idle' ||
-      agent.inbox.nextTurn.length ||
-      agent.inbox.nextStep.some((m) => m.source.kind === 'user')
-    )
+    if (!state.active || state.running || state.pendingInput.length || !idleWriter(agent))
       throw Error('busy');
     // DSH's UI selectModel also saves a global default. Append only to this Agent's
     // native selection log, synchronously between the last guard and readback.
@@ -995,8 +1008,31 @@ function openPipe(ctx, socket, key) {
         throw Error('busy');
       return select(msg, sub);
     }
+    // A distinct method keeps older Hosts from treating wake as a normal
+    // (possibly queued) send. Recheck ownership and the catalog cursor last.
+    if (method === 'wake') {
+      const agent = ctx.agents?.get(id);
+      if (
+        !state.active ||
+        state.running ||
+        state.pendingInput.length ||
+        state.queue?.some((q) => q.placement !== 'context') ||
+        !idleWriter(agent)
+      )
+        throw Error('busy');
+      if (
+        agent.session !== ctx.sessions.get(id) ||
+        agent.session.id !== id ||
+        agent.session.header.cwd !== msg.cwd ||
+        agent.session.header.createdAt !== sub.createdAt ||
+        agent.session.seq - 1 !== state.cursor ||
+        msg.wakeCursor !== state.cursor ||
+        new Set(ctx.workspaceRegistry?.archivedSessionIds).has(id)
+      )
+        throw Error('stale_target');
+    }
     if (
-      method === 'send' &&
+      (method === 'send' || method === 'wake') &&
       !state.pendingInput.length &&
       typeof msg.text === 'string' &&
       msg.text.trim() &&
@@ -1042,7 +1078,9 @@ function openPipe(ctx, socket, key) {
             // Forward only definite admission errors, never exception text.
             // Transport failures and unclassified errors can follow a write.
             const refusal =
-              msg.method === 'send' || msg.method === 'resume' ? admissionReason(e) : undefined;
+              msg.method === 'send' || msg.method === 'wake' || msg.method === 'resume'
+                ? admissionReason(e)
+                : undefined;
             const reason = [
               'offline',
               'workspace',

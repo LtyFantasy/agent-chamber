@@ -1,4 +1,4 @@
-/** AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §3.3–4、§12.30
+/** AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §3.3–4、§12.30、§12.41
  * A verified origin is evidence for one post. It does not bind an Agent, and a
  * direct session address never grants rights to a private Topic or its body.
  */
@@ -7,14 +7,14 @@ import { ownerScopeJoins, ownerScopeVisible } from './remote-collaboration.scope
 import type { DeviceFrame } from '@agent-chamber/remote-protocol';
 import type { Lease, RemoteTransaction } from './remote.store';
 
-/** The only way to omit the explicit address is to reply to a proven origin.
+/** An implicit return address always comes from the original authorized session.
  * Without a proven recipient only the fixed pointer to an open Topic is safe.
  * A private return also requires the original participant and current instance. */
 export const exactAddressSql = `
  SELECT s.id AS "sessionId", s.scope_version AS "scopeVersion", e.owner_user_id AS "ownerId",
     NULL::uuid AS recipient, NULL::uuid AS version,e.id AS endpoint,e.lease_id AS lease,
     s.installation_id AS "installationId",s.workspace_id AS "workspaceId",s.native_id AS "nativeId",
-    s.runtime_id AS "runtimeId",s.turn_id AS "turnId",s.phase,s.capabilities,
+    s.runtime_id AS "runtimeId",s.turn_id AS "turnId",s.phase,s.capabilities,w.row->>'harness' AS harness,
     (scope.access->>'wake')::boolean AS wake,(scope.access->>'steer')::boolean AS steer,
     EXISTS (SELECT FROM remote_approvals a WHERE a.session_id=s.id AND a.closed_at IS NULL) AS blocked
  FROM remote_post_origins o JOIN messages m ON m.id=o.message_id AND m.deleted_at IS NULL
@@ -36,7 +36,7 @@ export const exactAddressSql = `
        WHERE original.id=m.reply_to_id AND original.topic_id=t.id AND original.deleted_at IS NULL
          AND original.sender_id<>m.sender_id AND peer.status='active' AND peer.joined_at<=parent.created_at
          AND parent.source_session_id=s.id AND parent.source_scope=s.scope_version
-         AND parent.verified_at IS NOT NULL AND parent.source_lease=s.lease_id AND parent.source_runtime=s.runtime_id
+         AND parent.source_lease=s.lease_id AND parent.source_runtime=s.runtime_id
          AND (jsonb_array_length(m.mentions)=0 OR m.mentions ? original.sender_id::text)
          FOR SHARE OF parent,original,peer,pg,pa
    ))`;
@@ -83,22 +83,22 @@ export async function verifyOrigin(
   return match;
 }
 
-/** The previously verified native turn can end normally while waiting. A new
+/** The original turn can end normally while waiting. A new
  * runtime, lease, reader owner, binding, or policy cannot take over its address. */
 export async function liveOrigin(tx: RemoteTransaction, message: string) {
-  const [row] = await tx.rows<{ id: string; endpoint: string; lease: string }>(
+  const [row] = await tx.rows<{ sessionId: string; endpoint: string; lease: string }>(
     `
-    SELECT s.id,e.id AS endpoint,e.lease_id AS lease FROM remote_post_origins o JOIN messages m ON m.id=o.message_id
+    SELECT s.id AS "sessionId",e.id AS endpoint,e.lease_id AS lease FROM remote_post_origins o JOIN messages m ON m.id=o.message_id
     JOIN topics t ON t.id=m.topic_id AND t.kind='${TopicKind.NORMAL}'
     JOIN remote_sessions s ON s.id=o.source_session_id AND s.runtime_id=o.source_runtime AND s.lease_id=o.source_lease
     JOIN remote_endpoints e ON e.id=s.endpoint_id AND e.lease_id=s.lease_id
     ${ownerScopeJoins}
-    WHERE o.message_id=$1 AND reader.id=m.sender_id AND o.verified_at IS NOT NULL
+    WHERE o.message_id=$1 AND reader.id=m.sender_id AND o.source_session_id IS NOT NULL
       AND e.last_seen_at>clock_timestamp()-interval '60 seconds' AND s.cleared_at IS NULL AND e.revoked_at IS NULL
       AND NOT s.scope_blocked AND EXISTS(SELECT FROM remote_endpoint_credentials c WHERE c.endpoint_id=e.id
         AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp())
       AND (EXISTS(SELECT FROM remote_session_bindings sb WHERE sb.version=o.binding_version
-        AND sb.session_id=s.id AND sb.agent_id=m.sender_id FOR SHARE OF sb)
+        AND sb.session_id=s.id AND sb.agent_id=m.sender_id AND NOT sb.paused FOR SHARE OF sb)
         OR (o.source_scope=s.scope_version AND ${ownerScopeVisible}
           AND NOT EXISTS (SELECT FROM remote_session_bindings WHERE session_id=s.id)))
     FOR SHARE OF e,s,reader,h,ra,o`,

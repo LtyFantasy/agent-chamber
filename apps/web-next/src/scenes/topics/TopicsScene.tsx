@@ -24,7 +24,7 @@ import { useAuth } from '../../components/auth/AuthProvider';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
 import { readTopicList, readTopicUnread } from '../../lib/topics-api';
 import { topicDetailHref, topicDirectoryHref, type TopicDirectoryQuery } from '../../lib/topic-routes';
-import { Button, EmptyState, ErrorState, FilterGroup, Input, Loading, Panel, SectionTitle, useToast } from '../../ui';
+import { Button, EmptyState, ErrorState, FilterGroup, Input, Loading, Panel, PageHeader, useToast } from '../../ui';
 import { TopicCard, UnreadTopicCard } from './topic-cards';
 import CreateTopicDialog from './CreateTopicDialog';
 
@@ -84,35 +84,37 @@ export default function TopicsScene({ query }: { query: TopicDirectoryQuery }) {
   const unreadMatches = unreadItems?.filter((topic) => topic.topicName.toLocaleLowerCase().includes(q.toLocaleLowerCase()));
 
   return (
-    <section className="space-y-5">
-      <SectionTitle
-        title={tr('nav.chat')}
-        right={<Button variant="dark" icon="plus" disabled={!userId} onClick={() => setCreateOwner(userId)}>{tr('topics.createTitle')}</Button>}
-      />
-      <div ref={listTop} className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-        <FilterGroup
-          label={tr('topics.channelScope')}
-          value={view}
-          items={[
-            { id: 'all', label: tr('common.all') },
-            { id: 'mine', label: tr('topics.joined') },
-            { id: 'unread', label: tr('topics.unread'), count: unreadItems && unreadItems.length < unreadLimit ? unreadItems.length : undefined },
-          ]}
-          onChange={changeView}
+    <section className="space-y-3">
+      <div ref={listTop}>
+        <PageHeader
+          title={tr('nav.chat')}
+          right={<>
+            <FilterGroup
+              label={tr('topics.channelScope')}
+              value={view}
+              items={[
+                { id: 'all', label: tr('common.all') },
+                { id: 'mine', label: tr('topics.joined') },
+                { id: 'unread', label: tr('topics.unread'), count: unreadItems && unreadItems.length < unreadLimit ? unreadItems.length : undefined },
+              ]}
+              onChange={changeView}
+            />
+            <form role="search" className="flex min-w-0 flex-auto items-center gap-2 max-sm:basis-44 sm:flex-none" onSubmit={submitSearch}>
+              <Input
+                wrapperClassName="min-w-0 flex-1 sm:w-48 sm:flex-none"
+                type="search"
+                icon="search"
+                aria-label={tr('topics.searchTopics')}
+                value={search}
+                maxLength={200}
+                placeholder={unreadView ? tr('topics.searchUnreadTitles') : tr('common.searchDetails')}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+              <Button type="submit" size="sm" className="shrink-0">{tr('common.searchAction')}</Button>
+            </form>
+            <Button size="sm" variant="primary" icon="plus" disabled={!userId} onClick={() => setCreateOwner(userId)}>{tr('topics.createTitle')}</Button>
+          </>}
         />
-        <form role="search" className="flex w-full gap-2 sm:w-auto" onSubmit={submitSearch}>
-          <Input
-            wrapperClassName="min-w-0 flex-1 sm:w-56"
-            type="search"
-            icon="search"
-            aria-label={tr('topics.searchTopics')}
-            value={search}
-            maxLength={200}
-            placeholder={unreadView ? tr('topics.searchUnreadTitles') : tr('common.searchDetails')}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <Button type="submit" size="sm" className="shrink-0">{tr('common.searchAction')}</Button>
-        </form>
       </div>
 
       {!unreadView && unread.state.status === 'error' && (

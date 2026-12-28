@@ -247,7 +247,7 @@ test('creation requires a current offer and never mixes native permission famili
   }
 });
 
-test('short codes tolerate keyboard differences but are never legacy redemption codes', () => {
+test('short codes tolerate keyboard differences but never grant device access', () => {
   for (const raw of [' k7m-3Xp ', 'K7M 3XP', userCode]) {
     assert.deepEqual(protocol.authorizationPreviewSchema.parse({ userCode: raw }), { userCode });
   }
@@ -263,12 +263,10 @@ test('short codes tolerate keyboard differences but are never legacy redemption 
   ]) {
     assert.equal(protocol.userCodeSchema.safeParse(raw).success, false);
   }
-  assert.equal(protocol.redeemSchema.safeParse({ code: userCode, name: 'Windows' }).success, false);
-  assert.ok(
-    protocol.redeemSchema.safeParse({
-      code: randomBytes(16).toString('base64url'),
-      name: 'Windows',
-    }).success,
+  assert.equal(protocol.authorizationPollSchema.safeParse({ deviceCode: userCode }).success, false);
+  assert.equal(
+    protocol.authorizationPreviewSchema.safeParse({ userCode: randomBytes(16).toString('base64url') }).success,
+    false,
   );
 });
 
@@ -341,6 +339,33 @@ test('public previews cannot disclose a link, grant proof, credential or on-devi
   );
 });
 
+test('only an approval can choose collaboration and each new device has its own defaults', () => {
+  const decision = { requestId, decision: 'approve' };
+  for (const enableCollaboration of [true, false]) {
+    const body = { ...decision, enableCollaboration };
+    assert.deepEqual(protocol.authorizationDecisionSchema.parse(body), body);
+    assert.equal(
+      protocol.authorizationDecisionSchema.safeParse({ ...body, decision: 'deny' }).success,
+      false,
+    );
+  }
+  for (const enableCollaboration of [null, 1, 'false']) {
+    assert.equal(
+      protocol.authorizationDecisionSchema.safeParse({ ...decision, enableCollaboration }).success,
+      false,
+    );
+  }
+  const policy = protocol.initialCollaboration();
+  assert.deepEqual(policy, {
+    paused: false,
+    defaults: { directory: true, activity: true, messageLimit: 100, wake: true, steer: false },
+    projects: [],
+  });
+  policy.defaults.steer = true;
+  assert.equal(protocol.initialCollaboration(false).paused, true);
+  assert.equal(protocol.initialCollaboration().defaults.steer, false);
+});
+
 test('a similar name prompts an explicit separate-device decision, never an implicit replacement', () => {
   assert.equal(protocol.sameDeviceName('  ＭacBook  Pro ', 'macbook\u00a0pro'), true);
   assert.equal(protocol.sameDeviceName('Cafe\u0301', 'Café'), true);
@@ -353,6 +378,29 @@ test('a similar name prompts an explicit separate-device decision, never an impl
       protocol.authorizationDecisionSchema.safeParse({ ...decision, ...extra }).success,
       false,
     );
+  }
+});
+
+test('owner status accepts only a request ID and reveals the endpoint only after claim', () => {
+  const { authorizationStatusSchema: input, authorizationStatusResultSchema: result } = protocol;
+  assert.deepEqual(input.parse({ requestId }), { requestId });
+  for (const body of [{ requestId: 'invalid' }, { requestId, linkId }, { deviceCode: secret() }]) {
+    assert.equal(input.safeParse(body).success, false);
+  }
+  const endpointId = randomUUID();
+  const approved = { status: 'approved' };
+  const claimed = { status: 'claimed', endpointId };
+  assert.deepEqual(result.parse(approved), approved);
+  assert.deepEqual(result.parse(claimed), claimed);
+  for (const invalid of [
+    { status: 'pending' },
+    { ...approved, endpointId },
+    { ...approved, approvalId: randomUUID() },
+    { status: 'claimed' },
+    { ...claimed, endpointId: 'invalid' },
+    { ...claimed, token: secret() },
+  ]) {
+    assert.equal(result.safeParse(invalid).success, false);
   }
 });
 

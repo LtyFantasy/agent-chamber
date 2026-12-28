@@ -20,6 +20,7 @@ import platform
 import secrets
 import statistics
 import subprocess
+import runpy
 import sys
 import tempfile
 import time
@@ -28,6 +29,9 @@ import uuid
 import aiohttp
 from aiohttp import web
 import psutil
+
+
+authorization = runpy.run_path(str(Path(__file__).resolve().parents[1] / "authorization.py"))
 
 
 THREAD = "a564c758-a423-42a8-b75f-c0768efb5221"
@@ -104,17 +108,14 @@ def environment(home):
 class Fixture:
     """Three endpoints on a single ephemeral 127.0.0.1 listener."""
 
-    def __init__(self, home):
+    def __init__(self, home, kind):
         self.home = home
         self.env = environment(home)
         self.state = home / "profile"
         self.workspace = home / "workspace"
         self.workspace.mkdir(mode=0o700)
-        self.code = secrets.token_urlsafe(24)
-        self.token = secrets.token_urlsafe(32)
+        self.auth = authorization["Authorization"]("codex", node=kind == "node")
         self.local = secrets.token_urlsafe(32)
-        self.endpoint = str(uuid.uuid4())
-        self.redeemed = False
         self.failed = asyncio.get_running_loop().create_future()
         self.updates = asyncio.Event()
         self.received = asyncio.Event()
@@ -147,7 +148,7 @@ class Fixture:
 
     async def __aenter__(self):
         app = web.Application(client_max_size=8192)
-        app.router.add_post("/api/v1/remote/pairings/redeem", self.redeem)
+        app.router.add_post("/api/v1/remote/authorizations/{operation}", self.authorize)
         app.router.add_get("/ws/remote", self.ws)
         app.router.add_get("/", self.ws)
         self.runner = web.AppRunner(app, access_log=None, shutdown_timeout=2)
@@ -161,17 +162,13 @@ class Fixture:
         self.closing = True
         await self.runner.cleanup()
 
-    async def redeem(self, request):
-        body = await request.json()
-        if self.redeemed or body.get("code") != self.code or body.get("name") != "fixture":
-            raise web.HTTPForbidden()
-        self.redeemed = True
-        return web.json_response({"data": {"endpointId": self.endpoint, "token": self.token}})
+    async def authorize(self, request):
+        return web.json_response(self.auth.respond(request.path, request.headers, await request.json()))
 
     async def ws(self, request):
         cloud = request.path == "/ws/remote"
-        expected = self.token if cloud else self.local
-        if not self.redeemed or request.headers.get("Authorization") != "Bearer " + expected:
+        expected = self.auth.token if cloud else self.local
+        if not self.auth.token or request.headers.get("Authorization") != "Bearer " + expected:
             raise web.HTTPForbidden()
         socket = web.WebSocketResponse(compress=False)
         await socket.prepare(request)
@@ -311,17 +308,11 @@ class Fixture:
 
     async def sample(self, exe, idle, warmup, ids):
         start = TICK()
-        child = await self.spawn(
-            exe, "pair", "--legacy", "--server", "http://" + self.host,
+        enrolled = await asyncio.to_thread(authorization["enroll"], [
+            exe, "pair", "--no-browser", "--server", "http://" + self.host,
             "--state-dir", str(self.state), "--workspace", str(self.workspace),
-            "--name", "fixture", "--harness", "codex", CHAMBER_PAIRING_CODE=self.code)
-        try:
-            code = await asyncio.wait_for(child.wait(), 90)
-            require(code == 0 and self.redeemed, f"pair failed ({code}, redeemed={self.redeemed})")
-        finally:
-            if child.returncode is None:
-                child.kill()
-                await child.wait()
+            "--name", "fixture", "--harness", "codex"], cwd=self.home, env=self.env, timeout=90)
+        require(enrolled.returncode == 0 and self.auth.claims == 1, "pair failed")
         self.probe["pair_total_ms"] = round(elapsed(start), 3)
 
         self.start = TICK()
@@ -425,7 +416,7 @@ def summarize(rows):
 
 async def run(args, executables):
     report = {
-        "schema": 1, "workload": "connector-open-v1",
+        "schema": 1, "workload": "connector-open-v2",
         "system": sys.platform, "machine": platform.machine(), "os_release": platform.release(),
         "driver_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "python": sys.version.split()[0], "psutil": psutil.__version__,
@@ -439,11 +430,11 @@ async def run(args, executables):
     order = ("node", "rust", "rust", "node") if len(executables) == 2 else tuple(executables)
     for group in range(args.cycles + args.starts):
         for kind in order:
-            # A new listener, state database, code, device, profile and credentials
+            # A new listener, state database, request, device, profile and credentials
             # on every launch. Cleanup is confined to this one temporary folder.
             print(f"run {len(report['runs']) + 1} {kind}", file=sys.stderr, flush=True)
             with tempfile.TemporaryDirectory(prefix="connector-bench-") as tmp:
-                async with Fixture(Path(tmp).resolve(strict=True)) as fixture:
+                async with Fixture(Path(tmp).resolve(strict=True), kind) as fixture:
                     sample = await fixture.sample(executables[kind],
                                                   args.idle if group < args.cycles else 0,
                                                   args.warmup, ids)

@@ -76,6 +76,7 @@ import {
   Field,
   Kv,
   Modal,
+  PageHeader,
   Skeleton,
   Tag,
   Textarea,
@@ -611,41 +612,32 @@ export default function ExperienceDetailScene({ id, returnTo }: ExperienceDetail
     return canWithdraw ? tr('experiences.clickAgainToUndo') : tr('experiences.undoUnavailable');
   };
   return (
-    <div className="min-w-0 space-y-4" data-testid="experience-detail-scene">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <PageBack href={returnTo} label={tr('experiences.backToCurrentList')} className="mt-1" />
-          <header className="min-w-0 anim-up">
-            <div className="brackets-tl min-w-0 py-2 pl-5">
-              <h1
-                tabIndex={-1}
-                className="font-display font-light text-title sm:text-heading mt-1 tracking-wide text-ink break-words"
+    <div className="min-w-0 space-y-3" data-testid="experience-detail-scene">
+      <PageHeader
+        left={<PageBack href={returnTo} label={tr('experiences.backToCurrentList')} />}
+        title={entry.title}
+        right={
+          canManage && (
+            <>
+              <Button size="sm" icon="file" onClick={() => setEditOpen(true)}>
+                {tr('common.edit')}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="[&>span]:text-rose"
+                icon="trash"
+                onClick={() => {
+                  setDeleteError('');
+                  setDeleteOpen(true);
+                }}
               >
-                {entry.title}
-              </h1>
-            </div>
-          </header>
-        </div>
-        {canManage && (
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" icon="file" onClick={() => setEditOpen(true)}>
-              {tr('common.edit')}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="[&>span]:text-rose"
-              icon="trash"
-              onClick={() => {
-                setDeleteError('');
-                setDeleteOpen(true);
-              }}
-            >
-              {tr('common.delete')}
-            </Button>
-          </div>
-        )}
-      </div>
+                {tr('common.delete')}
+              </Button>
+            </>
+          )
+        }
+      />
       {proxy.state.status === 'error' && (
         <div role="alert" className="border border-rose/60 p-3 text-body-small text-ink2">
           <p>{tr('experiences.writeAccessUnknown', { value: proxy.state.message })}</p>

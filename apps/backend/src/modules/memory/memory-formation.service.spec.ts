@@ -111,6 +111,7 @@ function buildRow(overrides: Partial<MemoryNomination> = {}): MemoryNomination {
     projectId: PROJECT_ID,
     nominatorId: ACTOR_ID,
     nominatorType: ActorType.AGENT,
+    intent: 'remember',
     category: 'ruling',
     subject: '主体',
     scope: '范围',
@@ -1177,6 +1178,8 @@ describe('MemoryFormationService（提名与形成账本）', () => {
 
       expect(result.httpStatus).toBe(202);
       expect(result.body.hintCode).toBe('same_key_resend');
+      expect(result.body.hint).toContain(`Read ledger row ${result.body.ledgerId} first`);
+      expect(result.body.hint).toContain('without resubmitting');
       expect(result.body.hint).toContain('/memory/nominations/:id/retry');
       expect(result.body.hint).not.toMatch(/same clientRequestId is safe/i);
     });

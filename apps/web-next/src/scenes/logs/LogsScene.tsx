@@ -50,7 +50,7 @@ import {
   FilterGroup,
   Loading,
   Panel,
-  SectionTitle,
+  PageHeader,
   Select,
   Tag,
   useToast,
@@ -226,8 +226,8 @@ export default function LogsScene() {
   };
 
   return (
-    <div className="space-y-5">
-      <SectionTitle
+    <div className="space-y-3">
+      <PageHeader
         title={tr('nav.activityLog')}
         right={
           <Button size="sm" variant="ghost" onClick={reset}>

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { createInterface } from 'node:readline';
-import { Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
 import { dirname, isAbsolute } from 'node:path';
 import { background, updateConnector } from './background';
@@ -69,8 +67,6 @@ chamber-connector pair --server <HTTPS origin> [--name <device>]
   For both pair and first install, confirm in the default browser or scan the QR code.
   Alternatively enter the six-character code on /remote and confirm the account here with yes.
   --no-browser skips opening the browser. Keep this terminal open until pairing finishes.
-  --legacy reads an old one-time code from stdin. CHAMBER_PAIRING_CODE also selects legacy mode.
-  Legacy codes require --workspace.
   Session titles and status are synced when connected. Open a session to sync messages and allow control.
   New sessions follow native permission defaults unless you choose a supported mode.
   Older Codex web requests remain read-only. Existing grants are never widened.
@@ -91,28 +87,6 @@ macOS (Apple Silicon) uses ~/Library/Application Support/Agent Chamber/remote-co
 Its separate key is under ~/.config/agent-chamber/connector. Keep it private and back it up separately.
 Windows defaults to %LOCALAPPDATA%\\AgentChamber\\remote-connector.`;
 
-async function readCode(): Promise<string> {
-  if (process.stdin.isTTY) console.error('Enter the one-time pairing code:');
-  // 在交互终端接管回显，避免一次性码写入录屏、终端历史或重定向的日志。
-  const input = createInterface({
-    input: process.stdin,
-    terminal: Boolean(process.stdin.isTTY),
-    output: new Writable({
-      write(_chunk, _encoding, done) {
-        done();
-      },
-    }),
-  });
-  input.once('SIGINT', () => input.close());
-  try {
-    for await (const line of input) return line.trim();
-    throw new Error('Missing code');
-  } finally {
-    input.close();
-    process.stdin.pause();
-  }
-}
-
 async function main() {
   const [mode, ...args] = process.argv.slice(2);
   if (mode === '--version') {
@@ -129,9 +103,9 @@ async function main() {
   process.on('SIGINT', () => controller.abort());
   process.on('SIGTERM', () => controller.abort());
   const signal = controller.signal;
-  const code = process.env.CHAMBER_PAIRING_CODE;
   const url = process.env.CHAMBER_CODEX_WS_URL;
   const token = process.env.CHAMBER_CODEX_WS_TOKEN;
+  // Discard stale credentials from inherited environments before starting any children.
   delete process.env.CHAMBER_PAIRING_CODE;
   delete process.env.CHAMBER_CODEX_WS_URL;
   delete process.env.CHAMBER_CODEX_WS_TOKEN;
@@ -182,7 +156,6 @@ async function main() {
       once: { type: 'boolean' },
       'no-startup': { type: 'boolean' },
       'no-browser': { type: 'boolean' },
-      legacy: { type: 'boolean' },
     },
   });
   if (values.once && mode !== 'desktop') throw new Error('Only for Desktop');
@@ -205,18 +178,19 @@ async function main() {
     throw new Error('Choose harness once during pairing');
   const harness = workspace ? harnessSelection(values.harness?.[0]) : values.harness?.[0];
   const selection = workspace ? undefined : automaticSelection(harness);
-  const legacy = values.legacy || code !== undefined;
-  if ((values.legacy || values['no-browser']) && !server)
-    throw new Error('Pairing options required');
-  if (server && legacy && !workspace) throw new Error('Legacy pairing requires workspaces');
-  if (values['no-browser'] && legacy) throw new Error('Choose one pairing mode');
+  if (values['no-browser'] && !server) throw new Error('Pairing options required');
   const pair = server
-    ? async () => {
-        const profile = { server, name, workspaces: workspace, stateDir, harness, webOrigin };
-        return legacy
-          ? pairConnector({ ...profile, code: code ?? (await readCode()) })
-          : pairConnector({ ...profile, browser: !values['no-browser'], signal });
-      }
+    ? () =>
+        pairConnector({
+          server,
+          name,
+          workspaces: workspace,
+          stateDir,
+          harness,
+          webOrigin,
+          browser: !values['no-browser'],
+          signal,
+        })
     : undefined;
   if (mode === 'pair' && pair && proxy === undefined) {
     console.log(JSON.stringify(await pair()));
@@ -286,7 +260,7 @@ async function main() {
       startup: !values['no-startup'],
       server,
       web: webOrigin,
-      explicitScope: !!(workspace || values.harness || legacy),
+      explicitScope: !!(workspace || values.harness),
       matchesScope: () => sameScope(stateDir, workspace, values.harness?.[0]),
     });
     if (mode === 'uninstall' && result?.event === 'uninstalled' && !result.running) {

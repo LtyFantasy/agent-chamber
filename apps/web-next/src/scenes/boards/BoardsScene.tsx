@@ -7,16 +7,7 @@ import Link from 'next/link';
 import { TaskStatus, type BoardDirectorySummary } from '@agent-chamber/shared';
 import { readBoardDirectory, type BoardPreview } from '../../lib/boards-api';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
-import {
-  EmptyState,
-  ErrorState,
-  Icon,
-  Loading,
-  Panel,
-  Progress,
-  Ring,
-  SectionTitle,
-} from '../../ui';
+import { EmptyState, ErrorState, Icon, Loading, Panel, Progress, Ring, PageHeader } from '../../ui';
 import { cn } from '../../utils/cn';
 
 const boardDate = localFormatter(
@@ -63,15 +54,18 @@ function DirectorySummary({ total, summary }: { total: number; summary?: BoardDi
   return (
     <dl
       aria-label={tr('boards.boardStatistics')}
-      className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4 sm:gap-x-5"
+      className="grid grid-cols-2 gap-x-4 gap-y-1 sm:flex sm:flex-wrap sm:items-center sm:justify-end"
     >
       {metrics.map(({ id, label, value }) => (
-        <div key={id} className="min-w-0 border-l border-line2 py-1 pl-4">
-          <dt className="label text-caption text-ink2">{label}</dt>
-          <dd className="mt-1 font-display font-light text-heading text-ink">
+        <div
+          key={id}
+          className="flex min-w-0 flex-wrap items-center gap-x-2 sm:border-l sm:border-line2 sm:pl-4"
+        >
+          <dt className="text-caption text-ink2">{label}</dt>
+          <dd className="mono text-body-small text-ink">
             {value}
             {id === 'completion' && completion !== undefined && (
-              <div aria-hidden="true" className="mt-2 max-w-32">
+              <div aria-hidden="true" className="mt-0.5">
                 <Progress value={completion} thin />
               </div>
             )}
@@ -205,8 +199,13 @@ export default function BoardsScene({ page }: { page: number }) {
   const directory = state.status === 'ready' ? state.data : undefined;
 
   return (
-    <section className="space-y-6">
-      <SectionTitle title={tr('nav.boards')} />
+    <section className="space-y-3">
+      <PageHeader
+        title={tr('nav.boards')}
+        right={
+          directory && <DirectorySummary total={directory.total} summary={directory.summary} />
+        }
+      />
       {state.status === 'loading' && (
         <Panel>
           <Loading label={tr('boards.loadingBoards')} />
@@ -221,7 +220,6 @@ export default function BoardsScene({ page }: { page: number }) {
       )}
       {directory && (
         <>
-          <DirectorySummary total={directory.total} summary={directory.summary} />
           {directory.items.length ? (
             <ul
               aria-label={tr('boards.boardDirectory')}

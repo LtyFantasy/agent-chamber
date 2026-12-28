@@ -39,6 +39,8 @@ import { MemoryController } from '../src/modules/memory/memory.controller';
 import { MemoryFormationService } from '../src/modules/memory/memory-formation.service';
 import { MemoryReformationService } from '../src/modules/memory/memory-reformation.service';
 import { MemoryProjectService } from '../src/modules/memory/memory-project.service';
+import { MemoryProjectionCollector } from '../src/modules/memory/memory-projection-collector.service';
+import { MEMORY_RECOVERY_SCAN_LIMIT } from '../src/modules/memory/memory.constants';
 import { MemoryRecallService } from '../src/modules/memory/memory-recall.service';
 import { MemoryCorrectionService } from '../src/modules/memory/memory-correction.service';
 import { MemoryViewsService } from '../src/modules/memory/memory-views.service';
@@ -47,6 +49,7 @@ import { MemoryLedgerRepository } from '../src/modules/memory/ledger.repository'
 import { HumentEngine } from '../src/modules/memory/engines/hument.engine';
 import { JwtOrApiKeyGuard } from '../src/common/guards/jwt-or-api-key.guard';
 import { AddMemoryReformationExecutions1792700000000 } from '../src/database/migrations/1792700000000-AddMemoryReformationExecutions';
+import { AddMemoryNominationIntent1794400000000 } from '../src/database/migrations/1794400000000-AddMemoryNominationIntent';
 import { MemoryAccessService } from '../src/modules/memory/memory-access.service';
 import { ActorProfileService } from '../src/common/services/actor-profile.service';
 import { DB_CONFIG } from './db-config';
@@ -175,6 +178,8 @@ describe('Explicit Memory reformation (public HTTP / migrated PG / native Hument
   let rejectProducer = false;
   let misdirectedProducer = false;
   let parentGate: ReturnType<typeof gate> | undefined;
+  let parentInspectGate: ReturnType<typeof gate> | undefined;
+  let parentProjection: Record<string, unknown> = {};
   let failureGate: ReturnType<typeof gate> | undefined;
   let admissionGate: ReturnType<typeof gate> | undefined;
   let nextFailure:
@@ -353,7 +358,13 @@ describe('Explicit Memory reformation (public HTTP / migrated PG / native Hument
       service,
       engine,
     );
-    return { service, projects, reformation, recalls };
+    const collector = new MemoryProjectionCollector(
+      connection.getRepository(MemoryNomination),
+      projects,
+      reformation,
+      engine,
+    );
+    return { service, projects, reformation, recalls, collector };
   }
   /** Start a real public HTTP controller, preserving its DTO, dynamic status and Swagger metadata. */
   async function application(
@@ -713,6 +724,8 @@ describe('Explicit Memory reformation (public HTTP / migrated PG / native Hument
           return;
         }
         if (inspectGate && body.nomination_id === 'nom-child') await inspectGate.pause();
+        if (parentInspectGate && body.nomination_id === 'nom-parent')
+          await parentInspectGate.pause();
         res.end(
           JSON.stringify({
             ...receipt(body.nomination_id === 'nom-child'),
@@ -722,6 +735,7 @@ describe('Explicit Memory reformation (public HTTP / migrated PG / native Hument
             schema_version: 'hument-memory-nomination-inspect-response-v2',
             view: 'current_projection',
             redaction: 'nomination-inspect-v1',
+            ...(body.nomination_id === 'nom-parent' ? parentProjection : {}),
           }),
         );
         return;
@@ -865,6 +879,8 @@ describe('Explicit Memory reformation (public HTTP / migrated PG / native Hument
     rejectProducer = false;
     misdirectedProducer = false;
     parentGate = undefined;
+    parentInspectGate = undefined;
+    parentProjection = {};
     inspectGate = undefined;
     formationGate = undefined;
     receiptOverride = {};
@@ -977,6 +993,532 @@ describe('Explicit Memory reformation (public HTTP / migrated PG / native Hument
     pending.push(result);
     return result;
   }
+
+  describe('author-preserving nominations', () => {
+    const claim = {
+      category: 'ruling',
+      subject: 'owned',
+      scope: 'test',
+      rationale: 'contract fixture',
+    };
+    const contentOverride = '[ruling] 不是模板\r\n范围: 原文\n理由: e\u0301\t🧭';
+    const preserve = { intent: 'preserve', contentOverride, clientRequestId: 'author-key' };
+    const post = (fields: object) =>
+      request(app.getHttpServer())
+        .post(`/memory/projects/${project.id}/nominations`)
+        .send({ ...claim, ...fields });
+
+    it('freezes intent, original bytes and sources through resend and a single-ID deferred inspect', async () => {
+      parentState = 'pending';
+      const ref = await source();
+      const body = { ...preserve, sourceRefs: [ref] };
+      const id = await nominate(body);
+      const first = calls[0];
+      expect(first.body).toMatchObject({
+        intent: 'preserve',
+        content: contentOverride,
+        source_locators: [expect.stringContaining(ref.id)],
+      });
+      expect((await post(body).expect(202)).body.replay).toBe(true);
+      await post({ ...body, contentOverride: 'changed' }).expect(409);
+      await post({ ...body, intent: 'remember' }).expect(409);
+      await post({ ...body, intent: undefined }).expect(409);
+      expect(calls).toHaveLength(1);
+      await collect(id).expect(202);
+      expect(calls[1].headers['idempotency-key']).toBe(first.headers['idempotency-key']);
+      expect(calls[1].body).toEqual(first.body);
+      parentState = 'committed';
+      parentProjection = {
+        diagnostics: {
+          outcome: 'memory_committed',
+          reason_code: 'memory_materialized',
+          mutation: { memory_id: 'mem-child' },
+        },
+      };
+      await harness(reader).collector.tick();
+      expect(calls.map(({ path }) => path)).toEqual([
+        '/v1/memory/nominations',
+        '/v1/memory/nominations',
+        '/v1/memory/nominations/inspect',
+      ]);
+      const read = () => request(app.getHttpServer()).get(`/memory/nominations/${id}`).expect(200);
+      expect((await read()).body).toMatchObject({
+        intent: 'preserve',
+        content: contentOverride,
+        contentExcerpt: contentOverride,
+        contentTruncated: false,
+        formationState: 'committed',
+        engineMemoryIds: ['mem-child'],
+        sourceRefs: [expect.objectContaining({ id: ref.id })],
+      });
+      const list = await request(app.getHttpServer())
+        .get(`/memory/projects/${project.id}/nominations`)
+        .expect(200);
+      expect(list.body.items[0]).toMatchObject({
+        intent: 'preserve',
+        contentExcerpt: contentOverride,
+      });
+      expect(list.body.items[0]).not.toHaveProperty('content');
+      denied.add(ref.id);
+      const metadata = (await read()).body;
+      expect(metadata.projection).toBe('metadata');
+      for (const field of ['intent', 'content', 'contentExcerpt'])
+        expect(metadata).not.toHaveProperty(field);
+      expect(calls).toHaveLength(3);
+    });
+
+    it('checks the exact original preserve payload during stored admission lookup, without falling back', async () => {
+      const id = await nominate(preserve);
+      await db.query('UPDATE memory_nominations SET admission_proof=NULL WHERE id=$1', [id]);
+      storedMissing = true;
+      calls.length = 0;
+      await reform(id).expect(409);
+      expect(
+        calls.find(({ body }) => body.idempotency_key === `chamber-${id}`)?.body.expected_payload,
+      ).toEqual({
+        intent: 'preserve',
+        category: claim.category,
+        content: contentOverride,
+        rationale: claim.rationale,
+      });
+      expect(hubWrites()).toHaveLength(0);
+    });
+
+    it('keeps the previous remember digest through migration and refuses to drop a preserve history', async () => {
+      const legacy = { clientRequestId: 'legacy', contentOverride };
+      const id = await nominate(legacy);
+      const migration = new AddMemoryNominationIntent1794400000000();
+      await db.transaction(async (manager) => {
+        await migration.down(manager.queryRunner!);
+        await migration.up(manager.queryRunner!);
+      });
+      const [row] = await db.query(
+        `SELECT intent, admission_proof #>> '{wireObserved,payloadDigest}' AS digest
+           FROM memory_nominations WHERE id=$1`,
+        [id],
+      );
+      expect(row).toEqual({
+        intent: 'remember',
+        digest: sha(
+          JSON.stringify([
+            'owned-workspace',
+            'owned-actor',
+            claim.category,
+            contentOverride,
+            claim.rationale,
+            [],
+          ]),
+        ),
+      });
+      expect((await post({ ...legacy, intent: 'remember' }).expect(202)).body.replay).toBe(true);
+      await post({ ...legacy, intent: 'preserve' }).expect(409);
+      expect(calls).toHaveLength(1);
+      parentKey = '';
+      const preservedId = await nominate(preserve);
+      // 新约束须在真实数据库拒绝损坏原文的写入，包括绕过 DTO 的历史写入端。
+      for (const patch of [{ contentTruncated: true }, { correctionOf: id }]) {
+        await expect(
+          db.getRepository(MemoryNomination).update(preservedId, patch),
+        ).rejects.toMatchObject({ code: '23514', constraint: 'chk_memory_nominations_intent' });
+      }
+      await expect(
+        db.transaction((manager) => migration.down(manager.queryRunner!)),
+      ).rejects.toThrow('refusing destructive down');
+      expect(await db.getRepository(MemoryNomination).countBy({ intent: 'preserve' })).toBe(1);
+    });
+
+    it('rejects malformed input, inaccessible sources and intent injection before ledger or wire activity', async () => {
+      for (const intent of [null, 'preserve_items', 'unknown'])
+        await post({ ...preserve, intent }).expect(400);
+      for (const text of [
+        undefined,
+        null,
+        '',
+        ' 甲',
+        '甲\n',
+        '甲\0乙',
+        '甲\ud800',
+        '界'.repeat(2731),
+      ])
+        await post({ ...preserve, contentOverride: text }).expect(400);
+      const ref = await source();
+      denied.add(ref.id);
+      await post({ ...preserve, sourceRefs: [ref] }).expect(403);
+      await request(app.getHttpServer())
+        .post(`/memory/projects/${project.id}/corrections`)
+        .send({ ...claim, ...preserve, correctionOf: randomUUID() })
+        .expect(400);
+      await request(app.getHttpServer())
+        .post(`/memory/nominations/${randomUUID()}/retry`)
+        .send({ intent: 'preserve' })
+        .expect(400);
+      expect(await db.getRepository(MemoryNomination).count()).toBe(0);
+      expect(calls).toHaveLength(0);
+    });
+
+    it('still accepts an ordinary correction with its frozen default intent', async () => {
+      const original = await post({ contentOverride: 'old committed claim' }).expect(201);
+      parentState = 'pending';
+      const corrected = await request(app.getHttpServer())
+        .post(`/memory/projects/${project.id}/corrections`)
+        .send({ ...claim, correctionOf: original.body.ledgerId, contentOverride })
+        .expect(202);
+      const replacement = await db
+        .getRepository(MemoryNomination)
+        .findOneByOrFail({ id: corrected.body.ledgerId });
+      expect(replacement).toMatchObject({
+        correctionOf: original.body.ledgerId,
+        intent: 'remember',
+      });
+      expect(calls.at(-1)?.body).toMatchObject({ intent: 'remember', content: contentOverride });
+    });
+
+    it('exposes preserve only on nominate in Swagger-derived MCP and sends the exact 8192-byte author text', async () => {
+      parentState = 'pending';
+      const baseUrl = await app.getUrl();
+      const mappings = new ToolMapper().mapAll(
+        await new OpenApiParser(`${baseUrl}/openapi.json`).parse(),
+      );
+      const tool = (name: string) =>
+        mappings.find(
+          ({ tool }: { tool: { name: string } }) => tool.name === 'memory_controller_' + name,
+        ).tool;
+      expect(tool('nominate').inputSchema.properties.intent.enum).toEqual(['remember', 'preserve']);
+      expect(tool('nominate').description).toContain('may be rewritten or split');
+      expect(tool('nominate').description).toContain('without resubmitting');
+      expect(tool('retry_nomination').description).toContain('Check the ledger first');
+      expect(tool('correct').inputSchema.properties).not.toHaveProperty('intent');
+      expect(tool('correct').inputSchema.properties).toHaveProperty('contentOverride');
+      expect(tool('retry_nomination').inputSchema.properties).not.toHaveProperty('intent');
+      const mcp = new McpServer(express().use(express.json()), 0, new HttpProxy(baseUrl));
+      mcp.registerTools(mappings);
+      const url = await mcp.start();
+      try {
+        const text = '🧭'.repeat(2048);
+        const result = await request(url)
+          .post('/mcp')
+          .set('Mcp-Content-Format', 'structured')
+          .send({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'memory_controller_nominate',
+              arguments: { id: project.id, ...claim, ...preserve, contentOverride: text },
+            },
+          })
+          .expect(200);
+        expect(result.body.result.isError).not.toBe(true);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].body).toMatchObject({ intent: 'preserve', content: text });
+      } finally {
+        await mcp.stop();
+      }
+    });
+  });
+
+  describe('ordinary parent projection collector', () => {
+    /** Real v2 current_projection omits canonical_nomination_id for the primary. */
+    function completed(ids = ['mem-child', 'mem-second']) {
+      parentState = 'committed';
+      parentProjection = {
+        memory_ids: ids,
+        diagnostics: {
+          outcome: 'memory_committed',
+          reason_code: 'memory_materialized',
+          mutation: { memory_ids: ids },
+        },
+      };
+    }
+
+    it('collects all IDs once, mirrors without IDs, preserves proof/GET/Source and spends no quota', async () => {
+      parentState = 'pending';
+      const ref = await source();
+      const owner = await nominate({ sourceRefs: [ref] });
+      const alias = await nominate({ sourceRefs: [await source()] });
+      const evidence = () =>
+        db.query(
+          `SELECT id, admission_proof, source_refs, updated_at::text, engine_job_id,
+            engine_nomination_id, engine_canonical_nomination_id FROM memory_nominations ORDER BY id`,
+        );
+      const before = await evidence();
+      calls.length = 0;
+      const { collector } = harness();
+      completed();
+      // Collection is an internal projection, not an impersonated actor or permission grant.
+      writable = false;
+      denied.add(ref.id);
+      await collector.tick();
+      await collector.tick(); // alias may precede owner in UUID order
+      await collector.tick();
+      expect(await evidence()).toEqual(before);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].path).toBe('/v1/memory/nominations/inspect');
+      expect(calls[0].body).toEqual({
+        schema_version: 'hument-memory-nomination-inspect-v2',
+        workspace_id: 'owned-workspace',
+        actor_id: 'owned-actor',
+        nomination_id: 'nom-parent',
+      });
+      expect(calls[0].headers['idempotency-key']).toBeUndefined();
+      expect(calls[0].headers['x-hument-credential-ref']).toBe('owned-producer');
+      expect(hubWrites()).toHaveLength(0);
+      const events = await db.getRepository(MemoryFormationEvent).find();
+      expect(events).toHaveLength(4);
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            ledgerId: owner,
+            actionKind: 'parent_inspect',
+            quotaConsumed: false,
+            inputTokens: null,
+            outputTokens: null,
+          }),
+          expect.objectContaining({
+            ledgerId: alias,
+            actionKind: 'parent_mirror',
+            quotaConsumed: false,
+          }),
+        ]),
+      );
+      const mapping = await access.loadMemoryIdMapping(project.id);
+      expect(mapping.byMemoryId.get('mem-child')?.id).toBe(owner);
+      expect(mapping.byMemoryId.get('mem-second')?.id).toBe(owner);
+      expect(mapping.hasInFlight).toBe(false);
+      await expect(recall.getMemory(ACTOR, project.id, 'mem-child')).rejects.toMatchObject({
+        status: 404,
+      });
+      calls.length = 0;
+      const read = (id: string) =>
+        request(app.getHttpServer()).get(`/memory/nominations/${id}`).expect(200);
+      expect((await read(owner)).body).toMatchObject({ projection: 'metadata' });
+      denied.clear();
+      expect((await read(owner)).body).toMatchObject({
+        formationState: 'committed',
+        deferred: false,
+        engineMemoryIds: ['mem-child', 'mem-second'],
+      });
+      expect((await read(alias)).body).toMatchObject({
+        formationState: 'committed',
+        engineMemoryIds: [],
+      });
+      await request(app.getHttpServer())
+        .get(`/memory/projects/${project.id}/nominations`)
+        .expect(200);
+      expect(calls).toHaveLength(0);
+    });
+
+    it.each(['no_memory', 'provider_rejected', 'validation_rejected'])(
+      'accepts only corroborated terminal %s without IDs',
+      async (state) => {
+        parentState = 'pending';
+        const id = await nominate();
+        const rejected = state !== 'no_memory';
+        parentState = rejected ? state : 'committed';
+        if (!rejected)
+          parentProjection = {
+            memory_id: undefined,
+            diagnostics: { outcome: 'no_memory', reason_code: 'no_change_validated' },
+          };
+        calls.length = 0;
+        await harness().collector.tick();
+        const row = await db.getRepository(MemoryNomination).findOneByOrFail({ id });
+        expect(row).toMatchObject({
+          formationState: rejected ? 'rejected' : 'no_memory',
+          deferred: false,
+          engineMemoryIds: null,
+        });
+        const event = await db.getRepository(MemoryFormationEvent).findOneByOrFail({
+          ledgerId: id,
+          actionKind: 'parent_inspect',
+        });
+        expect(event.quotaConsumed).toBe(false);
+        if (rejected) {
+          expect(event.recoveryPath).toBe('hub_manual_required');
+          expect(event.diagnostics?.engineReasonCode).toBe(state);
+        }
+        expect(hubWrites()).toHaveLength(0);
+      },
+    );
+
+    it('leaves unknown, incomplete, contradictory, wrong-Source and transient observations untouched', async () => {
+      parentState = 'pending';
+      const id = await nominate();
+      const snapshot = () => db.query('SELECT * FROM memory_nominations WHERE id=$1', [id]);
+      const before = await snapshot();
+      const { collector } = harness();
+      calls.length = 0;
+      await collector.tick();
+      parentState = 'provider_outcome_unknown';
+      await collector.tick();
+      completed();
+      nextFailure = { path: '/v1/memory/nominations/inspect', status: 503, code: 'overloaded' };
+      await collector.tick();
+      const good = parentProjection;
+      for (const invalid of [
+        { job_id: 'wrong-job' },
+        { nomination_id: 'other-parent' },
+        { event_id: 'foreign-event' },
+        { duplicate: undefined },
+        { accepted: false },
+        { deferred: undefined },
+        { retry_of_nomination_id: 'another-generation' },
+        { source_locators: [{ locator: 'other', state: 'unverified' }] },
+        { content_digest: sha('other') },
+        { memory_ids: ['mem-child'] },
+        {
+          diagnostics: {
+            outcome: 'memory_committed',
+            reason_code: 'memory_materialized',
+            mutation: { memory_id: 'unrelated', memory_ids: ['mem-child', 'mem-second'] },
+          },
+        },
+        { diagnostics: { outcome: 'unknown', reason_code: 'stored_diagnostic_invalid' } },
+      ]) {
+        parentProjection = { ...good, ...invalid };
+        await collector.tick();
+      }
+      expect(await snapshot()).toEqual(before);
+      expect(await db.getRepository(MemoryFormationEvent).count()).toBe(1);
+      expect(hubWrites()).toHaveLength(0);
+      parentProjection = good;
+      await collector.tick();
+      expect(await db.getRepository(MemoryFormationEvent).count()).toBe(2);
+    });
+
+    it('skips old rows, mismatched payloads and unowned aliases without any HTTP', async () => {
+      parentState = 'pending';
+      const id = await nominate();
+      await nominate();
+      calls.length = 0;
+      const { collector } = harness();
+      await db.query("UPDATE memory_nominations SET content='drift' WHERE id=$1", [id]);
+      await collector.tick();
+      await db.query('UPDATE memory_nominations SET admission_proof=NULL WHERE id=$1', [id]);
+      await collector.tick();
+      expect(calls).toHaveLength(0);
+    });
+
+    it('leaves two competing original owner claims untouched', async () => {
+      parentState = 'pending';
+      await nominate();
+      parentKey = '';
+      await nominate();
+      calls.length = 0;
+      completed();
+      await harness().collector.tick();
+      expect(
+        await db.getRepository(MemoryNomination).countBy({ formationState: 'submitted' }),
+      ).toBe(2);
+      expect(hubWrites()).toHaveLength(0);
+    });
+
+    it('never observes or continues an existing explicit operation', async () => {
+      const explicit = await nominate();
+      await reform(explicit).expect(202);
+      calls.length = 0;
+      await harness().collector.tick();
+      expect(calls).toHaveLength(0);
+      expect(await db.getRepository(MemoryReformationExecution).count()).toBe(1);
+    });
+
+    it('rotates past a full batch of unprovable legacy rows', async () => {
+      parentState = 'pending';
+      const ids: string[] = [];
+      for (let index = 0; index <= MEMORY_RECOVERY_SCAN_LIMIT; index++) {
+        parentKey = '';
+        ids.push(await nominate());
+      }
+      const tail = ids.sort().pop();
+      await db.query("UPDATE memory_nominations SET engine_nomination_id='stale' WHERE id<>$1", [
+        tail,
+      ]);
+      completed();
+      calls.length = 0;
+      const { collector } = harness();
+      await collector.tick();
+      expect(calls).toHaveLength(0);
+      await collector.tick();
+      expect(calls).toHaveLength(1);
+      expect(hubWrites()).toHaveLength(0);
+    });
+
+    it.each(['concurrent', 'withdrawn', 'binding', 'proof'])(
+      'rechecks %s while inspect is outside the transaction',
+      async (change) => {
+        parentState = 'pending';
+        const id = await nominate();
+        completed();
+        calls.length = 0;
+        const latch = gate();
+        parentInspectGate = latch;
+        gates.push(latch);
+        const { collector } = harness(reader);
+        const delayed = capture(collector.tick());
+        await latch.entered;
+        parentInspectGate = undefined;
+        await collector.tick(); // no overlapping pages in the same process
+        expect(calls).toHaveLength(1);
+        if (change === 'concurrent') await harness().collector.tick();
+        if (change === 'withdrawn')
+          await db.query("UPDATE memory_nominations SET status='withdrawn' WHERE id=$1", [id]);
+        if (change === 'binding')
+          await db.query("UPDATE memory_projects SET engine_credential_ref='rotated' WHERE id=$1", [
+            project.id,
+          ]);
+        if (change === 'proof')
+          await db.query('UPDATE memory_nominations SET admission_proof=NULL WHERE id=$1', [id]);
+        latch.release();
+        expect((await delayed).error).toBeUndefined();
+        const accepted = change === 'concurrent';
+        expect(await db.getRepository(MemoryFormationEvent).count()).toBe(accepted ? 2 : 1);
+        const row = await db.getRepository(MemoryNomination).findOneByOrFail({ id });
+        expect(row.formationState).toBe(accepted ? 'committed' : 'submitted');
+        expect(row.engineMemoryIds ?? []).toEqual(accepted ? ['mem-child', 'mem-second'] : []);
+        expect(hubWrites()).toHaveLength(0);
+      },
+    );
+
+    it.each(['submitted', 'conflict'])(
+      'keeps a late resend from %s as history after terminal collection',
+      async (start) => {
+        parentState = 'pending';
+        let id: string;
+        if (start === 'conflict') {
+          nextFailure = { path: '/v1/memory/nominations', status: 409, code: 'conflict' };
+          const seed = await request(app.getHttpServer())
+            .post(`/memory/projects/${project.id}/nominations`)
+            .send({ category: 'ruling', subject: 'owned', scope: 'test', rationale: 'concurrent' })
+            .expect(409);
+          id = seed.body.data.ledgerId;
+        } else {
+          id = await nominate();
+        }
+        const late = gate();
+        parentGate = late;
+        gates.push(late);
+        const delayed = capture(harness(reader).service.retry(ACTOR, id));
+        await late.entered;
+        parentGate = undefined;
+        if (start === 'conflict') await harness().service.retry(ACTOR, id);
+        completed();
+        await harness().collector.tick();
+        late.release();
+        const result = await delayed;
+        expect(result.error).toBeUndefined();
+        expect(result.result?.body).toMatchObject({
+          formationState: 'committed',
+          deferred: false,
+          engineMemoryIds: ['mem-child', 'mem-second'],
+        });
+        const current = await formation.latestRecoveryPaths([id]);
+        expect(current.get(id)?.recoveryPath).toBe('inspect_backfill');
+        expect(
+          await db.getRepository(MemoryFormationEvent).countBy({ actionKind: 'parent_late' }),
+        ).toBe(1);
+      },
+    );
+  });
 
   it.each([false, true, undefined])(
     'startup recovery switch=%s uses a real eligible conflict seeded BEFORE bootstrap; disabled still permits engine read and explicit recover',

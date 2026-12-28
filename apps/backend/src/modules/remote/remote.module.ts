@@ -26,7 +26,6 @@ import {
 import {
   RemoteAuthorizationsController,
   RemoteController,
-  RemoteExchangeController,
   RemoteHumanGuard,
 } from './remote.controller';
 import { RemoteAccessService } from './remote-access.service';
@@ -52,7 +51,6 @@ import {
     RemoteBindingsController,
     AgentPresenceController,
     RemoteController,
-    RemoteExchangeController,
     RemoteAuthorizationsController,
     RemoteAttachmentsController,
     RemoteDeviceAttachmentsController,

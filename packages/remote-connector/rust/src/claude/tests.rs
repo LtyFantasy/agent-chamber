@@ -117,6 +117,12 @@ impl Fixture {
         .unwrap();
     }
     fn live(self: &Arc<Self>) -> Session {
+        let mut e = self.catalog_process();
+        e.open(&self.ctx(), None).unwrap();
+        self.event(&mut e, "UserPromptSubmit", json!({}));
+        e
+    }
+    fn catalog_process(self: &Arc<Self>) -> Session {
         self.append(&self.user());
         let mut e = Session::new(&self.ctx(), &self.sid, self.grant.clone(), clock());
         e.file = Some(self.path.clone());
@@ -135,8 +141,6 @@ impl Fixture {
             true,
         )
         .unwrap();
-        e.open(&self.ctx(), None).unwrap();
-        self.event(&mut e, "UserPromptSubmit", json!({}));
         e
     }
     fn event(
@@ -145,7 +149,12 @@ impl Fixture {
         name: &str,
         data: Value,
     ) -> (Option<String>, oneshot::Receiver<&'static str>) {
-        let mut x = json!({"name":name,"prompt":self.prompt,"token":self.token,"address":"pipe","mode":"default"});
+        let mut x = json!({"name":name,"token":self.token,"address":"pipe"});
+        // The CLI supplies neither prompt_id nor permission_mode on SessionStart.
+        if name != "SessionStart" {
+            x["prompt"] = json!(self.prompt);
+            x["mode"] = json!("default");
+        }
         x.as_object_mut()
             .unwrap()
             .extend(data.as_object().unwrap().clone());
@@ -153,6 +162,43 @@ impl Fixture {
         let id = e.hook(&self.ctx(), &x, tx).unwrap();
         (id, rx)
     }
+}
+
+#[test]
+fn unopened_wake_needs_current_idle_hook_mode_and_never_opens_history() -> Result<()> {
+    let f = Fixture::new();
+    let mut e = f.catalog_process();
+    let Occupant::Process(mut row) = e.instance.clone() else {
+        unreachable!()
+    };
+    row.status = "idle".into();
+    e.observe(&f.ctx(), Occupant::Process(row.clone()), true)?;
+    assert!(e.presence().is_none());
+    f.event(&mut e, "SessionStart", json!({}));
+    assert!(e.presence().is_none());
+    f.event(&mut e, "UserPromptSubmit", json!({}));
+    assert!(e.presence().is_none());
+    f.event(&mut e, "Stop", json!({}));
+    assert_eq!(e.presence().unwrap()["phase"], "idle");
+    assert_eq!(e.command_state(true)["capabilities"]["send"], true);
+    assert_eq!(e.state()["capabilities"]["claude"], "catalog");
+    assert_eq!(e.state()["capabilities"]["send"], false);
+    assert!(!e.opened && e.identity.is_none());
+    e.observed -= 21000;
+    assert!(e.presence().is_none());
+    assert_eq!(e.command_state(true)["capabilities"]["send"], false);
+    row.status = "waiting".into();
+    e.observe(&f.ctx(), Occupant::Process(row.clone()), true)?;
+    assert!(e.presence().is_none());
+    row.status = "idle".into();
+    e.observe(&f.ctx(), Occupant::Process(row.clone()), true)?;
+    assert!(e.presence().is_some());
+    f.event(&mut e, "SessionStart", json!({"token":uid()}));
+    assert!(e.presence().is_none());
+    row.identity = uid();
+    e.observe(&f.ctx(), Occupant::Process(row), true)?;
+    assert!(e.presence().is_none() && e.token.is_none());
+    Ok(())
 }
 
 #[test]

@@ -107,8 +107,10 @@ def run():
         try:
             subprocess.run([str(args.bin.resolve(strict=True)), sid], cwd=project, env=env,
                            check=True, timeout=140, stdin=subprocess.DEVNULL)
-            assert len(turns) >= 2 and turns[1][:3] == (True, True, True), turns
+            second = 2 if args.idle_wake else 1
+            assert len(turns) > second and turns[second][:3] == (True, True, True), turns
             assert all(not t[3] for t in turns), "native title entered model context"
+            assert not args.idle_wake or (len(turns) == 3 and not turns[1][1]), turns
             assert not args.dispatch or "dispatch" in tools
             if args.approval:
                 assert (project / "accept.txt").read_text().strip() == "synthetic local fixture"
@@ -134,6 +136,8 @@ if __name__ == "__main__":
                         help="manually resume with Agent enabled for a real lifecycle test")
     modes.add_argument("--approval", action="store_true",
                        help="manually resume and exercise two isolated native Write prompts")
+    modes.add_argument("--idle-wake", action="store_true",
+                       help="continue a native background session without a Web open")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="rh24-", dir=args.scratch.resolve(strict=True))).resolve()
     home, project, tmp = root / "home", root / "project", root / "tmp"
@@ -165,6 +169,7 @@ if __name__ == "__main__":
                XDG_DATA_HOME=str(home / ".local/share"), XDG_STATE_HOME=str(home / ".local/state"),
                XDG_CACHE_HOME=str(home / ".cache"), TMP=str(tmp), TMPDIR=str(tmp), TEMP=str(tmp),
                TERM="xterm-256color", LANG="en_US.UTF-8", ENABLE_TOOL_SEARCH="false",
+               RH37_CLAUDE_WAKE=str(int(args.idle_wake)),
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", CLAUDE_CODE_DISABLE_TERMINAL_TITLE="1",
                DISABLE_AUTOUPDATER="1", DISABLE_ERROR_REPORTING="1", DISABLE_TELEMETRY="1",
                DISABLE_INSTALLATION_CHECKS="1", DISABLE_BUG_COMMAND="1",

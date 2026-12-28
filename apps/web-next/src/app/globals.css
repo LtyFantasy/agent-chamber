@@ -419,6 +419,135 @@ body {
   line-height: 1.7;
 }
 
+/* Keep the fold static. Only the short accent above the navigation breathes. */
+.header-breath {
+  position: absolute;
+  pointer-events: none;
+  left: 1%;
+  top: 65px;
+  width: 11%;
+  height: 2px;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--color-teal) 80%, transparent);
+}
+
+.nav-glow {
+  position: absolute;
+  pointer-events: none;
+  inset: 3px 0;
+  overflow: hidden;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-teal) 22%, transparent),
+    color-mix(in srgb, var(--color-teal) 7%, transparent) 58%, transparent);
+}
+.nav-rail {
+  position: absolute;
+  inset: 4px auto 4px 0;
+  width: 3px;
+  background: var(--color-teal);
+  box-shadow: 0 0 9px var(--color-teal-border);
+}
+.nav-glow i { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .header-breath { animation: header-breathe 4.8s ease-in-out infinite; }
+  .header-breath::before, .header-breath::after, .nav-glow::before, .nav-glow::after, .nav-rail::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .header-breath::before, .header-breath::after { animation: header-shine 4.8s ease-in-out infinite; }
+  .header-breath::before {
+    inset: -7px -2% -7px -5%;
+    background: radial-gradient(ellipse at 46% 50%, var(--color-teal-scan), transparent 73%);
+  }
+  .header-breath::after {
+    background: linear-gradient(90deg, transparent 4%, var(--color-background-glow) 44%, transparent 87%);
+  }
+  .nav-glow::before {
+    background: radial-gradient(ellipse 56% 88% at 8% 50%, color-mix(in srgb, var(--color-teal) 28%, transparent), transparent 83%);
+    animation: nav-breathe 4.6s ease-in-out infinite;
+  }
+  .nav-glow::after {
+    width: 45%;
+    background: linear-gradient(95deg, transparent, var(--color-teal-wash), transparent);
+    animation: nav-drift 5s ease-in-out infinite;
+  }
+  .nav-rail::before {
+    height: 38%;
+    background: linear-gradient(transparent, var(--color-background-glow), transparent);
+    animation: nav-rail 3s ease-in-out infinite alternate;
+  }
+  .nav-glow i {
+    display: block;
+    position: absolute;
+    left: 1%;
+    border-radius: 1px;
+    opacity: 0;
+    background: color-mix(in srgb, var(--color-teal) 60%, var(--color-teal-d));
+    box-shadow: 0 0 4px var(--color-teal);
+    animation: nav-dust linear infinite;
+  }
+  .nav-glyph {
+    filter: drop-shadow(0 0 3px var(--color-teal-shimmer));
+    animation: nav-arrive 360ms ease-out;
+  }
+  .nav-glyph > * { transform-box: fill-box; transform-origin: center; }
+  .nav-overview path { animation: nav-layer 3.8s ease-in-out infinite; }
+  .nav-overview path:last-child { animation-direction: reverse; animation-delay: -1.5s; }
+  :is(.nav-topic, .nav-docs) path:last-child { stroke-dasharray: 23; animation: nav-write 3.9s ease-in-out infinite; }
+  .nav-terminal path { animation: nav-blink 2.6s steps(1) infinite; }
+  .nav-board path:last-child { animation: nav-columns 4s ease-in-out infinite; }
+  .nav-memory circle:nth-child(2), .nav-settings path { animation: nav-turn 15s linear infinite; }
+  .nav-glyph:is(.nav-exp, .nav-users, .nav-ops, .nav-history, .nav-search) {
+    animation: nav-arrive 360ms ease-out, nav-glint 4s ease-in-out infinite;
+  }
+}
+
+@keyframes header-breathe {
+  0%, 100% { transform: scaleX(.957); opacity: .73; }
+  50% { transform: scaleX(1.05); opacity: 1; }
+}
+@keyframes header-shine { 0%, 100% { opacity: .06; } 50% { opacity: .67; } }
+@keyframes nav-rail { to { transform: translateY(164%); } }
+@keyframes nav-breathe { 0%, 100% { opacity: .27; } 50% { opacity: .95; } }
+@keyframes nav-drift {
+  0%, 12% { transform: translateX(-110%); opacity: 0; }
+  22% { opacity: .85; }
+  78%, 100% { transform: translateX(192%); opacity: 0; }
+}
+@keyframes nav-dust {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) scale(.45); }
+  12% { opacity: var(--dust-alpha); }
+  47% { opacity: calc(var(--dust-alpha) * .81); }
+  100% { opacity: 0; transform: translate3d(var(--dust-x), var(--dust-y), 0) scale(.34) rotate(100deg); }
+}
+@keyframes nav-arrive { from { scale: .93; } 48% { scale: 1.22; } to { scale: 1; } }
+@keyframes nav-layer { 0%, 57%, 100% { transform: none; } 25% { transform: translateY(-3px); } }
+@keyframes nav-write { 0%, 65%, 90%, 100% { stroke-dashoffset: 0; } 73% { stroke-dashoffset: 23; } }
+@keyframes nav-blink { 0%, 55%, 78% { opacity: 1; } 48%, 67% { opacity: .24; } }
+@keyframes nav-columns { 0%, 50%, 100% { transform: none; } 22% { transform: translateY(2.5px); } }
+@keyframes nav-turn { to { transform: rotate(360deg); } }
+@keyframes nav-glint {
+  0%, 65%, 100% { filter: none; transform: none; }
+  35% { filter: drop-shadow(0 0 3px var(--color-teal)); transform: translateY(-1px); }
+}
+
+/* Keep the gear on its axis instead of using the shared button's icon slide. */
+.settings-gear {
+  translate: none;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .settings-gear {
+    transform-origin: center;
+    transition: rotate var(--duration-fast) var(--ease-animus);
+  }
+
+  :is(a[href], button:enabled):hover .settings-gear {
+    rotate: 30deg;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .login-feedback path, .login-submit[aria-busy]::after, .login-entry[data-writing]::after { display: none; }
   html { scroll-behavior: auto; }

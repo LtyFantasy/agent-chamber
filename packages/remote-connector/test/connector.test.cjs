@@ -15,6 +15,7 @@ const { join } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { WebSocketServer } = require('ws');
 const { pairConnector, runConnector } = require('../dist');
+const { authorizationFixture } = require('./authorization-fixture.cjs');
 const { deviceFrameSchema, topicReminder } = require('@agent-chamber/remote-protocol');
 
 async function waitFor(predicate, detail) {
@@ -45,22 +46,10 @@ test(
       stateDir = join(home, 'state');
     mkdirSync(cwd);
     mkdirSync(other);
-    const endpointId = randomUUID(),
-      cloudToken = randomUUID(),
-      nativeToken = randomUUID(),
-      code = randomUUID();
-    const server = createServer(async (req, res) => {
-      assert.equal(req.url, '/api/v1/remote/pairings/redeem');
-      let body = '';
-      for await (const chunk of req) body += chunk;
-      assert.deepEqual(JSON.parse(body), { name: 'test', code });
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-        JSON.stringify({
-          code: 200,
-          data: { endpointId, token: cloudToken },
-        }),
-      );
-    });
+    const endpointId = randomUUID();
+    const nativeToken = randomUUID();
+    const auth = authorizationFixture(endpointId, 'test');
+    const server = createServer(auth.handle);
     const cloud = new WebSocketServer({ server, path: '/ws/remote' });
     const local = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     const controller = new AbortController();
@@ -80,13 +69,18 @@ test(
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const origin = 'http://127.0.0.1:' + server.address().port;
-    const paired = await pairConnector({
-      server: origin,
-      code,
-      name: 'test',
-      stateDir,
-      workspaces: [cwd],
-    });
+    const paired = await pairConnector(
+      {
+        server: origin,
+        browser: false,
+        signal: controller.signal,
+        name: 'test',
+        stateDir,
+        workspaces: [cwd],
+      },
+      auth.ui,
+    );
+    const cloudToken = auth.token;
     assert.deepEqual(paired, { endpointId });
     assert.equal(readFileSync(join(stateDir, 'device.dpapi')).includes(cloudToken), false);
 

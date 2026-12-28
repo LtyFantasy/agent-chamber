@@ -271,8 +271,8 @@ export class MemoryViewsService {
     const engineDataSuspect = unmappedCount > 0 && mapping.hasCommitted && !mapping.hasInFlight;
     if (engineDataSuspect) {
       logger.warn(
-        `memory engine data suspect (graph) project=${projectId} unmapped=${unmappedCount} — the ` +
-          'engine returned memories that map to no committed ledger row of this project',
+        `memory graph project=${projectId} unmapped=${unmappedCount} — no committed ledger ` +
+          'mapping for these nodes. Engine-generated group summaries can also lack a ledger row.',
       );
     }
 

@@ -3,9 +3,10 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念] Remote Harness 浏览器与跨设备授权
- * [代码职责] 签发五分钟申请、预览、决定、轮询与幂等领取。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §12.4、§12.9、§12.18、§12.34
+ * [代码职责] 签发五分钟申请、预览、决定、本人查询领取状态、设备轮询与幂等领取。
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §12.4、§12.9、§12.18、§12.34、§12.40、§12.42
  * [关键不变量] 预览不占用申请，短码不能替代链接，领取须设备秘密与批准标识。锁顺序为账号、申请、设备。
+ *   恢复申请批准时已有目标设备，只有领取后才向本人返回设备 ID。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
  *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
@@ -36,6 +37,7 @@ import {
   type AuthorizationPoll,
   type AuthorizationPreview,
   type AuthorizationStart,
+  type AuthorizationStatus,
   type RemoteWorkspace,
 } from '@agent-chamber/remote-protocol';
 import { AuditAction } from '@agent-chamber/shared';
@@ -163,6 +165,7 @@ export class RemoteAuthorizationsService {
       linkId,
       replace,
       createAnother,
+      enableCollaboration,
     }: ReturnType<typeof authorizationDecisionSchema.parse>,
     claudeAware = false,
   ): Promise<AuthorizationDecision> {
@@ -176,7 +179,8 @@ export class RemoteAuthorizationsService {
         discovery: Parameters<typeof requestedDiscovery>[0];
         identity: string | null;
       }>(
-        `UPDATE remote_authorizations SET owner_user_id=$1,status=$2,approval_id=$3,confirm_on_device=$4
+        `UPDATE remote_authorizations SET owner_user_id=$1,status=$2,approval_id=$3,confirm_on_device=$4,
+          enable_collaboration=$7
          WHERE id=$5 AND status='pending' AND expires_at>clock_timestamp()
          AND ($6::varchar IS NULL OR link_hash=$6) RETURNING name,workspaces,discovery,identity_key AS identity`,
         [
@@ -186,6 +190,7 @@ export class RemoteAuthorizationsService {
           confirmOnDevice,
           requestId,
           linkId ? digest(linkId.toLowerCase()) : null,
+          enableCollaboration ?? null,
         ],
       );
       if (!decided) throw new NotFoundException('Authorization unavailable');
@@ -230,6 +235,7 @@ export class RemoteAuthorizationsService {
       newData: {
         status,
         confirmOnDevice,
+        ...(enableCollaboration !== undefined && { enableCollaboration }),
         ...(createAnother && { createAnother }),
         ...(replace && {
           replacement: replace.endpointId,
@@ -238,6 +244,26 @@ export class RemoteAuthorizationsService {
       },
     });
     return { status, confirmOnDevice };
+  }
+
+  /** A replacement preselects an endpoint at approval. Only a committed claim can identify it. */
+  async status(ownerId: string, requestId: string): Promise<AuthorizationStatus> {
+    const [row] = await this.store.transaction((tx) =>
+      tx.rows<{ status: AuthorizationStatus['status']; endpointId: string | null }>(
+        `SELECT r.status, e.id AS "endpointId"
+         FROM remote_authorizations r
+         LEFT JOIN remote_endpoints e ON r.status='claimed' AND e.id=r.endpoint_id
+           AND e.owner_user_id=r.owner_user_id AND e.revoked_at IS NULL
+           AND EXISTS (SELECT FROM remote_endpoint_credentials c WHERE c.endpoint_id=e.id
+             AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp())
+         WHERE r.id=$1 AND r.owner_user_id=$2 AND r.status IN ('approved','claimed')
+           AND r.expires_at>clock_timestamp()`,
+        [requestId, ownerId],
+      ),
+    );
+    if (row?.status === decisionStatus.approved) return { status: row.status };
+    if (!row?.endpointId) throw new NotFoundException('Authorization unavailable');
+    return { status: row.status, endpointId: row.endpointId };
   }
 
   async poll(deviceCode: string): Promise<AuthorizationPoll> {
@@ -294,13 +320,15 @@ export class RemoteAuthorizationsService {
         identity: string | null;
         revision: string | null;
         createAnother: boolean;
+        enableCollaboration: boolean | null;
         status: 'approved' | 'claimed';
         name: string;
         workspaces: RemoteWorkspace[];
         discovery: AuthorizationPreview['discovery'] | null;
       }>(
         `SELECT id, endpoint_id AS "endpointId", name,workspaces,discovery,identity_key AS identity,
-          replacement_revision AS revision,create_another AS "createAnother",status FROM remote_authorizations
+          replacement_revision AS revision,create_another AS "createAnother",
+          enable_collaboration AS "enableCollaboration",status FROM remote_authorizations
          WHERE device_code_hash=$1 AND approval_id=$2 AND owner_user_id=$3
          AND status IN ('approved','claimed') AND expires_at>clock_timestamp() FOR UPDATE`,
         [deviceHash, approvalId, owner.id],
@@ -335,10 +363,21 @@ export class RemoteAuthorizationsService {
           : undefined,
       );
       const discovery = requestedDiscovery(row.discovery);
+      // Older approvals omit the choice. Only new devices get the default in that case.
+      const enabled = row.enableCollaboration ?? !target;
       const endpointId =
         target && row.identity
-          ? await replaceDevice(tx, target, row.id, row.identity, token, row.workspaces, discovery)
-          : await tx.createEndpoint(owner.id, row.name, token, row.workspaces, discovery);
+          ? await replaceDevice(
+              tx,
+              target,
+              row.id,
+              row.identity,
+              token,
+              row.workspaces,
+              discovery,
+              enabled,
+            )
+          : await tx.createEndpoint(owner.id, row.name, token, row.workspaces, discovery, enabled);
       if (!target && row.identity) await pinIdentity(tx, endpointId, row.identity);
       // Check the original deadline again after the inserts, including any unique-index waits.
       const [claimed] = await tx.rows(

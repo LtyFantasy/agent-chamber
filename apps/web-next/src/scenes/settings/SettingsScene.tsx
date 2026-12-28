@@ -23,7 +23,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { readMyProfile, type MyProfile } from '../../lib/settings-api';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
-import { ErrorState, Loading, SectionTitle, Tabs } from '../../ui';
+import { ErrorState, Loading, PageHeader, Tabs } from '../../ui';
 import LanguageSelect from '../../components/LanguageSelect';
 import SettingsConnect from './SettingsConnect';
 import SettingsNotifications from './SettingsNotifications';
@@ -62,8 +62,8 @@ export default function SettingsScene() {
   };
 
   return (
-    <div className="space-y-6">
-      <SectionTitle title={tr('nav.settings')} right={<LanguageSelect expanded />} />
+    <div className="space-y-3">
+      <PageHeader title={tr('nav.settings')} right={<LanguageSelect expanded />} />
       {!profile && state.status === 'error' ? (
         <ErrorState description={state.message} onRetry={retry} />
       ) : !profile ? (

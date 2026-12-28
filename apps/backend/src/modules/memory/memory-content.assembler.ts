@@ -38,7 +38,8 @@
  *     （**客户端自由正文：无模板头、无锚点**）。任何"按固定行数/固定位置切一刀"的读法都会在
  *     自由正文上**静默丢数据**（单行正文被吞成空摘要、多行丢前两行）——`extractContentExcerpt`
  *     的退化分支因此**按形状**判定头部（`withoutTemplateHead`），不是按行数。
- *   - **`extractContentExcerpt` 只读 `content` 字符串**：它不读也不写 `contentTruncated`
+ *   - `preserve` 校验、保存和摘要保留作者原文，不套模板（docs/api-definition.md §19.9）。
+ *   - **`extractContentExcerpt` 只读 `content` 和冻结意图**：它不读也不写 `contentTruncated`
  *     （展示层截断 ≠ 形成时截断），也不查库（摘要只是正文的一个投影）。
  *
  * [关联代码]
@@ -57,7 +58,11 @@
  *   □ 行为、合同、不变量或归属变化时，同步更新文档侧 AGENT-DOC-HOOK
  * =============================================================================
  */
-import { MEMORY_SOURCE_REF_TYPE } from '@agent-chamber/shared';
+import {
+  MEMORY_NOMINATION_INTENT,
+  MEMORY_SOURCE_REF_TYPE,
+  type MemoryNominationIntent,
+} from '@agent-chamber/shared';
 import type { MemorySourceRef } from '../../database/entities/memory-nomination.entity';
 import {
   MEMORY_CONTENT_EXCERPT_MAX_CHARS,
@@ -275,7 +280,26 @@ function excerptBudget(fixedBytes: number): number {
 }
 
 /**
- * 整篇覆盖（`contentOverride`）的闸门：**同闸门**语义 = 同字节上限 + 同截断标记。
+ * 单段原文须能无损往返 JSON / UTF-8 / PG。Go strings.TrimSpace 使用 Unicode White_Space，
+ * 与 JS trim() 的 NEL、BOM 边界不同。未配对代理项会被 UTF-8 编码器静默替换，须在入库前拒绝。
+ * Hument 的正文合同允许内部 TAB、CR、LF，拒绝其余 C0 字符。
+ */
+export function isPreservableContent(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    !value.length ||
+    utf8ByteLength(value) > MEMORY_CONTENT_MAX_BYTES ||
+    /^\p{White_Space}|\p{White_Space}$|\p{Surrogate}/u.test(value)
+  )
+    return false;
+  for (const char of value) {
+    if (char.charCodeAt(0) < 32 && char !== '\t' && char !== '\r' && char !== '\n') return false;
+  }
+  return true;
+}
+
+/**
+ * remember 整篇覆盖（`contentOverride`）的闸门：**同闸门**语义 = 同字节上限 + 同截断标记。
  *
  * @param override 客户端给的正文
  * @returns `{content, truncated}`（超限时截断并标记，**不静默丢弃**）
@@ -327,8 +351,13 @@ export function applyContentOverride(override: string): { content: string; trunc
  * @param content 账本行的形成正文（`select:false` 列，调用方须已显式取；缺省/空 ⇒ 空串）
  * @returns 摘要（无任何可用内容时为空串，**不是** null——消费方按空串渲染占位）
  */
-export function extractContentExcerpt(content: string): string {
+export function extractContentExcerpt(
+  content: string,
+  intent: MemoryNominationIntent = MEMORY_NOMINATION_INTENT.REMEMBER,
+): string {
   const raw = content ?? '';
+  // 作者原文即使碰巧长得像模板或 locator，也只受读面码点上限约束。
+  if (intent === MEMORY_NOMINATION_INTENT.PRESERVE) return clampExcerpt(raw);
   if (!raw.trim()) return '';
 
   const anchorAt = raw.indexOf(EXCERPT_AREA_PREFIX);

@@ -12,6 +12,7 @@
  *     数的是 UTF-16 码元，中文一字 3 字节，按字符算等于放宽 3 倍（见 memory.constants 文件头）
  *
  * [权威文档]
+ *   - 线上 DocSpace docs/api-definition.md §19.9、§19.12，docs/spec.md §3.2.32。
  *   - 主文档: 实现方案 `catwoman-blade-wolfsbane.md` §4 Formation content 装配契约
  *     （三要素 + 理由永不截 / 来源回取用提名者权限 / locator 形态）+ §6 端点面
  *     ⚠️ **闭环缺口（已知）**：方案未上 DocSpace，coder D 批次落线上 `docs/api-definition.md`。
@@ -24,8 +25,7 @@
  *     （服务端无法判断谁优先），故在 service 显式 400；`position` 缺省取文档首节。
  *   - **`contentOverride` 与 `sourceRefs` 正交**：覆盖正文不取消来源引用——来源仍进
  *     locator 与召回过滤（否则"用 override 绕过来源权限"就是一条逃逸路径）。
- *   - **更正 DTO 继承提名 DTO**（`CorrectMemoryDto extends NominateMemoryDto`）：
- *     新主张与普通提名的字段完全一致（逐态语义相同），复制一份 = 两处字段迟早分叉。
+ *   - 更正只复用普通主张字段，意图只在首次普通提名选择。更正和 retry 均不得指定 intent。
  *
  * [关联代码]
  *   - ../memory-formation.service.ts — 提名/重试的唯一消费方（装配/闸门/落库/续跑）
@@ -56,12 +56,15 @@ import {
   ValidateIf,
   IsBoolean,
 } from 'class-validator';
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import {
   MEMORY_FORMATION_STATES,
+  MEMORY_NOMINATION_INTENT,
+  MEMORY_NOMINATION_INTENTS,
   MEMORY_NOMINATION_STATUSES,
   MEMORY_SOURCE_REF_TYPES,
   type MemoryFormationState,
+  type MemoryNominationIntent,
   type MemoryNominationStatus,
   type MemorySourceRefType,
 } from '@agent-chamber/shared';
@@ -109,6 +112,17 @@ export class MemorySourceRefDto {
  * （**同一字节闸门**）。
  */
 export class NominateMemoryDto {
+  /** 省略即兼容旧提名。显式 null 或未知意图不得悄悄按 remember 处理。 */
+  @ApiPropertyOptional({
+    enum: MEMORY_NOMINATION_INTENTS,
+    description:
+      'Defaults to remember. Use preserve only for one author-written statement in contentOverride. ' +
+      'Its exact text is retained without summarization or truncation. Keep the original intent and text on replay.',
+  })
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsIn(MEMORY_NOMINATION_INTENTS)
+  intent?: MemoryNominationIntent;
+
   /** 记忆类别（受控短标签；首个落点 `ruling`；词表开放但受治理约束） */
   @ApiProperty({ description: 'Memory category (e.g. ruling)', maxLength: 64 })
   @IsString()
@@ -158,7 +172,10 @@ export class NominateMemoryDto {
 
   /** 整篇覆盖形成正文（≤8192 UTF-8 bytes，服务层闸门；不取消来源引用） */
   @ApiPropertyOptional({ description: 'Override the assembled content (≤8192 UTF-8 bytes)' })
-  @IsOptional()
+  @ValidateIf(
+    (dto: NominateMemoryDto, value) =>
+      dto.intent === MEMORY_NOMINATION_INTENT.PRESERVE || value !== undefined,
+  )
   @IsString()
   @MaxLength(8192)
   contentOverride?: string;
@@ -186,9 +203,9 @@ export class NominateMemoryDto {
 /**
  * 更正既有主张（`POST /memory/projects/:id/corrections`）。
  *
- * 字段与提名完全一致（新主张就是一次提名），另加"更正谁"的两个键。
+ * 意图固定 remember，Swagger 和 ValidationPipe 都不接受 intent。
  */
-export class CorrectMemoryDto extends NominateMemoryDto {
+export class CorrectMemoryDto extends OmitType(NominateMemoryDto, ['intent'] as const) {
   /** 被更正的**旧账本行 id**（服务端预检它 `status=active` 且已形成） */
   @ApiProperty({ description: 'Ledger id of the claim being corrected (must be active)' })
   @IsUUID()

@@ -55,7 +55,7 @@ import {
   Icon,
   IconButton,
   Input,
-  SectionTitle,
+  PageHeader,
   Skeleton,
   Tabs,
   Tag,
@@ -660,8 +660,8 @@ export default function SearchScene() {
             : allStatus;
 
   return (
-    <div className="min-w-0 space-y-5" data-testid="search-scene">
-      <SectionTitle title={tr('nav.search')} />
+    <div className="min-w-0 space-y-3" data-testid="search-scene">
+      <PageHeader title={tr('nav.search')} />
       <div>
         <Input
           ref={setSearchInput}

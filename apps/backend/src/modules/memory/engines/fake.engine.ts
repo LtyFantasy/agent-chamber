@@ -76,6 +76,7 @@
  * =============================================================================
  */
 import { createHash } from 'node:crypto';
+import { MEMORY_NOMINATION_INTENT } from '@agent-chamber/shared';
 import type { MemoryEngineName } from '../../../config/memory.config';
 import type {
   CorrectMemoryInput,
@@ -302,7 +303,12 @@ export class FakeEngine implements MemoryEngine {
     // ⚠️ memory id **含 workspace 维度**：`每项目独立 workspace`（方案 §1）意味着
     // "同内容"在两个 workspace 里是**两条**记忆。若只按 content 派生 id，跨 workspace 的
     // 同内容会互相顶掉记录（`memories` 表以 id 为键）——换绑/越界用例的隔离语义随之失真。
-    const memoryId = `mem_${sha256Hex16(`${target.workspaceId}:${input.content}`)}`;
+    // 与 Hub 的 candidate 一样隔离形成意图。旧 remember 保留既有确定性 ID。
+    const candidate =
+      input.intent === MEMORY_NOMINATION_INTENT.PRESERVE
+        ? JSON.stringify([target.workspaceId, input.intent, input.category, input.content])
+        : `${target.workspaceId}:${input.content}`;
+    const memoryId = `mem_${sha256Hex16(candidate)}`;
     const nominationId = `nom_${sha256Hex16(input.ledgerId)}`;
     const jobId = `job_${sha256Hex16(key)}`;
 

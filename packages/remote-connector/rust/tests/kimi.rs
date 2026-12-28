@@ -262,6 +262,11 @@ async fn metadata_history_paging_and_wal_revocation() -> Result<()> {
     assert_eq!(f.last()["installationId"], f.grant.view["installationId"]);
     assert_eq!(f.last()["capabilities"]["offline"], "catalog");
     assert!(f.messages().is_empty() && k.presence().is_empty());
+    let mut wake =
+        f.ticket(json!({"kind":"send","mode":"auto","text":"no launch","expectedTurnId":null}));
+    wake.command["idleWake"] = json!(true);
+    assert_eq!(k.execute(wake).await?["state"], "rejected");
+    assert!(f.messages().is_empty() && k.presence().is_empty());
     assert!(!db.with_extension("sqlite-shm").exists());
     f.run(&k, json!({"kind":"open"})).await?;
     let msgs = f.messages();
@@ -630,6 +635,73 @@ async fn smoke(f: &Arc<Fixture>, n: &mut Native, k: &Arc<dyn Adapter>) -> Result
 #[tokio::test]
 #[ignore = "needs isolated Desktop or Web installation"]
 async fn native_loopback() -> Result<()> {
+    isolated(false).await
+}
+
+#[tokio::test]
+#[ignore = "needs isolated Desktop or Web installation"]
+async fn native_idle_wake() -> Result<()> {
+    isolated(true).await
+}
+
+async fn idle_wake(f: &Arc<Fixture>, n: &mut Native, k: &Arc<dyn Adapter>) -> Result<()> {
+    let meta = n.rpc("start", &V::Null).await?;
+    let id = n.rpc("seed", &V::Null).await?["id"].clone();
+    k.discover().await?;
+    ensure!(
+        id.is_string()
+            && f.last()["nativeId"] == id
+            && f.last()["capabilities"]["send"] == false
+            && f.messages().is_empty()
+            && k.presence()
+                .iter()
+                .any(|p| p["nativeId"] == id && p["phase"] == "idle"),
+        "missing unopened KAP writer: {}",
+        f.last()
+    );
+    let a = json!({"kind":"send","expectedTurnId":null,"mode":"auto","text":"RH20-B"});
+    ensure!(
+        k.execute(f.ticket(a.clone())).await?["reason"] == "open_required",
+        "ordinary send opened a channel"
+    );
+    let mut wake = f.ticket(a);
+    wake.command["idleWake"] = json!(true);
+    let result = k.execute(wake).await?;
+    ensure!(
+        (result["state"] == "applied" && result["delivery"] == "newTurn")
+            || (result["state"] == "accepted" && result["delivery"] == "native"),
+        "wake failed {result}"
+    );
+    f.until("wake reply", |s| {
+        s["nativeId"] == id
+            && s["phase"] == "idle"
+            && f.messages()
+                .iter()
+                .any(|m| m["text"] == "OK-RH20-B" && m["status"] == "completed")
+    })
+    .await?;
+    ensure!(
+        n.rpc("history", &id).await?["items"][1][1] == "OK-RH20-B"
+            && n.rpc("trace", &id).await?["calls"]
+                == json!([["RH20-A"], ["RH20-A", "OK-RH20-A", "RH20-B"]]),
+        "lost context or duplicate prompt"
+    );
+    ensure!(
+        !f.store
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|k| k.starts_with("kimi.open.")),
+        "persisted Web open"
+    );
+    eprintln!(
+        "PASS Kimi {} idle wake {} / {}, native continuation once",
+        meta["version"], result["state"], result["delivery"]
+    );
+    Ok(())
+}
+
+async fn isolated(wake: bool) -> Result<()> {
     let mode = std::env::var("RH_KIMI_MODE")?;
     let harness = match mode.as_str() {
         "desktop" => "kimi-desktop",
@@ -639,7 +711,11 @@ async fn native_loopback() -> Result<()> {
     let f = Fixture::setup(harness, false)?;
     let mut n = Native::new(&f, &mode, Path::new(&std::env::var("RH_KIMI_BIN")?))?;
     let k = kimi::new(f.clone());
-    let result = smoke(&f, &mut n, &k).await;
+    let result = if wake {
+        idle_wake(&f, &mut n, &k).await
+    } else {
+        smoke(&f, &mut n, &k).await
+    };
     k.close().await;
     let quit = n.quit().await;
     result?;

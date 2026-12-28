@@ -41,6 +41,7 @@ import {
   assembleFormationContent,
   buildSourceLocator,
   extractContentExcerpt,
+  isPreservableContent,
   truncateUtf8Bytes,
   utf8ByteLength,
 } from './memory-content.assembler';
@@ -50,6 +51,47 @@ import {
   MEMORY_CONTENT_MAX_BYTES,
   MEMORY_EXCERPT_TRUNCATION_MARKER,
 } from './memory.constants';
+
+describe('preserve 单段原文', () => {
+  it('按 UTF-8 字节拒绝超限，保留合法多行、组合字符及 Go 不视为空白的 BOM', () => {
+    const exact = '🧭'.repeat(MEMORY_CONTENT_MAX_BYTES / 4);
+    expect(isPreservableContent(exact)).toBe(true);
+    expect(isPreservableContent(exact + 'x')).toBe(false);
+    expect(isPreservableContent('\uFEFF甲\r\n\t乙 e\u0301')).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    null,
+    '',
+    ' ',
+    ' 甲',
+    '甲\t',
+    '\u0085甲',
+    '甲\u3000',
+    '甲\ud800',
+    '\udfff乙',
+  ])('拒绝空缺、边缘空白和不完整 Unicode %j', (text) =>
+    expect(isPreservableContent(text)).toBe(false),
+  );
+
+  it('C0 只允许内部 TAB、LF、CR', () => {
+    for (let code = 0; code < 32; code++) {
+      expect(isPreservableContent(`甲${String.fromCharCode(code)}乙`)).toBe(
+        [9, 10, 13].includes(code),
+      );
+    }
+  });
+
+  it('摘要保留恰好像模板的正文，沿用码点展示上限', () => {
+    const prefix = '[ruling] 主体\n范围: 甲\n理由: 乙' + EXCERPT_AREA_PREFIX + '原文\r\n\t后文';
+    expect(extractContentExcerpt(prefix, 'preserve')).toBe(prefix);
+    const exact = '🧭'.repeat(MEMORY_CONTENT_EXCERPT_MAX_CHARS);
+    expect(extractContentExcerpt(exact + '尾', 'preserve')).toBe(
+      exact + MEMORY_EXCERPT_TRUNCATION_MARKER,
+    );
+  });
+});
 
 /** 造一个 doc 来源（带冻结版本锚） */
 function docRef(overrides: Partial<MemorySourceRef> = {}): MemorySourceRef {

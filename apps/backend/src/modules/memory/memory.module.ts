@@ -9,6 +9,7 @@
  * [代码职责]
  *   - `forFeature` 的实体清单（**漏一个 = 首个请求 500**，见 [关键不变量]）
  *   - 服务与控制器注册、引擎 provider 展开（**双 token**）、对外导出面
+ *   - 普通提名终态定时收取（只读 inspect，不属于启动恢复或 GET）
  *   - **Usage 两读面**（alpha.19）：`MemoryUsageService` + 进程内并发闸 + 路径级 no-store
  *     中间件（`configure()` 只挂在两条 usage GET 上）
  *   - 阶段二新增：`MemoryNominationHintProvider`（写路径"该提名了"提示；**必须 export**
@@ -46,7 +47,7 @@
  *     测试里走同一条路径（测试替身不绕过观测层）。`MEMORY_PROVISIONING`（二期自助开通）同
  *     纪律：未启用或缺 socket 路径即 `null`，create 的"全缺三键"分支据此退回现有 400。
  *   - **`ScheduleModule.forRoot()` 不在这里**：它已由 `attachment.module.ts` 全局注册一次；
- *     本模块只声明 `@Cron` 方法（`EngineHealthProbeService`）。重复 `forRoot` = 同一个探针 cron
+ *     本模块只声明探针和终态收取的 `@Cron` 方法。重复 `forRoot` = 同一个探针 cron
  *     被调度两次（单测看不出，生产表现为告警计数翻倍）。
  *   - **告警通道依赖单向且永久**：MemoryModule → NotificationsModule（`EngineHealthTracker`
  *     调 `NotifyOrchestrator.sendSystemAlert()`）。**notify 侧禁止依赖 memory 的任何 provider**
@@ -72,6 +73,7 @@
  *   - memory-access.service.ts — 权限内核（三处同源约束的唯一实现）
  *   - engine-health-tracker.service.ts — 引擎运行时健康状态机（告警置位/派发/心跳/快照）
  *   - engine-health-probe.service.ts — 120s 就绪探针（@Cron；调度器由 attachment.module 注册）
+ *   - memory-projection-collector.service.ts — 逐页只读 inspect 已受理的普通提名
  *   - ../notifications/notifications.module.ts — 告警推送端口（`NotifyOrchestrator` 已导出）
  *   - ../health/health.module.ts / health.controller.ts — `ENGINE_HEALTH_VIEW` 的消费方
  *   - ../../common/services/actor-profile.service.ts — 提名者归属名/删除标记的批量解析源
@@ -89,6 +91,7 @@
  */
 import { MemoryReformationExecution } from '../../database/entities/memory-reformation-execution.entity';
 import { MemoryReformationService } from './memory-reformation.service';
+import { MemoryProjectionCollector } from './memory-projection-collector.service';
 import {
   Logger,
   Module,
@@ -262,6 +265,8 @@ export const engineHealthViewProvider: Provider = {
     MemoryProjectService,
     MemoryFormationService,
     MemoryReformationService,
+    // 只在模块内调度；不经 Controller 或启动恢复触发。
+    MemoryProjectionCollector,
     MemoryRecallService,
     MemoryCorrectionService,
     // 引擎投影读面（hument alpha.5 四读面；与 recall 解耦的独立服务）

@@ -4,8 +4,8 @@
  * =============================================================================
  * [功能概念] Remote Harness 协作提醒
  * [代码职责] 核验原生发帖来源、单次派发和设备回执。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §3.2–4、§8.2、§12.15、§12.18、§12.30
- * [关键不变量] 只在原生调用证实来源后向锁定的原会话投递一次。帖子与回执、已读分别维护。
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §3.2–4、§8.2、§12.15、§12.18、§12.30、§12.39、§12.41
+ * [关键不变量] 按同一用户可用的原生地址或实时核验证据向锁定的会话投递一次。帖子与回执、已读分别维护。
  *   认领、下发及回执重验同一所有者。仅原设备当前租约可以补交回执，任一绑定失效后不得再更新。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -34,9 +34,11 @@ import {
 } from './remote-posts.service';
 
 import { exactAddressSql, liveOrigin, verifyOrigin } from './remote-addresses';
+import { pendingDirect } from './remote-direct';
 import { receiptOwnerScope } from './remote-collaboration.scope';
 
 type Pending = {
+  direct: boolean;
   explicit: boolean;
   target: string | null;
   scope: string | null;
@@ -131,7 +133,7 @@ export class RemoteDeliveryService implements OnModuleInit, OnModuleDestroy {
   private async sweep() {
     const pending = await this.store.transaction(async (tx) => {
       await tx.rows(`UPDATE remote_topic_deliveries SET
-        reason=CASE state WHEN 'pending_source' THEN 'unverified_source' WHEN 'claimed' THEN 'no_receipt' ELSE 'timeout' END,
+        direct_payload=NULL,reason=CASE state WHEN 'pending_source' THEN 'unverified_source' WHEN 'claimed' THEN 'no_receipt' ELSE 'timeout' END,
         state=CASE state WHEN 'pending_source' THEN 'skipped' WHEN 'claimed' THEN 'unknown' ELSE 'expired' END
         WHERE state IN ('pending_source','waiting','claimed') AND expires_at<=clock_timestamp()`);
       return tx.rows(
@@ -142,56 +144,7 @@ export class RemoteDeliveryService implements OnModuleInit, OnModuleDestroy {
     for (const row of pending) await this.attempt(row.id);
   }
 
-  /** Lock the exact policy and current membership through the WS write. No address lookup here. */
-  private async check(tx: RemoteTransaction, id: string, claimed: boolean) {
-    // Match owner/device update order before locking the delivery. Deleting a
-    // binding can update this row through an FK and retire the scope by trigger.
-    const devices = await tx.rows<{ id: string; owner: string }>(
-      `SELECT e.id,e.owner_user_id AS owner FROM remote_topic_deliveries d
-       JOIN remote_post_origins o ON o.message_id=d.message_id
-       LEFT JOIN remote_sessions src ON src.id=o.source_session_id
-       JOIN remote_endpoints e ON e.id IN (src.endpoint_id,d.endpoint_id)
-       WHERE d.id=$1 AND d.state=$2`,
-      [id, claimed ? 'claimed' : 'waiting'],
-    );
-    if (devices.length) {
-      await tx.rows('SELECT id FROM actors WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE', [
-        devices.map((d) => d.owner),
-      ]);
-      await tx.rows(
-        'SELECT id FROM remote_endpoints WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE',
-        [devices.map((d) => d.id)],
-      );
-    }
-    const [intent] = await tx.rows<Pending>(
-      `
-      SELECT d.id,d.explicit_target AS explicit,d.message_id AS message,m.topic_id AS topic,d.mode,d.binding_version AS version,
-        d.lease_id AS lease,d.runtime_id AS runtime,d.expected_turn AS turn,d.target_session_id AS target,d.target_scope AS scope,
-        d.expires_at<=clock_timestamp() AS expired,
-        d.unconfirmed_since<clock_timestamp()-interval '30 seconds' AS stale
-      FROM remote_topic_deliveries d JOIN messages m ON m.id=d.message_id
-      WHERE d.id=$1 AND d.state=$2 FOR UPDATE OF d SKIP LOCKED`,
-      [id, claimed ? 'claimed' : 'waiting'],
-    );
-    if (!intent) return;
-    const skip = async (reason: string) => {
-      await tx.rows(`UPDATE remote_topic_deliveries SET state='skipped',reason=$2 WHERE id=$1`, [
-        id,
-        reason,
-      ]);
-      return undefined;
-    };
-    if (intent.expired || intent.stale || !intent.target || (!intent.version && !intent.scope))
-      return skip('expired_or_revoked');
-    const source = await liveOrigin(tx, intent.message);
-    if (
-      !source ||
-      source.id === intent.target ||
-      !this.signals.online(source.endpoint, source.lease)
-    )
-      return skip('expired_or_revoked');
-    // Both phases recheck the original class of address. An FK nulled by
-    // revocation must never become an implicit grant for this same UUID.
+  private async topicTarget(tx: RemoteTransaction, intent: Pending) {
     const [target] = intent.scope
       ? await tx.rows<Destination>(
           exactAddressSql +
@@ -216,7 +169,7 @@ export class RemoteDeliveryService implements OnModuleInit, OnModuleDestroy {
         AND (m.reply_to_id IS NULL OR EXISTS(
           SELECT FROM messages original LEFT JOIN remote_post_origins parent ON parent.message_id=original.id
           WHERE original.id=m.reply_to_id AND original.topic_id=t.id AND original.deleted_at IS NULL AND
-            ($6 OR (parent.binding_version=b.version AND parent.verified_at IS NOT NULL AND original.sender_id=g.id
+            ($6 OR (parent.binding_version=b.version AND parent.source_session_id IS NOT NULL AND original.sender_id=g.id
               AND parent.source_session_id=s.id AND parent.source_runtime=s.runtime_id AND parent.source_lease=s.lease_id))
           FOR SHARE OF original))
         FOR SHARE OF e,s,b,p,g,reader,v,u,receiver,sender,h,t,m`,
@@ -229,9 +182,70 @@ export class RemoteDeliveryService implements OnModuleInit, OnModuleDestroy {
             intent.explicit,
           ],
         );
+    return target;
+  }
+
+  /** Lock the exact policy and current membership through the WS write. No address lookup here. */
+  private async check(tx: RemoteTransaction, id: string, claimed: boolean) {
+    // Match owner/device update order before locking the delivery. Deleting a
+    // binding can update this row through an FK and retire the scope by trigger.
+    const devices = await tx.rows<{ id: string; owner: string }>(
+      `SELECT e.id,e.owner_user_id AS owner FROM remote_topic_deliveries d
+       LEFT JOIN remote_post_origins o ON o.message_id=d.message_id
+       LEFT JOIN remote_direct_messages pm ON pm.id=d.direct_message_id
+       LEFT JOIN remote_sessions src ON src.id=COALESCE(o.source_session_id,pm.source_session_id)
+       JOIN remote_endpoints e ON e.id IN (src.endpoint_id,d.endpoint_id)
+       WHERE d.id=$1 AND d.state=$2`,
+      [id, claimed ? 'claimed' : 'waiting'],
+    );
+    if (devices.length) {
+      await tx.rows('SELECT id FROM actors WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE', [
+        devices.map((d) => d.owner),
+      ]);
+      await tx.rows(
+        'SELECT id FROM remote_endpoints WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE',
+        [devices.map((d) => d.id)],
+      );
+    }
+    const [intent] = await tx.rows<Pending>(
+      `
+      SELECT d.id,d.explicit_target AS explicit,d.direct_message_id IS NOT NULL AS direct,
+        COALESCE(d.message_id,d.direct_message_id) AS message,m.topic_id AS topic,d.mode,d.binding_version AS version,
+        d.lease_id AS lease,d.runtime_id AS runtime,d.expected_turn AS turn,d.target_session_id AS target,d.target_scope AS scope,
+        d.expires_at<=clock_timestamp() AS expired,
+        d.unconfirmed_since<clock_timestamp()-interval '30 seconds' AS stale
+      FROM remote_topic_deliveries d LEFT JOIN messages m ON m.id=d.message_id
+      WHERE d.id=$1 AND d.state=$2 FOR UPDATE OF d SKIP LOCKED`,
+      [id, claimed ? 'claimed' : 'waiting'],
+    );
+    if (!intent) return;
+    const skip = async (reason: string) => {
+      await tx.rows(
+        `UPDATE remote_topic_deliveries SET state='skipped',direct_payload=NULL,reason=$2 WHERE id=$1`,
+        [id, reason],
+      );
+      return undefined;
+    };
+    if (intent.expired || intent.stale || !intent.target || (!intent.version && !intent.scope))
+      return skip('expired_or_revoked');
+    const direct = intent.direct ? await pendingDirect(tx, intent.message) : undefined;
+    const source = intent.direct ? direct?.source : await liveOrigin(tx, intent.message);
+    if (
+      !source ||
+      source.sessionId === intent.target ||
+      !this.signals.online(source.endpoint, source.lease)
+    )
+      return skip('expired_or_revoked');
+    // Both phases recheck the original class of address. An FK nulled by
+    // revocation must never become an implicit grant for this same UUID.
+    const target = intent.direct ? direct?.target : await this.topicTarget(tx, intent);
     if (!target || !this.signals.supportsCollaboration(target.endpoint, intent.lease))
       return skip('unavailable');
-    const reason = eligible(target, intent.mode);
+    // An attached receiver always uses the original command. Recompute on
+    // both transactions so a stale capability never survives a lease change.
+    const idleWake =
+      !target.capabilities.send && this.signals.supportsIdleWake(target.endpoint, intent.lease);
+    const reason = eligible(target, intent.mode, idleWake);
     if (reason) return skip(reason);
     // A when_idle wait can cross the end of this turn, not an unrelated subsequent turn.
     if (
@@ -271,17 +285,19 @@ export class RemoteDeliveryService implements OnModuleInit, OnModuleDestroy {
       return true;
     }
     const { installationId, workspaceId, nativeId, runtimeId } = target;
+    // Legacy Connector clients check the fixed Topic payload byte-for-byte.
     const notification = { topicId: intent.topic, messageId: intent.message };
     const command: DeviceCommand = {
       commandId: id,
-      notification,
+      ...(direct ? {} : { notification }),
+      ...(idleWake && { idleWake: true as const }),
       target: { installationId, workspaceId, nativeId, runtimeId },
       action: {
         kind: 'send',
         mode:
           target.phase === ACTIVE && target.capabilities.busySend === 'steer' ? 'steer' : 'auto',
         expectedTurnId: target.turnId,
-        text: topicReminder(notification),
+        text: direct ? direct.text : topicReminder(notification),
       },
       expiresAt: new Date(Date.now() + 10000).toISOString(),
     };
@@ -307,6 +323,7 @@ export class RemoteDeliveryService implements OnModuleInit, OnModuleDestroy {
       // The same device can reconcile after reconnect, even though its lease ID changed.
       const [row] = await tx.rows<{ turn: string | null; state: string }>(
         `
+        WITH topic_receipt AS (
         SELECT d.expected_turn AS turn,d.state FROM remote_topic_deliveries d
         JOIN remote_post_origins o ON o.message_id=d.message_id
         JOIN messages m ON m.id=o.message_id
@@ -321,15 +338,28 @@ export class RemoteDeliveryService implements OnModuleInit, OnModuleDestroy {
               JOIN messages m ON m.id=o.message_id JOIN agents a ON a.id=m.sender_id AND a.owner_id=e.owner_user_id
             WHERE src.id=o.source_session_id AND src.scope_version=o.source_scope AND src.cleared_at IS NULL
               AND NOT src.scope_blocked AND e.revoked_at IS NULL FOR SHARE OF src,a))
-        FOR SHARE OF o FOR UPDATE OF d`,
-        [r.commandId, lease.endpointId],
+        FOR SHARE OF o FOR UPDATE OF d
+        ), direct_receipt AS (
+        SELECT d.expected_turn AS turn,d.state FROM remote_topic_deliveries d
+        JOIN remote_direct_messages pm ON pm.id=d.direct_message_id
+        JOIN agents a ON a.id=pm.sender_id AND a.owner_id=$3
+        JOIN remote_sessions src ON src.id=pm.source_session_id AND src.scope_version=pm.source_scope
+        JOIN remote_endpoints e ON e.id=src.endpoint_id AND e.owner_user_id=a.owner_id AND e.revoked_at IS NULL
+        JOIN remote_sessions dest ON dest.id=d.target_session_id AND dest.endpoint_id=d.endpoint_id
+        WHERE d.id=$1 AND d.endpoint_id=$2 AND d.target_owner_id=$3 AND dest.scope_version=d.target_scope
+          AND d.state IN ('claimed','accepted','queued','unknown')
+          AND src.cleared_at IS NULL AND dest.cleared_at IS NULL AND NOT src.scope_blocked AND NOT dest.scope_blocked
+        FOR SHARE OF pm,a,src,e,dest FOR UPDATE OF d
+        )
+        SELECT * FROM topic_receipt UNION ALL SELECT * FROM direct_receipt`,
+        [r.commandId, lease.endpointId, lease.ownerId],
       );
       if (!row) return;
       const state = deliveryOutcome(r, row.turn, row.state);
       if (row.state === 'queued' && state !== FAILED) return;
       if (row.state === 'accepted' && state === 'unknown') return;
       await tx.rows(
-        `UPDATE remote_topic_deliveries SET state=$2,delivery=$3,reason=NULL WHERE id=$1`,
+        `UPDATE remote_topic_deliveries SET state=$2,delivery=$3,reason=NULL,direct_payload=NULL WHERE id=$1`,
         [r.commandId, state, state === 'unknown' ? null : (r.delivery ?? null)],
       );
     });

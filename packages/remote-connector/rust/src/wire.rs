@@ -115,10 +115,21 @@ fn attachments(rows: &Value) -> bool {
 fn valid_name(a: &Value) -> bool {
     !matches!(a["name"].as_str().unwrap_or("").trim(), "" | "." | "..")
 }
+/// Mirrors deviceCommandSchema. This flag cannot authorize steering, uploads
+/// or a human confirmation for unknown native permissions.
+pub(crate) fn idle_wake_action(a: &Value) -> bool {
+    a["kind"] == "send"
+        && a["mode"] == "auto"
+        && a.get("expectedTurnId").is_some_and(Value::is_null)
+        && a.get("confirmUnknownAccess").is_none()
+        && a.get("attachments").is_none()
+}
+
 fn command(c: &Value) -> bool {
     let a = &c["action"];
     if (a["kind"] == "create") != c["target"].is_null()
         || (!a["historyPage"].is_null() && a["resume"] == true)
+        || (c["idleWake"] == true && !idle_wake_action(a))
     {
         return false;
     }

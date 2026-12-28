@@ -8,7 +8,10 @@ use codex_support::*;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value as V};
 use std::{
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::mpsc};
@@ -26,9 +29,16 @@ struct Rig {
     a: Arc<dyn Adapter>,
     events: mpsc::Sender<V>,
     calls: Arc<Mutex<Vec<V>>>,
+    loaded: Arc<AtomicBool>,
+    on_resume: Arc<Mutex<Vec<V>>>,
 }
 impl Rig {
     async fn new(active: bool, known: bool) -> Self {
+        let rig = Self::detached(active, known).await;
+        assert_eq!(rig.run(json!({"kind":"open"})).await["state"], "applied");
+        rig
+    }
+    async fn detached(active: bool, known: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let mut fixture = Fixture::new(tmp.path());
         fixture.desktop = true;
@@ -41,6 +51,10 @@ impl Rig {
         });
         let calls = Arc::new(Mutex::new(vec![]));
         let trace = calls.clone();
+        let loaded = Arc::new(AtomicBool::new(true));
+        let live = loaded.clone();
+        let on_resume = Arc::new(Mutex::new(Vec::new()));
+        let inject = on_resume.clone();
         let (events, mut rx) = mpsc::channel::<V>(64);
         let host = f.clone();
         tokio::spawn(async move {
@@ -80,6 +94,9 @@ impl Rig {
                     Some("model/list") => {
                         json!({"data":[{"model":"fixture","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},{"model":"hidden","hidden":true}]})
                     }
+                    Some("thread/loaded/list") if !live.load(Ordering::SeqCst) => {
+                        json!({"data":["foreign"]})
+                    }
                     Some("thread/loaded/list") => json!({"data":["thread","foreign"]}),
                     Some("thread/list") => {
                         json!({"data":[thread,{"id":"child","parentThreadId":"thread","cwd":host.grant.cwd,"preview":"SECRET"},{"id":"foreign","cwd":host.home}]})
@@ -90,6 +107,9 @@ impl Rig {
                         json!({"thread":thread})
                     }
                     Some("thread/resume") => {
+                        assert_eq!(p["threadId"], "thread");
+                        assert!(p.get("sandbox").is_none() && p.get("approvalPolicy").is_none());
+                        out.append(&mut inject.lock().unwrap());
                         assert_eq!(p["excludeTurns"], true);
                         assert_eq!(p["initialTurnsPage"]["limit"], 8);
                         assert_eq!(p["initialTurnsPage"]["itemsView"], "notLoaded");
@@ -173,14 +193,28 @@ impl Rig {
         a.discover().await.unwrap();
         assert_eq!(f.updates.lock().unwrap().len(), 1);
         assert_eq!(f.latest()["capabilities"]["send"], false);
-        assert_eq!(f.run(&a, json!({"kind":"open"})).await["state"], "applied");
         Self {
+            loaded,
+            on_resume,
             _tmp: tmp,
             f,
             a,
             events,
             calls,
         }
+    }
+    fn count(&self, method: &str) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c["method"] == method)
+            .count()
+    }
+    async fn wake(&self) -> V {
+        let mut t = ticket(self.f.target(), send("hello"));
+        t.command["idleWake"] = json!(true);
+        self.a.execute(t).await.unwrap()
     }
     async fn event(&self, method: &str, mut params: V) {
         if params.get("threadId").is_none() {
@@ -348,6 +382,65 @@ async fn media_and_deferred_output_and_controls() {
     assert!(last["params"].get("approvalPolicy").is_none());
     rig.a.close().await;
 }
+#[tokio::test]
+async fn first_wake_attaches_only_for_this_connection() {
+    let rig = Rig::detached(false, true).await;
+    assert_eq!(rig.run(send("ordinary")).await["reason"], "open_required");
+    assert_eq!(rig.count("thread/resume"), 0);
+    assert_eq!(rig.wake().await["delivery"], "newTurn");
+    assert_eq!(rig.count("thread/resume"), 1);
+    assert_eq!(rig.count("turn/start"), 1);
+    // Rediscover the same native ID after the subscription closes.
+    rig.event("thread/closed", json!({})).await;
+    rig.f.wait("closed", |s| s["phase"] == "unloaded").await;
+    rig.a.discover().await.unwrap();
+    assert_eq!(rig.count("thread/resume"), 1);
+    assert_eq!(rig.f.latest()["capabilities"]["send"], false);
+
+    // A subsequent explicit Web open while attached must preserve normal reconnects.
+    assert_eq!(rig.wake().await["delivery"], "newTurn");
+    assert_eq!(rig.run(json!({"kind":"open"})).await["state"], "applied");
+    assert_eq!(rig.count("thread/resume"), 2);
+    rig.event("thread/closed", json!({})).await;
+    rig.f.wait("closed", |s| s["phase"] == "unloaded").await;
+    rig.a.discover().await.unwrap();
+    assert_eq!(rig.count("thread/resume"), 3);
+    assert_eq!(rig.count("turn/start"), 2);
+    rig.a.close().await;
+}
+
+#[tokio::test]
+async fn first_wake_never_resumes_closed_or_busy_threads_or_overrides_access() {
+    for active in [true, false] {
+        let rig = Rig::detached(active, true).await;
+        // Keep thread/read idle in the second case, but drop this ID from loaded/list.
+        rig.loaded.store(active, Ordering::SeqCst);
+        assert_eq!(rig.wake().await["state"], "rejected");
+        assert_eq!(rig.count("thread/resume"), 0);
+        assert_eq!(rig.count("turn/start"), 0);
+        rig.a.close().await;
+    }
+    let rig = Rig::detached(false, false).await;
+    assert_eq!(rig.wake().await["reason"], "access_confirmation_required");
+    assert_eq!(rig.count("thread/resume"), 1);
+    assert_eq!(rig.count("turn/start"), 0);
+    rig.a.close().await;
+}
+
+#[tokio::test]
+async fn a_turn_during_resume_invalidates_the_original_idle_sample() {
+    let rig = Rig::detached(false, true).await;
+    rig.on_resume.lock().unwrap().extend([
+        json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"intervening"}}}),
+        json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"intervening","status":"completed"}}}),
+    ]);
+    assert_eq!(rig.wake().await["state"], "rejected");
+    assert_eq!(rig.f.latest()["phase"], "idle");
+    assert_eq!(rig.count("turn/start"), 0);
+    assert_eq!(rig.count("turn/steer"), 0);
+    rig.a.close().await;
+}
+
 #[tokio::test]
 async fn stale_grants_notifications_and_confirmation() {
     let rig = Rig::new(false, false).await;

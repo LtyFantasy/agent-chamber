@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 专用 PG 事务与端点授权锁。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.34、§12.37
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.34、§12.37、§12.42
  * [关键不变量] 数据库日志不得包含正文；所有设备写入和控制派发都在同一端点行上串行化。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -26,11 +26,12 @@ import {
 import { DataSource } from 'typeorm';
 import { createHash } from 'node:crypto';
 import { initialDiscovery } from './remote-discovery';
-import type {
-  AuthorizationPreview,
-  ConnectorChannel,
-  ConnectorReport,
-  RemoteWorkspace,
+import {
+  initialCollaboration,
+  type AuthorizationPreview,
+  type ConnectorChannel,
+  type ConnectorReport,
+  type RemoteWorkspace,
 } from '@agent-chamber/remote-protocol';
 
 /** Random pairing and device secrets never go to pg or the ORM in plaintext. */
@@ -81,17 +82,19 @@ export class RemoteTransaction {
     ownerId: string,
     name: string,
     token: string,
-    approved?: RemoteWorkspace[],
+    approved: RemoteWorkspace[],
     discovery?: AuthorizationPreview['discovery'] | null,
+    enableCollaboration = true,
   ): Promise<string> {
     const [endpoint] = await this.rows(
-      `INSERT INTO remote_endpoints(owner_user_id,name,workspaces,approved_workspaces,discovery)
-        VALUES ($1,$2,COALESCE($3::jsonb,'[]'::jsonb),$3,$4) RETURNING id`,
+      `INSERT INTO remote_endpoints(owner_user_id,name,workspaces,approved_workspaces,discovery,collaboration)
+        VALUES ($1,$2,$3::jsonb,$3,$4,$5) RETURNING id`,
       [
         ownerId,
         name,
-        approved ? JSON.stringify(approved) : null,
+        JSON.stringify(approved),
         discovery ? initialDiscovery([], discovery) : null,
+        initialCollaboration(enableCollaboration),
       ],
     );
     await this.issueCredential(endpoint.id, token);

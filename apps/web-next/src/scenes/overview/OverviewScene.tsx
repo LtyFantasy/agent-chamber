@@ -28,7 +28,7 @@
 import { uiText } from '../../i18n/format';
 import { useUiText } from '../../i18n/client';
 import { LOGIN_PATH } from '@agent-chamber/shared';
-import { ErrorState, Loading, Panel, SectionTitle, Skeleton } from '../../ui';
+import { ErrorState, Loading, Panel, PageHeader, Skeleton } from '../../ui';
 import { MessageTrendPanel } from './MessageTrendPanel';
 import { usePlatformData } from '../../lib/use-platform-data';
 import {
@@ -70,8 +70,8 @@ export default function OverviewScene() {
   const ready = state.status === 'ready';
 
   return (
-    <div className="flex flex-col gap-6">
-      <SectionTitle
+    <div className="flex flex-col gap-3">
+      <PageHeader
         title={sceneTitle()}
         right={ready ? <SnapshotStamp snapshot={state.snapshot} /> : undefined}
       />

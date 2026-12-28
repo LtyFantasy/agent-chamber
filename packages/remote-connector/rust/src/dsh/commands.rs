@@ -476,6 +476,18 @@ impl Core {
             self.remember(&pipe, sid, t, Some(s(t.target(), "runtimeId")))?;
             return Ok(t.receipt("applied"));
         }
+        // Follow only the advertised writer. Unlike resume/create, this is a
+        // passive subscription and never records a manual reopen preference.
+        let wake = if t.idle_wake() {
+            let Some(writer) = self.state().entries.get(sid).and_then(Entry::idle_writer) else {
+                return Ok(t.reject("stale_target"));
+            };
+            self.open(&pipe, sid, Some(writer.created), None, Some(t))
+                .await?;
+            Some(writer)
+        } else {
+            None
+        };
         let (stream, mut args, revision) = {
             let state = self.state();
             let e = state.entries.get(sid).context("detached")?;
@@ -630,7 +642,13 @@ impl Core {
                     return Ok(t.reject("stale_turn"));
                 }
                 *submitted = true;
-                let ack = pipe.call(kind, args, attached).await?;
+                let method = if let Some(writer) = wake {
+                    args["wakeCursor"] = json!(writer.cursor);
+                    "wake"
+                } else {
+                    kind
+                };
+                let ack = pipe.call(method, args, attached).await?;
                 ensure!(ack["accepted"] == true, "native receipt missing");
                 let mut receipt = t.receipt("accepted");
                 if kind == "send" {

@@ -52,7 +52,7 @@ import {
   ErrorState,
   IconButton,
   Modal,
-  SectionTitle,
+  PageHeader,
   Skeleton,
   useToast,
 } from '../../ui';
@@ -89,7 +89,7 @@ interface PendingExit {
   cancel?: () => void;
 }
 
-/** Narrow reading header: the space becomes a breadcrumb, its actions collapse into one 44px toolbar. */
+/** Narrow readers keep the space link and path above the document, with touch-sized actions. */
 function CompactSpaceHeader({
   space,
   query,
@@ -119,37 +119,35 @@ function CompactSpaceHeader({
 }) {
   const tr = useUiText();
   return (
-    <div className="panel brackets flex min-w-0 items-center gap-0.5 py-2 pl-0.5 pr-1.5">
-      <PageBack href={backHref} label={backLabel} className="border-0 bg-transparent" />
-      <div className="min-w-0 flex-1">
-        <h1 className="min-w-0 truncate font-display text-subtitle font-light text-ink">
-          <Link
-            href={docSpaceHref(space.id, query)}
-            scroll={false}
-            title={space.name}
-            className="hover:text-teal-d"
-          >
-            {space.name}
-          </Link>
-        </h1>
-        <p className="truncate text-caption text-ink2" title={activeDoc?.path ?? space.slug}>
-          {activeDoc?.path || space.slug}
-        </p>
-      </div>
-      <div className="flex shrink-0 items-center gap-0.5">
-        {canWrite && (
-          <IconButton name="plus" aria-label={tr('docs.newDocument')} onClick={onCreate} />
-        )}
-        <IconButton name="folder" aria-label={tr('docs.directory')} onClick={onDirectory} />
-        {reading && activeDoc && (
-          <IconButton name="list" aria-label={tr('docs.documentInfo')} onClick={onInformation} />
-        )}
-        {space.description && (
-          <IconButton name="info" aria-label={tr('docs.spaceDescription')} onClick={onLegend} />
-        )}
-        <IconButton name="menu" aria-label={tr('docs.spaceActions')} onClick={onActions} />
-      </div>
-    </div>
+    <PageHeader
+      left={<PageBack href={backHref} label={backLabel} />}
+      title={
+        <Link
+          href={docSpaceHref(space.id, query)}
+          scroll={false}
+          title={space.name}
+          className="hover:text-teal-d"
+        >
+          {space.name}
+        </Link>
+      }
+      description={activeDoc?.path || space.slug}
+      right={
+        <>
+          {canWrite && (
+            <IconButton name="plus" aria-label={tr('docs.newDocument')} onClick={onCreate} />
+          )}
+          <IconButton name="folder" aria-label={tr('docs.directory')} onClick={onDirectory} />
+          {reading && activeDoc && (
+            <IconButton name="list" aria-label={tr('docs.documentInfo')} onClick={onInformation} />
+          )}
+          {space.description && (
+            <IconButton name="info" aria-label={tr('docs.spaceDescription')} onClick={onLegend} />
+          )}
+          <IconButton name="menu" aria-label={tr('docs.spaceActions')} onClick={onActions} />
+        </>
+      }
+    />
   );
 }
 
@@ -512,7 +510,7 @@ function SpaceWorkspace({
   }
 
   return (
-    <div className="min-w-0 space-y-3 sm:space-y-4">
+    <div className="min-w-0 space-y-3">
       {compactHeader ? (
         <CompactSpaceHeader
           space={space}
@@ -529,29 +527,25 @@ function SpaceWorkspace({
           onActions={() => setActionsOpen(true)}
         />
       ) : (
-        <div className="flex items-start gap-3">
-          <PageBack href={backHref} label={backLabel} className="mt-1" />
-          <div className="min-w-0 flex-1">
-            <SectionTitle
-              title={space.name}
-              sub={space.slug}
-              right={
-                <SpaceToolbar
-                  space={space}
-                  canWrite={canWrite}
-                  isOwnerLike={isOwnerLike}
-                  showDirectory={!wideDirectory}
-                  showInformation={Boolean(selected) && !wideInformation && !editing}
-                  onCreate={create}
-                  onLegend={() => setLegendOpen(true)}
-                  onDirectory={() => setDirectoryOpen(true)}
-                  onInformation={() => setInformationOpen(true)}
-                  onOpen={(panel) => setAdminPanel(panel)}
-                />
-              }
+        <PageHeader
+          left={<PageBack href={backHref} label={backLabel} />}
+          title={space.name}
+          description={space.slug}
+          right={
+            <SpaceToolbar
+              space={space}
+              canWrite={canWrite}
+              isOwnerLike={isOwnerLike}
+              showDirectory={!wideDirectory}
+              showInformation={Boolean(selected) && !wideInformation && !editing}
+              onCreate={create}
+              onLegend={() => setLegendOpen(true)}
+              onDirectory={() => setDirectoryOpen(true)}
+              onInformation={() => setInformationOpen(true)}
+              onOpen={(panel) => setAdminPanel(panel)}
             />
-          </div>
-        </div>
+          }
+        />
       )}
       {ownerRead.state.status === 'error' && (
         <div

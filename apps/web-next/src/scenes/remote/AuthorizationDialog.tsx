@@ -3,10 +3,11 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念] 远程设备授权
- * [代码职责] 登录后的链接和六位码预览、人工决定、过期与终端确认提示。
- * [权威文档] DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.9、§12.18、RH-25
+ * [代码职责] 登录后的链接和六位码预览、人工决定、终端确认与领取后的可选协作入口。
+ * [权威文档] DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.9、§12.18、RH-25、§12.40、§12.42
  * [关键不变量] 打开链接只预览。决定绑定预览请求和原始入口，不从短码补造链接。
  * 身份匹配仅可恢复原设备，同名需本人明确选择。只恢复本人复核的离线目标与版本。
+ * 协作选择随审批提交，领取后才生效。管理入口只认领取回执及随后刷新的本人设备目录。
  * [关联代码] RemoteScene 按账号卸载，remote-api 校验响应，tests/remote.test.tsx 验证。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -17,18 +18,20 @@
  */
 import { uiLocale, uiText } from '../../i18n/format';
 import { useUiText } from '../../i18n/client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   discoveryHarnesses,
+  MAX_COLLABORATION_MESSAGES,
   sameDeviceName,
   type AuthorizationDecision,
   type AuthorizationPreview,
+  type RemoteEndpoint,
   type ReplacementTarget,
 } from '@agent-chamber/remote-protocol';
 import { useAuth } from '../../components/auth/AuthProvider';
 import { HttpError } from '../../lib/http';
 import type { RemoteApi } from '../../lib/remote-api';
-import { Button, Loading, Modal } from '../../ui';
+import { Button, Icon, Loading, Modal } from '../../ui';
 import { time } from './SessionInfo';
 import { clientId, clientName, clientNames } from './DiscoveryEditor';
 
@@ -37,6 +40,9 @@ interface Props {
   lookup: Parameters<RemoteApi['previewAuthorization']>[0];
   close: () => void;
   pair: () => void;
+  refresh: () => number;
+  pairedDevice: (id: string, after: number) => RemoteEndpoint | undefined;
+  configure: (id: string) => void;
 }
 
 /** 同名另建必须是独立选择，不能从没有选中恢复目标推断。 */
@@ -49,9 +55,12 @@ type Phase =
   | {
       kind: 'done';
       result: AuthorizationDecision;
+      enableCollaboration: boolean;
       dsh: boolean;
       claude: boolean;
-      replacing: boolean;
+      requestId: string;
+      expiresAt: string;
+      replaceId?: string;
     };
 
 const expired: Phase = {
@@ -91,10 +100,20 @@ function problem(error: unknown, deciding = false): Phase {
   }
 }
 
-export function AuthorizationDialog({ api, lookup, close, pair }: Props) {
+export function AuthorizationDialog({
+  api,
+  lookup,
+  close,
+  pair,
+  refresh,
+  pairedDevice,
+  configure,
+}: Props) {
   const tr = useUiText();
   const { user, recoveryError } = useAuth();
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+  const claim = usePairingClaim(phase, api, refresh);
+  const device = claim && !recoveryError && pairedDevice(claim.id, claim.after);
   const [attempt, setAttempt] = useState(0);
   const [pending, setPending] = useState<'approve' | 'deny'>();
   const operation = useRef<AbortController | null>(null);
@@ -144,7 +163,11 @@ export function AuthorizationDialog({ api, lookup, close, pair }: Props) {
     setAttempt((n) => n + 1);
   }
 
-  async function decide(choice: PairingChoice | 'deny', confirmScopeChange = false) {
+  async function decide(
+    choice: PairingChoice | 'deny',
+    enableCollaboration = false,
+    confirmScopeChange = false,
+  ) {
     if (!preview || operation.current || !user || recoveryError) return;
     if (Date.parse(preview.expiresAt) <= Date.now()) {
       setPhase(expired);
@@ -173,6 +196,7 @@ export function AuthorizationDialog({ api, lookup, close, pair }: Props) {
         {
           requestId: preview.requestId,
           decision,
+          ...(decision === 'approve' && { enableCollaboration }),
           ...(choice === 'another' && { createAnother: true as const }),
           ...(target && {
             replace: {
@@ -189,7 +213,16 @@ export function AuthorizationDialog({ api, lookup, close, pair }: Props) {
         const dsh =
           clients?.includes('deepseek-harness') ??
           preview.workspaces.some((w) => clientId(w.harness) === 'deepseek-harness');
-        setPhase({ kind: 'done', result, dsh, claude, replacing: !!target });
+        setPhase({
+          kind: 'done',
+          result,
+          enableCollaboration,
+          dsh,
+          claude,
+          requestId: preview.requestId,
+          expiresAt: preview.expiresAt,
+          replaceId: target?.endpointId,
+        });
       }
     } catch (error) {
       if (!controller.signal.aborted) setPhase(problem(error, true));
@@ -278,8 +311,9 @@ export function AuthorizationDialog({ api, lookup, close, pair }: Props) {
     );
   }
 
+  const title = device ? tr('remote.pairingComplete') : tr('remote.confirmDeviceAccess');
   return (
-    <Modal open title={tr('remote.confirmDeviceAccess')} onClose={dismiss}>
+    <Modal open title={title} onClose={dismiss}>
       <div className="space-y-4 text-body-small text-ink2 [overflow-wrap:anywhere]">
         {phase.kind === 'loading' && <Loading label={tr('remote.loadingPairing')} />}
         {phase.kind === 'error' && (
@@ -297,14 +331,26 @@ export function AuthorizationDialog({ api, lookup, close, pair }: Props) {
         )}
         {phase.kind === 'done' && (
           <>
-            <p role="status" className="text-body text-ink">
-              {phase.result.status === 'denied'
-                ? tr('remote.pairingDeclined')
-                : phase.result.confirmOnDevice
-                  ? tr('remote.confirmAccountInTerminal', { value: user?.id.slice(0, 8) })
-                  : tr('remote.waitForPairing')}
-            </p>
-            {phase.replacing && <p>{tr('remote.restoreSuspendsCollaboration')}</p>}
+            <div role="status" className="text-body text-ink">
+              {phase.result.status === 'denied' ? (
+                tr('remote.pairingDeclined')
+              ) : device ? (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <Icon name="check" size={18} className="text-teal-d" />
+                  <span className="sr-only">{tr('remote.pairingComplete')}</span>
+                  <bdi className="min-w-0 font-medium">{device.name}</bdi>
+                  <span className="mono whitespace-nowrap text-teal-d">
+                    #{device.id.slice(0, 8)}
+                  </span>
+                </div>
+              ) : !claim && phase.result.confirmOnDevice ? (
+                tr('remote.confirmAccountInTerminal', { value: user?.id.slice(0, 8) })
+              ) : claim === undefined ? (
+                tr('remote.waitForPairing')
+              ) : (
+                tr('remote.pairingCheckDevices')
+              )}
+            </div>
             {phase.result.status === 'approved' && phase.dsh && (
               <p>
                 {tr('remote.desktopFirst')} <code>dsh web</code> {tr('remote.restartWebService')}
@@ -316,14 +362,76 @@ export function AuthorizationDialog({ api, lookup, close, pair }: Props) {
                 {tr('remote.joinOpenTerminal')}
               </p>
             )}
-            <Button variant="primary" onClick={close}>
-              {tr('common.finish')}
-            </Button>
+            {device && (
+              <p>
+                {phase.enableCollaboration
+                  ? tr('remote.pairingCollaborationHint')
+                  : tr('remote.pairingCollaborationOff')}
+              </p>
+            )}
+            <div className="grid gap-3 sm:flex sm:flex-wrap">
+              <Button variant="primary" onClick={close}>
+                {tr('common.finish')}
+              </Button>
+              {device && (
+                <Button onClick={() => configure(device.id)}>
+                  <span className="max-sm:normal-case max-sm:tracking-normal">
+                    {tr('remote.configureCollaboration')}
+                  </span>
+                </Button>
+              )}
+            </div>
           </>
         )}
       </div>
     </Modal>
   );
+}
+
+/** 与 Connector 的领取检查同频，上一笔结束后再发起下一笔。 */
+const claimPollMs = 3_000;
+
+/** undefined 等待领取，null 无法核实。恢复时设备可能早在批准前就出现在目录中。 */
+function usePairingClaim(phase: Phase, api: RemoteApi, refresh: Props['refresh']) {
+  const [claim, setClaim] = useState<{ id: string; after: number } | null>();
+  useEffect(() => {
+    if (phase.kind !== 'done' || phase.result.status !== 'approved') return;
+    const { requestId, expiresAt, replaceId } = phase;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let retry: ReturnType<typeof setTimeout>;
+    const deadline = Date.parse(expiresAt);
+    function stop() {
+      controller.abort();
+      clearTimeout(retry);
+      clearTimeout(expiry);
+    }
+    function unavailable() {
+      stop();
+      setClaim(null);
+    }
+    const expiry = setTimeout(unavailable, deadline - Date.now());
+    async function check() {
+      if (Date.now() >= deadline) return unavailable();
+      try {
+        const status = await api.authorizationStatus(requestId, signal);
+        if (signal.aborted) return;
+        if (Date.now() >= deadline) return unavailable();
+        if (status.status === 'approved') {
+          retry = setTimeout(check, claimPollMs);
+          return;
+        }
+        if (replaceId && status.endpointId !== replaceId) return unavailable();
+        stop();
+        setClaim({ id: status.endpointId, after: refresh() });
+      } catch {
+        if (!signal.aborted) unavailable();
+      }
+    }
+    void check();
+    return stop;
+  }, [api, phase, refresh]);
+  return claim;
 }
 
 function TargetInfo({ target }: { target: ReplacementTarget }) {
@@ -365,7 +473,11 @@ function ApprovalSteps({
   preview: AuthorizationPreview;
   pending?: 'approve' | 'deny';
   disabled: boolean;
-  decide: (choice: PairingChoice | 'deny', confirmScopeChange?: boolean) => void;
+  decide: (
+    choice: PairingChoice | 'deny',
+    enableCollaboration?: boolean,
+    confirmScopeChange?: boolean,
+  ) => void;
   refresh: () => void;
   summary: React.ReactNode;
 }) {
@@ -377,6 +489,26 @@ function ApprovalSteps({
   const [choice, setChoice] = useState<ReplacementTarget | 'another'>();
   const [review, setReview] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [enableCollaboration, setEnableCollaboration] = useState(true);
+  const hintId = useId();
+  const collaboration = (
+    <div className="border-l-2 border-teal pl-3">
+      <label className="flex min-h-11 cursor-pointer items-center gap-3 font-medium text-ink">
+        <input
+          type="checkbox"
+          className="accent-teal shrink-0"
+          checked={enableCollaboration}
+          disabled={disabled}
+          aria-describedby={hintId}
+          onChange={(e) => setEnableCollaboration(e.target.checked)}
+        />
+        {tr('remote.enableCollaboration')}
+      </label>
+      <p id={hintId} className="text-label text-mute-strong">
+        {tr('remote.pairingCollaborationScope', { value: MAX_COLLABORATION_MESSAGES })}
+      </p>
+    </div>
+  );
   const cancel = () => {
     if (pending) return;
     setReview(false);
@@ -436,6 +568,7 @@ function ApprovalSteps({
               {tr('remote.consentToReplaceScope')}
             </label>
           )}
+          {!selected.online && collaboration}
           <div className="flex flex-wrap justify-end gap-3">
             {matched ? (
               deny
@@ -448,7 +581,7 @@ function ApprovalSteps({
               variant="primary"
               disabled={disabled || selected.online || (selected.restricted && !confirmed)}
               loading={pending === 'approve'}
-              onClick={() => decide(selected, confirmed)}
+              onClick={() => decide(selected, enableCollaboration, confirmed)}
             >
               {tr('remote.restoreAndAuthorize')}
             </Button>
@@ -529,6 +662,7 @@ function ApprovalSteps({
             )}
           </fieldset>
         )}
+        {((!sameName && !showOthers) || choice === 'another') && collaboration}
         <div className="flex flex-wrap justify-end gap-3">
           {deny}
           {!sameName && !showOthers ? (
@@ -536,7 +670,7 @@ function ApprovalSteps({
               variant="primary"
               disabled={disabled}
               loading={pending === 'approve'}
-              onClick={() => decide('new')}
+              onClick={() => decide('new', enableCollaboration)}
             >
               {tr('remote.grantAccess')}
             </Button>
@@ -545,7 +679,7 @@ function ApprovalSteps({
               variant="primary"
               disabled={disabled}
               loading={pending === 'approve'}
-              onClick={() => decide('another')}
+              onClick={() => decide('another', enableCollaboration)}
             >
               {tr('remote.addAndGrant')}
             </Button>

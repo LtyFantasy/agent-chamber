@@ -222,12 +222,7 @@ async fn concurrent_login_and_start_join_an_authenticated_handover() -> Result<(
     let installation = installation_id(dir)?;
     let mut d = Device::prepare(&site.origin, &[], &[], Codex::Auto)?;
     d.web = format!("http://{}", site.listener.local_addr()?);
-    Enrollment::open(dir, &site.origin, false, false)?.commit(
-        dir,
-        &mut d,
-        &site.endpoint,
-        "test",
-    )?;
+    Enrollment::open(dir, &site.origin, false)?.commit(dir, &mut d, &site.endpoint, "test")?;
     ensure!(manager::start(dir, Some(&id())).await.is_err());
     // A trial manager temporarily has no worker, and must be allowed to
     // reacquire launch.lock. Neither caller may roll back or spawn over it.

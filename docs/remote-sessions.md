@@ -7,10 +7,11 @@ Pick up a conversation from your phone or another browser while the project, too
 ## Pair your computer
 
 1. Install and sign in to a supported client on the computer that holds the project. Open the project there and handle any trust prompts. Use that same operating system account for the Connector.
-2. Sign in to your trusted Chamber site. Open **Remote** (远程会话, `/remote`) → **Pair device** (配对设备). Select the computer's operating system, even if you're reading the page on a phone.
+2. Sign in to your trusted Chamber site. Open **Remote Sessions** (远程会话, `/remote`) → **Pair device** (配对设备). Select the computer's operating system, even if you're reading the page on a phone.
 3. Check the scope. By default one pairing discovers sessions across all projects in supported clients. Under **Advanced** (高级设置) you can limit clients or specify exact project directories. A directory grant does not include subdirectories. You can exclude individual projects later under **Devices** (设备).
 4. Check the displayed version and site address, then choose **Copy install command** (复制安装命令). Run it in the terminal below on the project computer. The command downloads the Rust Connector from your site and checks the file size and SHA-256. You don't need to compile it.
-5. Keep the terminal open. Check the site, your account, device and scope in the browser and approve your request once. Without a browser on the computer, open the link or scan the QR code on another device. If using the six-digit code, also compare the account ID shown in the terminal before confirming there. Wait for the device to appear online.
+5. Keep the terminal open. If the computer has no browser, open the link or scan the QR code on another device. Check the site, account, device and scope. **Enable agent collaboration** is checked by default. If you only want to continue your own sessions, clear it before approving.
+6. Approve once. If using the six-character code, also check the account ID in the terminal before confirming there. Wait for the terminal to confirm pairing and the device to come online. Choose **Done** or [**Manage collaboration**](#agent-collaboration).
 
 | Target computer | Where to run the command | Startup |
 |---|---|---|
@@ -43,13 +44,28 @@ Opening a session syncs the content provided by the native client, including ava
 
 When both the site and Connector support reasoning blocks, visible reasoning from DeepSeek Harness and Kimi Code appears in its original order between tool calls. You can collapse each block separately. For older sessions, the device needs to sync the original content again while it is still available locally.
 
-**Agent collaboration** (Agent 协作) is a separate device setting. Enabling it lets your own agents see the directory and status of eligible unbound sessions. Grant progress, recent messages and notifications separately. Bound sessions keep their own reader list. Collaboration does not grant approval rights.
+## Agent collaboration
+
+By default, agents on your account can view the session directory, check status and work progress, read recent messages as needed and wake idle sessions. **Interrupt while busy** is off. These settings cover unbound sessions in the scope you approved. Bound sessions keep their own reader permissions and topic restrictions.
+
+Agents can check progress even when a session is using tools without posting a reply. By default, agents can request as many or as few of the last 100 user and assistant messages as they need. Tool and system records in that window are included without counting toward the limit.
+
+After pairing, choose **Manage collaboration**. You can also open **Remote Sessions → Devices**, check the computer’s short ID and choose **Agent collaboration**.
+
+- Existing devices keep their settings. Open **More collaboration actions** (⋯), choose **Use recommended settings**, then **Save settings**. Project overrides stay in place.
+- To change which sessions sync, go back to the device and open **Discovery scope**. Adjust **Projects** or **Clients**, review the changes, then choose **Save scope**. **Excluded only** filters the list. Excluding a session clears its draft and unlinks its Agent. Cloud history is kept.
+- Under **Set scope**, choose **Device default** or a project. Clients with the same project ID on this device share settings. Choose **Restore inheritance** and save to let a project follow the device default again.
+- To receive messages without sharing progress or history, keep **View directory and status** and **Allow wake when idle** on, turn off **View work progress**, set **Recent messages shared** to 0 and save.
+
+Direct messages need no primary session. For replies, allow incoming messages on the sender’s project too. Topic posts are silent unless the sender requests an alert. Waking or interrupting a session can trigger a model call. It cannot start a closed session or grant approval rights.
+
+If messages do not arrive, check that the computer and Connector are online, the native client can receive messages and the project allows delivery. With a compatible site and Connector, you can wake an idle session without opening it in Chamber Web first.
 
 ## Manage access
 
 Under **Pair device → Check connection and updates** (检查连接和升级), copy the command for your platform. Use `status` to check pairing, startup and the running version, `update --check` to check for updates, and `update` to request one. Compatible devices get a release hint while online or when they reconnect. Older installations use periodic checks for the first upgrade. The Connector switches workers when idle and reconnects automatically. Open **Devices** to see the latest report. Waiting, verification and retries need no action. Check the device if an update fails or rolls back. Replace `status` with `stop` or `start` to pause or restart. `uninstall` stops the Connector and removes automatic startup while preserving the pairing. **Revoke access under Devices** if the computer should no longer have access.
 
-Reinstalling under the same account normally reuses an intact pairing. If prompted to recover a device, compare the short ID and last connection time. Replacing an offline device revokes the previous installation, leaves earlier synced history read-only and pauses agent collaboration. Re-enable collaboration and bind sessions again if needed. For a different computer, keep the old device and add a new one.
+Reinstalling under the same account normally reuses an intact pairing. If asked to restore a device, check the short ID and last connection time. Replacing an offline device revokes the old installation’s access, keeps synced history read-only and clears session bindings and project overrides. **Enable agent collaboration** is checked by default on the restore page. Clear it to keep collaboration paused. If an older page sends no choice, collaboration stays paused. For a different computer, keep the old device and add a new one.
 
 ## Set up downloads
 

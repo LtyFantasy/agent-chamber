@@ -9,7 +9,7 @@ import { ListSeatsQueryDto } from './list-seats-query.dto';
 
 describe('CreateSeatDto', () => {
   const validInput = {
-    topicId: 'a0b17ace-6fde-4ee3-ba52-17c864f757ef',
+    topicId: '550e8400-e29b-41d4-a716-446655440001',
     label: 'kimi-1',
     vendor: 'kimi',
     cwd: '/tmp/seat',
@@ -34,7 +34,11 @@ describe('CreateSeatDto', () => {
   });
 
   it('合法输入通过（vendor=codex，M4a 接入）', async () => {
-    const dto = plainToInstance(CreateSeatDto, { ...validInput, vendor: 'codex', model: 'gpt-5.6-luna' });
+    const dto = plainToInstance(CreateSeatDto, {
+      ...validInput,
+      vendor: 'codex',
+      model: 'gpt-5.6-luna',
+    });
     const errors = await validate(dto);
     expect(errors).toHaveLength(0);
   });
@@ -58,7 +62,11 @@ describe('CreateSeatDto', () => {
   });
 
   it('缺失必填字段（label/cwd）→ 拒绝', async () => {
-    const dto = plainToInstance(CreateSeatDto, { topicId: validInput.topicId, vendor: 'kimi', permissionMode: 'auto' });
+    const dto = plainToInstance(CreateSeatDto, {
+      topicId: validInput.topicId,
+      vendor: 'kimi',
+      permissionMode: 'auto',
+    });
     const errors = await validate(dto);
     expect(errors.map((e) => e.property)).toEqual(expect.arrayContaining(['label', 'cwd']));
   });
@@ -111,7 +119,7 @@ describe('CreateSeatDto', () => {
 describe('ListSeatsQueryDto', () => {
   it('合法 topicId 通过', async () => {
     const dto = plainToInstance(ListSeatsQueryDto, {
-      topicId: 'a0b17ace-6fde-4ee3-ba52-17c864f757ef',
+      topicId: '550e8400-e29b-41d4-a716-446655440001',
     });
     expect(await validate(dto)).toHaveLength(0);
   });

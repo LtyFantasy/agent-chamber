@@ -24,7 +24,7 @@ export class CreateSeatDto {
   @IsUUID()
   @ApiProperty({
     description: '所属圆桌 topic id',
-    example: 'a0b17ace-6fde-4ee3-ba52-17c864f757ef',
+    example: '550e8400-e29b-41d4-a716-446655440001',
   })
   topicId: string;
 

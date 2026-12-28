@@ -28,9 +28,8 @@
  *     信任框 `usageNote` 明确要求"关键使用前回查事实源当前版本"。
  *   - **信任框三件套不可省**：`trustLevel:'untrusted_advisory'` / `decisionAuthority:'none'` /
  *     `usageNote`。少任何一个，下游 agent 都可能把建议当裁决执行（定论⑤）。
- *   - **空结果三值互斥**（`MEMORY_RECALL_EMPTY_REASONS`）：`all_filtered`（全被权限过滤）
- *     与 `no_matches`（引擎确实没有）**必须分清**——两者的下一步动作不同
- *     （申请来源权限 vs 换问法）。
+ *   - **空结果三值互斥**（`MEMORY_RECALL_EMPTY_REASONS`）：`all_filtered` 表示命中但全被过滤，
+ *     `no_matches` 表示引擎未命中。仅 `filteredByPermission` 表明存在来源不可见的条目。
  *   - **账本降级投影用 `projection` 字段显式标注**，不靠"字段缺席"猜：消费方 `in` 判定
  *     与文档描述必须能对上（降级投影白名单的唯一实现 = `toNominationDto` 的 `metadata` 分支）。
  *   - **召回项 `score` 只透传原值、语义只钉"词面排序权重"**：它是引擎的全文命中排序权重
@@ -64,6 +63,7 @@ import type {
   MemoryBindingType,
   MemoryEngine,
   MemoryFormationState,
+  MemoryNominationIntent,
   MemoryNominationStatus,
   MemoryProjectStatus,
   MemoryRecallEmptyReason,
@@ -273,6 +273,8 @@ export interface MemoryNominationDto {
   createdAt: string;
   updatedAt: string;
   // ─── 完整投影才有的字段（降级时**整个键缺席**） ───
+  /** 原提名的冻结意图。旧行与更正均为 remember。 */
+  intent?: MemoryNominationIntent;
   subject?: string;
   scope?: string;
   effectiveNote?: string | null;
@@ -281,7 +283,7 @@ export interface MemoryNominationDto {
   /**
    * 卡片摘要（**`full` 才有**；Memory web 二期 D1④，评审后修订）。
    *
-   * 由 `extractContentExcerpt(content)` 产出：
+   * 由 `extractContentExcerpt(content, intent)` 产出。preserve 只取原文前缀，remember 规则如下：
    * - **有摘录区** ⇒ 取锚点「关键依据摘录:」之后的内容并**剔除每行 locator 前缀**
    *   （`- [chamber://…] ` 的信息消费方已能从 `sources[].locator` 拿到）；
    *   摘录区剥完为空 ⇒ **回落**到下面这条退化规则（`理由:` 还在正文里，不返回空串）。
@@ -517,7 +519,7 @@ export interface MemoryRecallResponse {
   /** 是否有条目**因来源权限被过滤**（明细只落遥测的 `filtered_count`） */
   filteredByPermission: boolean;
   /**
-   * 引擎数据可疑：引擎返回了本项目映射不到的条目（`unmapped>0`），
+   * 引擎返回了本项目映射不到的条目（`unmapped>0`），可能包含引擎生成的群摘要，
    * 且本项目**存在 committed 行**、**无在途行**（在途行可解释未映射 ⇒ 不叫狼来了）。
    */
   engineDataSuspect: boolean;

@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 私有 SSE 与单进程设备连接表。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.18、§12.31、§12.37
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.18、§12.31、§12.37、§12.41
  * [关键不变量] SSE 只发刷新提示，过期、失权或背压时停止订阅，命令不能跨租约排队。
  *   新建权限仅由当前连接和原有工作区授权共同决定，列表与派发使用同一投影。
  * [修改检查]
@@ -37,6 +37,7 @@ export type Channel = Lease & {
   updateChannel?: ConnectorChannel;
   observations?: RemoteObservation[];
   collaboration?: boolean;
+  idleWake?: boolean;
   /** Native session controls are private to this connection, never inferred from a saved snapshot. */
   sessionTools?: boolean;
   creation?: boolean;
@@ -122,6 +123,11 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
   /** §12.14 Only the current live lease can attest the projected native state. */
   supportsCollaboration(id: string, leaseId: string): boolean {
     return this.online(id, leaseId) && this.channels.get(id)?.collaboration === true;
+  }
+
+  /** A reconnect or downgrade must discard the previous Connector's opt-in. */
+  supportsIdleWake(id: string, leaseId: string): boolean {
+    return this.online(id, leaseId) && this.channels.get(id)?.idleWake === true;
   }
 
   supportsSessionTools(id: string, leaseId: string): boolean {

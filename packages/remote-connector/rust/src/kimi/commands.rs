@@ -1,4 +1,4 @@
-//! AGENT-CODE-HOOK | Remote Harness §3.4–6, §12.17, §12.29–31.
+//! AGENT-CODE-HOOK | Remote Harness §3.4–6, §12.17, §12.29–31, §12.41.
 //! Serialize per native session. Recheck the live head after staging, and
 //! distinguish a proven refusal from a write whose response was lost.
 use super::*;
@@ -91,17 +91,24 @@ impl Kimi {
             return Ok(t.reject("unavailable"));
         }
         host.verify().await?;
-        if kind == "open" {
+        let wake = t.idle_wake();
+        if kind == "open" || wake {
             let detail = host.get(&format!("sessions/{}", e.id)).await?;
             if !live() || !matches(&detail, &e.grant, &e.workspace, &e.id) {
                 return Ok(t.reject("workspace"));
+            }
+            // A collaboration send cannot launch a service or persist a Web open.
+            if wake && (!idle_in_kap(&detail) || e.view()["phase"] != "idle") {
+                return Ok(t.reject("unavailable"));
             }
             let ch = e.open(&self.ctx).await?;
             if !live() || !ch.ready() {
                 return Ok(t.reject("stale_target"));
             }
-            e.remember(&self.ctx)?;
-            return Ok(t.receipt("applied"));
+            if !wake {
+                e.remember(&self.ctx)?;
+                return Ok(t.receipt("applied"));
+            }
         }
         let Some(ch) = e.channel().filter(|ch| ch.ready()) else {
             return Ok(t.reject("open_required"));
@@ -186,7 +193,7 @@ impl Kimi {
                 _=e.cancel.cancelled()=>return Ok(t.reject("expired")),
                 result=ch.scope.inputs(t)=>result?
             };
-            if a.get("attachments").is_some() {
+            if wake || a.get("attachments").is_some() {
                 host.verify().await?;
                 ch.refresh().await?;
                 if !ch.check_turn(turn).await? {

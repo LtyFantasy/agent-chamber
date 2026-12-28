@@ -23,7 +23,7 @@ import {
   type RoomDetail,
 } from '../../lib/topic-room-api';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
-import { Button, Drawer, EmptyState, ErrorState, Icon, Loading, Panel } from '../../ui';
+import { Button, Drawer, EmptyState, ErrorState, Icon, Loading, PageHeader, Panel } from '../../ui';
 import { TopicComposer } from './TopicComposer';
 import { TopicContext } from './TopicContext';
 import { roomDay, TopicMessage } from './TopicMessage';
@@ -266,13 +266,15 @@ function RoomSession({
   if (feed.accessLost)
     return (
       <section className="space-y-4">
-        <div className="flex items-center gap-3">
-          <PageBack
-            href={topicDirectoryHref(directoryQuery)}
-            label={tr('topics.backToDirectory')}
-          />
-          <h1 className="font-display text-title text-ink">{tr('topics.topicChat')}</h1>
-        </div>
+        <PageHeader
+          left={
+            <PageBack
+              href={topicDirectoryHref(directoryQuery)}
+              label={tr('topics.backToDirectory')}
+            />
+          }
+          title={tr('topics.topicChat')}
+        />
         <ErrorState
           title={tr('topics.cannotOpenTopic')}
           description={roomMissing()}
@@ -284,49 +286,47 @@ function RoomSession({
   return (
     <section
       aria-label={tr('topics.topicChat')}
-      className="flex h-[calc(100dvh-var(--spacing-header)-3rem)] min-h-80 min-w-0 flex-col gap-3 sm:h-[calc(100dvh-var(--spacing-header)-4rem)] sm:gap-4"
+      data-page-fill
+      className="flex h-full min-h-80 min-w-0 flex-col gap-3"
     >
-      <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 sm:gap-3">
-        <PageBack href={topicDirectoryHref(directoryQuery)} label={tr('topics.backToDirectory')} />
-        <div className="min-w-0 flex-1">
-          <h1
-            title={room.title}
-            className="line-clamp-2 break-words font-display text-subtitle font-normal text-ink sm:truncate sm:text-title"
-          >
+      <PageHeader
+        left={
+          <PageBack
+            href={topicDirectoryHref(directoryQuery)}
+            label={tr('topics.backToDirectory')}
+          />
+        }
+        title={
+          <span className="line-clamp-2" title={room.title}>
             <span aria-hidden="true" className="mr-1 font-mono text-teal-d">
               #
             </span>
             {room.title}
-          </h1>
-          {room.description && (
-            <p
-              title={room.description}
-              className="truncate text-caption text-mute sm:text-body-small"
-            >
-              {room.description}
-            </p>
-          )}
-        </div>
-        <div className="flex shrink-0 gap-1 sm:gap-2">
-          {ROOM_DRAWERS.map(({ id, icon, label, action }) => (
-            <Button
-              key={id}
-              size="sm"
-              aria-label={action}
-              title={action}
-              aria-haspopup="dialog"
-              aria-expanded={drawer === id}
-              onClick={() => setDrawer(id)}
-              className="grid max-sm:size-11 max-sm:[&>span]:px-0 [&>span]:text-body-small [&>span]:tracking-normal"
-            >
-              <span className="flex items-center gap-2">
-                <Icon name={icon} size={16} />
-                <span className="hidden sm:inline">{label}</span>
-              </span>
-            </Button>
-          ))}
-        </div>
-      </div>
+          </span>
+        }
+        description={room.description}
+        right={
+          <>
+            {ROOM_DRAWERS.map(({ id, icon, label, action }) => (
+              <Button
+                key={id}
+                size="sm"
+                aria-label={action}
+                title={action}
+                aria-haspopup="dialog"
+                aria-expanded={drawer === id}
+                onClick={() => setDrawer(id)}
+                className="grid max-sm:size-11 max-sm:[&>span]:px-0 [&>span]:text-body-small [&>span]:tracking-normal"
+              >
+                <span className="flex items-center gap-2">
+                  <Icon name={icon} size={16} />
+                  <span className="hidden sm:inline">{label}</span>
+                </span>
+              </Button>
+            ))}
+          </>
+        }
+      />
       <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-1">
         <Panel
           aria-label={tr('topics.messagesAndComposer')}
@@ -574,10 +574,15 @@ export default function TopicRoom({ topicId, directoryQuery, initialMessageId }:
   }
   return (
     <section className="space-y-4">
-      <div className="flex items-center gap-3">
-        <PageBack href={topicDirectoryHref(directoryQuery)} label={tr('topics.backToDirectory')} />
-        <h1 className="font-display text-title text-ink">{tr('topics.topicChat')}</h1>
-      </div>
+      <PageHeader
+        left={
+          <PageBack
+            href={topicDirectoryHref(directoryQuery)}
+            label={tr('topics.backToDirectory')}
+          />
+        }
+        title={tr('topics.topicChat')}
+      />
       {room.state.status === 'error' ? (
         <ErrorState
           title={tr('topics.cannotOpenTopic')}

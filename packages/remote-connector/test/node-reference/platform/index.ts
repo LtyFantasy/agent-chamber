@@ -1,7 +1,7 @@
 /** AGENT-CODE-HOOK | Remote Harness §12.26
  * Only this boundary selects user services and credential protection.
  * Unix IPC and executable discovery are shared. A new OS must provide a
- * complete account backend before a pairing code can be redeemed.
+ * complete account backend before requesting device authorization.
  */
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';

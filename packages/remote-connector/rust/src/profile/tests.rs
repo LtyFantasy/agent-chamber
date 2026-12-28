@@ -133,7 +133,6 @@ fn upgrade_reinstall_and_revoke() -> Result<()> {
         // A crash or downgrade could leave a stale copy. Never boot it.
         vault::atomic(&site.profile.join(CREDENTIAL), &saved, false)?;
         ensure!(online(dir, &d).is_err() && Device::read(dir).is_err());
-        ensure!(Enrollment::open(dir, SERVER, false, true).is_err());
         Ok(())
     })
 }
@@ -143,7 +142,7 @@ fn rebuilding_runtime_requires_browser_and_new_stream() -> Result<()> {
     fixture(
         "rebuilding_runtime_requires_browser_and_new_stream",
         |dir| {
-            let first = Enrollment::open(dir, SERVER, false, false)?;
+            let first = Enrollment::open(dir, SERVER, false)?;
             let mut original = device()?;
             first.commit(dir, &mut original, &uid(), "old")?;
             let key = online(dir, &original)?.public();
@@ -160,7 +159,7 @@ fn rebuilding_runtime_requires_browser_and_new_stream() -> Result<()> {
             ensure!(recovery(dir, None, false)? == Some(original.clone()));
             ensure!(recovery(dir, Some("https://two.example"), false).is_err());
             ensure!(recovery(dir, Some("https://two.example"), true).is_err());
-            let recovered = Enrollment::open(dir, SERVER, false, false)?;
+            let recovered = Enrollment::open(dir, SERVER, false)?;
             ensure!(recovered.key.public() == key && recovered.resume(dir)?.is_none());
             ensure!(Device::read(dir).is_err() && original.journal(dir, false).is_err());
             let mut new = device()?;
@@ -175,9 +174,9 @@ fn rebuilding_runtime_requires_browser_and_new_stream() -> Result<()> {
             ensure!(check_install(dir, &new).is_err());
             ensure!(recovery(dir, None, false).is_err());
             ensure!(recovery(dir, Some(SERVER), true)? == Some(new.clone()));
-            ensure!(Enrollment::open(dir, SERVER, false, false).is_err());
+            ensure!(Enrollment::open(dir, SERVER, false).is_err());
             ensure!(!secret(dir, SERVER).exists());
-            let replacement = Enrollment::open(dir, SERVER, true, false)?;
+            let replacement = Enrollment::open(dir, SERVER, true)?;
             ensure!(replacement.key.public() != key && Device::read(dir)? == new);
             Ok(())
         },
@@ -195,7 +194,7 @@ fn recovery_keeps_scope_and_site_but_discards_old_commands() -> Result<()> {
             let paths = vec![cwd.clone()];
             let mut original = Device::prepare(SERVER, &paths, &names, Codex::Auto)?;
             original.web = "https://web.example".to_owned();
-            let first = Enrollment::open(dir, SERVER, false, false)?;
+            let first = Enrollment::open(dir, SERVER, false)?;
             first.commit(dir, &mut original, &uid(), "old")?;
             let db = dir.join(format!("{}.sqlite", original.endpoint_id));
             original.journal(dir, false)?.save("probe", &json!("old"))?;
@@ -212,7 +211,7 @@ fn recovery_keeps_scope_and_site_but_discards_old_commands() -> Result<()> {
             fs::create_dir(&db)?;
             ensure!(original.has_journal(dir).is_err());
             fs::remove_dir(&db)?;
-            let approval = Enrollment::open(dir, SERVER, true, false)?;
+            let approval = Enrollment::open(dir, SERVER, true)?;
             ensure!(approval.key.public() == first.key.public());
             approval.commit(dir, &mut request, &original.endpoint_id, "new")?;
             ensure!(request.journal(dir, false)?.load("probe")?.is_none());
@@ -282,7 +281,7 @@ fn same_endpoint_interrupted_switch_and_archive() -> Result<()> {
     fixture("same_endpoint_interrupted_switch_and_archive", |dir| {
         let mut old = device()?;
         let endpoint = uid();
-        let first = Enrollment::open(dir, SERVER, false, false)?;
+        let first = Enrollment::open(dir, SERVER, false)?;
         first.commit(dir, &mut old, &endpoint, "old")?;
         old.journal(dir, false)?.save("probe", &json!("old"))?;
         let db = format!("{endpoint}.sqlite");
@@ -290,9 +289,9 @@ fn same_endpoint_interrupted_switch_and_archive() -> Result<()> {
         let saved = fs::read(dir.join(CREDENTIAL))?;
         let wal = dir.join(format!("{db}-wal"));
         fs::create_dir(&wal)?; // Stranded file after approval. Do not overwrite it.
-        ensure!(Enrollment::open(dir, "https://two.example", true, false).is_err());
-        ensure!(Enrollment::open(dir, SERVER, false, false).is_err());
-        let next = Enrollment::open(dir, SERVER, true, false)?;
+        ensure!(Enrollment::open(dir, "https://two.example", true).is_err());
+        ensure!(Enrollment::open(dir, SERVER, false).is_err());
+        let next = Enrollment::open(dir, SERVER, true)?;
         ensure!(next.key.public() == first.key.public());
         let mut new = device()?;
         ensure!(next.commit(dir, &mut new, &endpoint, "fresh").is_err());
@@ -305,7 +304,7 @@ fn same_endpoint_interrupted_switch_and_archive() -> Result<()> {
         for suffix in ["-wal", "-shm"] {
             fs::write(dir.join(format!("{db}{suffix}")), b"sidecar")?;
         }
-        let retry = Enrollment::open(dir, SERVER, true, false)?;
+        let retry = Enrollment::open(dir, SERVER, true)?;
         ensure!(retry.resume(dir)? == Some(new.clone()));
         check_install(dir, &new)?;
         ensure!(retry.resume(dir)?.is_none());

@@ -3,8 +3,8 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
- * [代码职责] 仅人类 JWT 的 Remote REST、私有 SSE，以及配对码兑换与独立设备授权入口。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.20、§12.29、§12.31、§12.34
+ * [代码职责] 仅人类 JWT 的 Remote REST、私有 SSE，以及独立设备授权入口。
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.20、§12.29、§12.31、§12.34、§12.40
  * [关键不变量] 拒绝 Agent 及混合凭据，禁止令牌出现在 URL，设备 API 不进入公开 OpenAPI/MCP。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -42,9 +42,9 @@ import {
   authorizationPollSchema,
   authorizationPreviewSchema,
   authorizationStartSchema,
+  authorizationStatusSchema,
   commandRequestSchema,
   discoveryPolicySchema,
-  redeemSchema,
   renameEndpointSchema,
 } from '@agent-chamber/remote-protocol';
 import type { Request, Response } from 'express';
@@ -221,6 +221,18 @@ export class RemoteAuthorizationsController {
     );
   }
 
+  // The owner may follow a pending claim every three seconds without using the short-code budget.
+  @Post('status')
+  @UseGuards(RemoteHumanGuard)
+  @Header('Cache-Control', 'no-store')
+  @Throttle({
+    default: { limit: 240, ttl: 60_000 },
+    actor: { limit: 60, ttl: 60_000, getTracker: actorTracker },
+  })
+  status(@CurrentUser('userId') ownerId: string, @Body() body: unknown) {
+    return this.authorizations.status(ownerId, parse(authorizationStatusSchema, body).requestId);
+  }
+
   // One polling Connector sends ~20 requests/minute. Allow multiple devices on one network.
   @Public()
   @Post('poll')
@@ -245,24 +257,6 @@ export class RemoteAuthorizationsController {
 }
 
 @ApiExcludeController()
-@Controller('remote')
-export class RemoteExchangeController {
-  constructor(private readonly access: RemoteAccessService) {}
-
-  @Public()
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Header('Cache-Control', 'no-store')
-  @Post('pairings/redeem')
-  redeem(@Req() req: Request, @Body() body: unknown) {
-    if (!secureTransport(req) || req.headers['x-api-key'] || req.headers.authorization) {
-      throw new ForbiddenException('Use device pairing only');
-    }
-    const { code, name } = parse(redeemSchema, body);
-    return this.access.redeem(code, name);
-  }
-}
-
-@ApiExcludeController()
 @UseGuards(RemoteHumanGuard)
 @Controller('remote')
 export class RemoteController {
@@ -272,14 +266,6 @@ export class RemoteController {
     private readonly sessions: RemoteSessionsService,
     private readonly commands: RemoteCommandsService,
   ) {}
-
-  @Post('pairings')
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Header('Cache-Control', 'no-store')
-  issue(@CurrentUser('userId') userId: string, @Body() body: unknown) {
-    emptyBody(body);
-    return this.access.issue(userId);
-  }
 
   @Get('endpoints')
   @Header('Cache-Control', 'no-store')

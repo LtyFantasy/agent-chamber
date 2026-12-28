@@ -246,14 +246,10 @@ pub struct Enrollment {
     pub key: Identity,
 }
 impl Enrollment {
-    pub fn open(dir: &Path, server: &str, replace: bool, legacy: bool) -> Result<Self> {
+    pub fn open(dir: &Path, server: &str, replace: bool) -> Result<Self> {
         let site = Site::open(dir, server)?;
         let previous = active(dir, &site)?;
         let saved = Record::read(&site, CREDENTIAL)?;
-        ensure!(
-            !legacy || !replace && saved.is_none(),
-            "use browser authorization to recover a device"
-        );
         ensure!(replace || previous.is_none(), "already paired");
         let ready = site.profile.join(READY).try_exists()?;
         if let (Some(d), Some(r), false) = (&previous, &saved, ready) {

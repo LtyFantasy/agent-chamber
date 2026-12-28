@@ -39,7 +39,7 @@ import { useUiText } from '../../i18n/client';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  Button, Drawer, ErrorState, Input, Loading, Panel, SectionTitle, Tabs, useReducedMotion, useToast,
+  Button, Drawer, ErrorState, Input, Loading, Panel, PageHeader, Tabs, useReducedMotion, useToast,
 } from '../../ui';
 import { useAdminUsers, type AdminEntitiesQuery } from '../../lib/use-admin-users';
 import { withAuthRetry } from '../../lib/auth-retry';
@@ -376,13 +376,13 @@ export default function EntitiesScene({ entityLink = NO_LINK }: EntitiesScenePro
   />;
 
   return (
-    <div className="flex flex-col gap-6">
-      <SectionTitle
+    <div className="flex flex-col gap-3">
+      <PageHeader
         title={tr('nav.users')}
         right={(
           <div className="flex flex-wrap gap-2">
-            <Button variant="line" icon="plus" onClick={() => setCreatingAgent(true)}>{tr('common.createAgent')}</Button>
-            <Button variant="dark" icon="plus" onClick={() => setCreating(true)}>{tr('entities.newUser')}</Button>
+            <Button size="sm" variant="line" icon="plus" onClick={() => setCreatingAgent(true)}>{tr('common.createAgent')}</Button>
+            <Button size="sm" variant="dark" icon="plus" onClick={() => setCreating(true)}>{tr('entities.newUser')}</Button>
           </div>
         )}
       />

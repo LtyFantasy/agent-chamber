@@ -1,5 +1,5 @@
 /**
- * AGENT-CODE-HOOK | Agent Chamber / plans/remote-harness-sessions-prototype.md §3.2–3.4、RH-21
+ * AGENT-CODE-HOOK | Agent Chamber / plans/remote-harness-sessions-prototype.md §3.2–3.4、RH-21、§12.42
  * 只编辑本人未绑定会话的设备策略。发现范围和显式绑定各自独立，不打开会话。
  * 与 remote-api.ts、tests/remote.test.tsx 和 remote-protocol 协作策略同步维护。
  */
@@ -8,13 +8,16 @@ import { useUiText } from '../../i18n/client';
 import { useEffect, useRef, useState } from 'react';
 import {
   collaborationProjectKey,
+  initialCollaboration,
+  MAX_COLLABORATION_MESSAGES,
   type CollaborationAccess,
   type CollaborationPolicy,
   type RemoteEndpoint,
 } from '@agent-chamber/remote-protocol';
 import { HttpError } from '../../lib/http';
 import type { RemoteApi } from '../../lib/remote-api';
-import { Button, Field, Input, Modal, Select, Toggle } from '../../ui';
+import { Button, Input, Modal, Select, Toggle } from '../../ui';
+import { DeviceSettings, SettingsSummary, settingToggle } from './DeviceSettings';
 import { denied } from './use-remote';
 
 type Props = {
@@ -34,7 +37,7 @@ function summary(access: CollaborationAccess) {
   const extra = [
     access.activity && uiText('remote.workProgress'),
     access.messageLimit > 0 && uiText('remote.recentMessageCount', { value: access.messageLimit }),
-    access.wake && uiText('remote.idleAlerts'),
+    access.wake && uiText('remote.wakeWhenIdle'),
     access.steer && uiText('remote.steerWhileBusy'),
   ].filter(Boolean);
   return extra.length
@@ -102,24 +105,17 @@ export function CollaborationDialog({ api, device, usable, close, back }: Props)
     }
   };
 
-  return (
-    <Modal
-      open
-      title={tr('remote.agentCollaboration')}
-      className="min-w-0"
-      onClose={() => {
-        if (!write.current) close();
-      }}
-    >
-      <div className="min-w-0 space-y-3 text-body-small text-ink2 [overflow-wrap:anywhere]">
-        {device && (
-          <p className="font-medium text-ink">
-            <bdi>{device.name}</bdi>{' '}
-            <span className="mono text-code text-mute-strong">#{device.id.slice(0, 8)}</span>
-          </p>
-        )}
+  if (!device || !usable || error || !initial) {
+    return (
+      <DeviceSettings
+        title={tr('remote.agentCollaboration')}
+        deviceName={device?.name}
+        busy={saving}
+        back={back}
+        close={close}
+      >
         {!device || !usable || error ? (
-          <>
+          <div className="space-y-3">
             <p role="alert">
               {!device
                 ? tr('remote.deviceNoLongerAvailable')
@@ -127,22 +123,35 @@ export function CollaborationDialog({ api, device, usable, close, back }: Props)
                   ? tr('remote.waitingForResync')
                   : error}
             </p>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button disabled={saving} onClick={() => back()}>
-                {tr('remote.backToDevices')}
-              </Button>
-              {device && usable && (
-                <Button onClick={() => setReload((n) => n + 1)}>{tr('common.reloadData')}</Button>
-              )}
-            </div>
-          </>
-        ) : !initial ? (
-          <p role="status">{tr('remote.loadingCollaboration')}</p>
+            {device && usable && (
+              <Button onClick={() => setReload((n) => n + 1)}>{tr('common.reloadData')}</Button>
+            )}
+          </div>
         ) : (
-          <PolicyEditor device={device} initial={initial} saving={saving} save={save} back={back} />
+          <p role="status">{tr('remote.loadingCollaboration')}</p>
         )}
-      </div>
-    </Modal>
+      </DeviceSettings>
+    );
+  }
+
+  return (
+    <PolicyEditor
+      device={device}
+      initial={initial}
+      saving={saving}
+      save={save}
+      back={back}
+      close={close}
+    />
+  );
+}
+
+function PermissionGroup({ title }: { title: string }) {
+  return (
+    <h3 className="mt-3 flex items-center gap-3 text-label font-medium text-teal-d">
+      {title}
+      <span className="h-px bg-line flex-1" />
+    </h3>
   );
 }
 
@@ -152,15 +161,18 @@ function PolicyEditor({
   saving,
   save,
   back,
+  close,
 }: {
   device: RemoteEndpoint;
   initial: CollaborationPolicy;
   saving: boolean;
   save: (draft: CollaborationPolicy) => void;
   back: Props['back'];
+  close: Props['close'];
 }) {
   const tr = useUiText();
   const [draft, setDraft] = useState(initial);
+  const [revoking, setRevoking] = useState(false);
   const [scope, setScope] = useState('');
   const [invalidLimit, setInvalidLimit] = useState<string>();
   // 只投影当前获准工作区；同一项目下多个客户端共用一条例外。失效的例外仍可移除。
@@ -178,6 +190,18 @@ function PolicyEditor({
   const full = !!selected && !custom && overrides.size >= 512;
   const changed = JSON.stringify(draft) !== JSON.stringify(initial);
   const invalid = invalidLimit !== undefined;
+  const recommended = initialCollaboration();
+  const canRecommend =
+    draft.paused ||
+    invalid ||
+    JSON.stringify(draft.defaults) !== JSON.stringify(recommended.defaults);
+
+  // 只替换设备默认值。项目例外和用于并发校验的版本随草稿保留，仍须本人保存。
+  const applyRecommended = () => {
+    setDraft({ ...draft, paused: false, defaults: recommended.defaults });
+    setScope('');
+    setInvalidLimit(undefined);
+  };
   const update = (next?: CollaborationAccess) => {
     if (!next?.directory) setInvalidLimit(undefined);
     if (!selected) {
@@ -195,6 +219,7 @@ function PolicyEditor({
 
   // 从已保存的范围收紧。即使草稿曾允许更多项目，也绝不顺带开放先前隐藏的目录。
   const revoke = (keepDirectory: boolean) => {
+    setRevoking(false);
     const reduce = (a: CollaborationAccess) => directoryOnly(keepDirectory && a.directory);
     setDraft({
       ...initial,
@@ -208,41 +233,67 @@ function PolicyEditor({
     setInvalidLimit(undefined);
   };
 
+  const enabled = !draft.paused && (projects.size ? visible.length > 0 : draft.defaults.directory);
+  const state = draft.paused
+    ? tr('common.pausedStatus')
+    : enabled
+      ? tr('remote.collaborating')
+      : tr('remote.collaborationOff');
+  const reset = () => {
+    setDraft(initial);
+    setScope('');
+    setInvalidLimit(undefined);
+  };
+
   return (
-    <>
-      <p>{tr('remote.unlinkedSessionScope')}</p>
-      <fieldset className="min-w-0 space-y-3" disabled={saving}>
-        <section className="border-l-2 border-teal bg-teal/5 px-3 py-2 space-y-1">
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-            <h3 className="font-medium text-ink">
-              {changed ? tr('remote.afterSaving') : tr('remote.currentScope')} ·{' '}
-              {draft.paused
-                ? tr('remote.allPaused')
-                : tr('remote.visibleProjectCount', {
-                    value: visible.length,
-                    value2: projects.size,
-                  })}
-            </h3>
-            <Button
-              size="sm"
-              icon={draft.paused ? 'play' : 'pause'}
-              onClick={() => setDraft({ ...draft, paused: !draft.paused })}
-            >
+    <DeviceSettings
+      title={tr('remote.agentCollaboration')}
+      deviceName={device.name}
+      back={back}
+      close={close}
+      busy={saving}
+      actions={[
+        {
+          label: tr('remote.useRecommendedSettings'),
+          run: applyRecommended,
+          disabled: !canRecommend,
+        },
+        { label: tr('remote.revokeCollaboration'), run: () => setRevoking(true), danger: true },
+      ]}
+      editor={{
+        dirty: changed || invalid,
+        disabled: invalid,
+        reset,
+        notice: invalid ? tr('remote.messageLimitRange') : undefined,
+        save: () => save(draft),
+        saveLabel: tr('remote.saveSettings'),
+      }}
+    >
+      <fieldset className="min-w-0" disabled={saving}>
+        <SettingsSummary
+          active={enabled}
+          title={changed ? tr('remote.afterSaving') + ' · ' + state : state}
+          action={
+            <Button size="sm" onClick={() => setDraft({ ...draft, paused: !draft.paused })}>
               {draft.paused ? tr('remote.resumeCollaboration') : tr('remote.pauseCollaboration')}
             </Button>
-          </div>
-          <p className="text-label">
-            {tr('remote.deviceDefaultSummary', {
-              value: draft.paused && tr('remote.afterResuming'),
-              value2: summary(draft.defaults),
-            })}
+          }
+        >
+          <p>
+            {draft.paused && tr('remote.afterResuming')}
+            {tr('remote.visibleProjectCount', { value: visible.length, value2: projects.size })}
           </p>
-          <p className="text-label text-mute-strong">
-            {tr('remote.customProjectCount', { value: draft.projects.length })}
-          </p>
-        </section>
-        <Field label={tr('remote.setScope')}>
-          <Select disabled={invalid} value={selected} onChange={(e) => setScope(e.target.value)}>
+          <p>{tr('remote.unlinkedSessionScope')}</p>
+        </SettingsSummary>
+
+        <label className="flex min-h-11 items-center justify-between gap-2 text-ink">
+          {tr('remote.setScope')}
+          <Select
+            className="min-w-0 w-3/5 max-w-64 truncate sm:min-h-9"
+            disabled={invalid}
+            value={selected}
+            onChange={(e) => setScope(e.target.value)}
+          >
             <option value="">{tr('remote.deviceDefault')}</option>
             {Array.from(keys, (key) => (
               <option key={key} value={key}>
@@ -252,20 +303,26 @@ function PolicyEditor({
               </option>
             ))}
           </Select>
-        </Field>
+        </label>
+        {!selected && draft.projects.length > 0 && (
+          <p className="mt-1 text-label text-mute-strong">
+            {tr('remote.customProjectCount', { value: draft.projects.length })}
+          </p>
+        )}
         {selected && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 flex-1 basis-40 text-label">
-              <bdi className="text-ink">
-                {projects.get(selected) ?? tr('remote.projectOutsideScope')}
-              </bdi>
-              <p className="mono text-code text-mute-strong">
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-label text-mute-strong">
+            <div className="min-w-0 flex-1">
+              {stale
+                ? tr('remote.projectOutsideScope')
+                : custom
+                  ? tr('remote.projectOverride')
+                  : tr('remote.overrideDefault')}
+              <p className="mono text-code">
                 <bdi>{selected}</bdi>
               </p>
-              {custom ? summary(custom) : !stale && tr('remote.overrideDefault')}
             </div>
             {(custom || stale) && (
-              <Button size="sm" onClick={() => update()}>
+              <Button size="sm" variant="ghost" onClick={() => update()}>
                 {stale
                   ? custom
                     ? tr('remote.removePreviousSettings')
@@ -277,72 +334,81 @@ function PolicyEditor({
         )}
         {full && <p role="alert">{tr('remote.overrideLimit')}</p>}
         {!stale && !full && (
-          <div className="space-y-3">
-            <div>
-              <Toggle
-                className="w-full justify-between"
-                label={tr('remote.viewDirectoryAndStatus')}
-                checked={access.directory}
-                onChange={(on) => update(directoryOnly(on))}
-              />
+          <>
+            <PermissionGroup title={tr('remote.visibleContent')} />
+            <Toggle
+              className={settingToggle}
+              label={tr('remote.viewDirectoryAndStatus')}
+              checked={access.directory}
+              onChange={(on) => update(directoryOnly(on))}
+            />
+            {!access.directory ? (
               <p className="text-label text-mute-strong">{tr('remote.directoryPermissionHint')}</p>
-            </div>
-            {access.directory && (
+            ) : (
               <>
                 <Toggle
-                  className="w-full justify-between"
+                  className={settingToggle}
                   label={tr('remote.viewWorkProgress')}
                   checked={access.activity}
                   onChange={(activity) => update({ ...access, activity })}
                 />
-                <Field
-                  label={tr('remote.readableRecentMessages')}
-                  hint={tr('remote.messageSharingHint')}
-                  error={invalid ? tr('remote.messageLimitRange') : undefined}
-                >
+                <label className="flex min-h-11 items-center justify-between gap-2">
+                  {tr('remote.readableRecentMessages')}
                   <Input
+                    wrapperClassName="w-24 shrink-0 sm:min-h-9"
+                    className="text-right tabular-nums"
+                    trailing={
+                      <span className="text-label text-mute-strong">
+                        {tr('remote.messageUnit')}
+                      </span>
+                    }
+                    aria-label={tr('remote.readableRecentMessages')}
+                    aria-describedby="collaboration-limit-hint"
                     inputMode="numeric"
                     value={invalidLimit ?? String(access.messageLimit)}
                     error={invalid}
                     onChange={(e) => {
                       const value = e.target.value;
-                      if (!/^\d+$/.test(value) || Number(value) > 100) setInvalidLimit(value);
-                      else {
+                      if (!/^\d+$/.test(value) || Number(value) > MAX_COLLABORATION_MESSAGES) {
+                        setInvalidLimit(value);
+                      } else {
                         setInvalidLimit(undefined);
                         update({ ...access, messageLimit: Number(value) });
                       }
                     }}
                   />
-                </Field>
-                <div className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
-                  <Toggle
-                    className="w-full justify-between"
-                    label={tr('remote.idleTopicAlerts')}
-                    checked={access.wake}
-                    onChange={(wake) => update({ ...access, wake })}
-                  />
-                  <Toggle
-                    className="w-full justify-between"
-                    label={tr('remote.steerWhileBusy')}
-                    checked={access.steer}
-                    onChange={(steer) => update({ ...access, steer })}
-                  />
-                </div>
+                </label>
+                <p id="collaboration-limit-hint" className="mt-1 text-label text-mute-strong">
+                  {tr('remote.messageSharingHint', { value: MAX_COLLABORATION_MESSAGES })}
+                </p>
+                <PermissionGroup title={tr('remote.messagesAndWake')} />
+                <Toggle
+                  className={settingToggle}
+                  label={tr('remote.idleTopicAlerts')}
+                  checked={access.wake}
+                  onChange={(wake) => update({ ...access, wake })}
+                />
+                <Toggle
+                  className={settingToggle}
+                  label={tr('remote.steerWhileBusy')}
+                  checked={access.steer}
+                  onChange={(steer) => update({ ...access, steer })}
+                />
                 {(access.wake || access.steer) && (
-                  <p className="border-l-2 border-amber pl-2 text-label">
-                    {tr('remote.topicAlertHint')}
-                  </p>
+                  <p className="text-label text-mute-strong">{tr('remote.topicAlertHint')}</p>
                 )}
               </>
             )}
-          </div>
+          </>
         )}
-        <details className="border-t border-line">
-          <summary className="cursor-pointer py-3 text-teal-d">
-            {tr('remote.revokeCollaboration')}
-          </summary>
-          <p className="text-label">{tr('remote.replaceDraftWarning')}</p>
-          <div className="mt-2 flex flex-wrap gap-2">
+      </fieldset>
+      {revoking && (
+        <Modal open title={tr('remote.revokeCollaboration')} onClose={() => setRevoking(false)}>
+          <p className="text-body-small text-ink2">{tr('remote.replaceDraftWarning')}</p>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setRevoking(false)}>
+              {tr('common.cancel')}
+            </Button>
             <Button size="sm" onClick={() => revoke(true)}>
               {tr('remote.keepDirectoryOnly')}
             </Button>
@@ -350,28 +416,8 @@ function PolicyEditor({
               {tr('remote.disableAllCollaboration')}
             </Button>
           </div>
-        </details>
-      </fieldset>
-      <div className="sticky -bottom-6 -mx-2 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-paper-raised px-2 py-3">
-        {changed && (
-          <span className="mr-auto text-label text-mute-strong" role="status">
-            {tr('remote.effectiveOnSave')}
-          </span>
-        )}
-        <Button size="sm" disabled={saving} onClick={() => back()}>
-          {tr('remote.backToDevices')}
-        </Button>
-        <Button
-          size="sm"
-          variant="primary"
-          loading={saving}
-          loadingLabel={tr('common.savingEllipsis')}
-          disabled={invalid || !changed}
-          onClick={() => save(draft)}
-        >
-          {tr('remote.saveSettings')}
-        </Button>
-      </div>
-    </>
+        </Modal>
+      )}
+    </DeviceSettings>
   );
 }

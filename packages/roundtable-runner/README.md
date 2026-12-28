@@ -69,7 +69,7 @@ curl -s http://localhost:8743/api/v1/roundtable/seats \
     "topicId": "<你的测试 topic id>",
     "label": "kimi-1",
     "vendor": "kimi",
-    "cwd": "/home/administrator/code/agent-chamber",
+    "cwd": "/home/example/code/agent-chamber",
     "permissionMode": "auto",
     "bindActorId": "<第 1 步 agent 的 actor id>"
   }' | jq .data
@@ -116,7 +116,7 @@ curl -s http://localhost:8743/api/v1/roundtable/seats \
     "topicId": "<你的测试 topic id>",
     "label": "codex-1",
     "vendor": "codex",
-    "cwd": "/home/administrator/code/agent-chamber",
+    "cwd": "/home/example/code/agent-chamber",
     "permissionMode": "auto",
     "model": "gpt-5.6-luna",
     "bindActorId": "<第 1 步 agent 的 actor id>"
@@ -165,7 +165,7 @@ curl -s http://localhost:8743/api/v1/roundtable/seats \
     "topicId": "<你的测试 topic id>",
     "label": "claude-1",
     "vendor": "claude-code",
-    "cwd": "/home/administrator/code/agent-chamber",
+    "cwd": "/home/example/code/agent-chamber",
     "permissionMode": "auto",
     "model": "minimax-m3",
     "bindActorId": "<第 1 步 agent 的 actor id>"

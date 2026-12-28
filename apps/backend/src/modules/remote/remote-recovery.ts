@@ -1,10 +1,10 @@
-/** AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §12.34、§12.37
+/** AGENT-CODE-HOOK | plans/remote-harness-sessions-prototype.md §12.34、§12.37、§12.42
  * Only the authenticated owner chooses a target. A preview has no side effects.
  * Lock order for a change is human → authorization → endpoint. Never transfer
  * project grants, credential receipts or native command ownership across installs.
  */
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { sameDeviceName } from '@agent-chamber/remote-protocol';
+import { initialCollaboration, sameDeviceName } from '@agent-chamber/remote-protocol';
 import type {
   AuthorizationPreview,
   RemoteWorkspace,
@@ -183,7 +183,8 @@ export async function replaceDevice(
   key: string,
   token: string,
   workspaces: RemoteWorkspace[],
-  automatic?: AuthorizationPreview['discovery'],
+  automatic: AuthorizationPreview['discovery'],
+  enableCollaboration: boolean,
 ) {
   const id = target.id;
   await retireSessions(tx, id);
@@ -199,14 +200,13 @@ export async function replaceDevice(
   );
   const state = initialDiscovery(workspaces, automatic);
   state.policy.revision = (target.policy?.revision ?? 0) + 1;
-  // The new computer's paths have no reliable mapping to the former project
-  // exceptions. Require the human's new explicit scope and pause Agent access.
+  // A replacement starts with the newly approved scope. Never copy project
+  // exceptions across installs or treat a legacy recovery as consent to wake.
   await tx.rows(
     `UPDATE remote_endpoints SET lease_id=NULL,last_seen_at=NULL,stream_id=NULL,ack_through=0,
     identity_key=NULL,connector_update=NULL,workspaces=$2,approved_workspaces=$2,discovery=$3,
-    collaboration='{"paused":true,"defaults":{"directory":true,"activity":false,"messageLimit":0,"wake":false,"steer":false},"projects":[]}'::jsonb,
-    collaboration_version=uuid_generate_v4() WHERE id=$1`,
-    [id, JSON.stringify(workspaces), state],
+    collaboration=$4,collaboration_version=uuid_generate_v4() WHERE id=$1`,
+    [id, JSON.stringify(workspaces), state, initialCollaboration(enableCollaboration)],
   );
   await pinIdentity(tx, id, key);
   await tx.issueCredential(id, token);

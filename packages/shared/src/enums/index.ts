@@ -951,6 +951,14 @@ export const EXPERIENCE_REVIEW_QUALITY = {
 // 方案：.kimi 计划 `catwoman-blade-wolfsbane.md` §2（逐列契约）/§7（状态机映射表）
 // =============================================================================
 
+/** 普通提名支持的形成意图：默认提炼，或按作者提供的单段正文原样保留。 */
+export const MEMORY_NOMINATION_INTENTS = ['remember', 'preserve'] as const;
+export type MemoryNominationIntent = (typeof MEMORY_NOMINATION_INTENTS)[number];
+export const MEMORY_NOMINATION_INTENT = {
+  REMEMBER: MEMORY_NOMINATION_INTENTS[0],
+  PRESERVE: MEMORY_NOMINATION_INTENTS[1],
+} as const;
+
 /**
  * 提名形成态值域（`memory_nominations.formation_state`，方案 §2/§7；裸 varchar(16)）。
  *

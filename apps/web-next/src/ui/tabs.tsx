@@ -53,7 +53,7 @@ export function Tabs({ items, value, onChange, label = uiText('ui.viewContent'),
             <button key={item.id} ref={(node) => { if (node) refs.current.set(item.id, node); else refs.current.delete(item.id); }} type="button" role="tab" id={`${baseId}-${item.id}-tab`} aria-selected={selected} aria-controls={`${baseId}-${item.id}-panel`} tabIndex={selected ? 0 : -1} disabled={item.disabled} onClick={() => select(item.id)} onKeyDown={(event) => onKeyDown(event, index)} className={cn('relative px-4 py-2.5 max-sm:min-h-11 label text-step-10-5 whitespace-nowrap transition-colors cursor-pointer disabled:opacity-45', selected ? 'text-ink' : 'text-mute-strong hover:text-ink2')}>
               {item.label}
               {item.count !== undefined && <span className={cn('ml-2 mono text-caption', selected ? 'text-teal-d' : 'text-mute-strong')}>{String(item.count).padStart(2, '0')}</span>}
-              <span className={cn('absolute left-0 right-0 -bottom-px h-0.5 bg-teal transition-transform duration-300 origin-left', selected ? 'scale-x-100' : 'scale-x-0')} />
+              <span className={cn('absolute left-0 right-0 bottom-0 h-0.5 bg-teal transition-transform duration-300 origin-left', selected ? 'scale-x-100' : 'scale-x-0')} />
             </button>
           );
         })}

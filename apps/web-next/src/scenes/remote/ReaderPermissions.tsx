@@ -180,7 +180,7 @@ export function ReaderPermissions({
           )}
         </div>
         <div className="sticky -bottom-6 -mx-2 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-paper-raised px-2 py-3">
-          <span className="min-w-0 flex-1 text-label text-mute-strong">
+          <span className="mr-auto basis-full text-label text-mute-strong sm:basis-auto">
             {tr('remote.effectiveOnSave')}
           </span>
           <Button size="sm" onClick={close}>

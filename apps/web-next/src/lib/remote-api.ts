@@ -1,6 +1,6 @@
 /**
  * AGENT-CODE-HOOK | Remote Sessions 的人类 HTTP 边界
- * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §6、§12.3–12.4、§12.9、§12.18、§12.20、RH-21、RH-25。
+ * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §6、§12.3–12.4、§12.9、§12.18、§12.20、RH-21、RH-25、§12.40。
  * 设备凭据与原生 RPC 不进入 Web。私有流仅使查询失效，绝不从提示合成状态或重放命令。
  * 变更时同步文档与 tests/remote.test.tsx，核对权限、断线、轮次和结果未知。
  */
@@ -15,6 +15,8 @@ import {
   authorizationDecisionSchema,
   authorizationPreviewResultSchema,
   authorizationPreviewSchema,
+  authorizationStatusResultSchema,
+  authorizationStatusSchema,
   commandRequestSchema,
   discoveryPolicySchema,
   renameEndpointSchema,
@@ -28,7 +30,6 @@ import {
   workspaceSchema,
   turnOutcomeSchema,
   type CommandRequest,
-  type Pairing,
   type RemoteCommandResult,
   type RemoteEndpoint,
   type RemoteSession,
@@ -321,16 +322,13 @@ export function remoteApi(access: AuthRetryAccess) {
         invalid();
       return result.data;
     },
-    async pair(signal: AbortSignal): Promise<Pairing> {
-      const data = await call('/pairings', signal, {});
-      if (
-        !isRecord(data) ||
-        typeof data.code !== 'string' ||
-        typeof data.expiresAt !== 'string' ||
-        !Number.isFinite(Date.parse(data.expiresAt))
-      )
-        invalid();
-      return { code: data.code, expiresAt: data.expiresAt };
+    async authorizationStatus(requestId: string, signal: AbortSignal) {
+      const body = authorizationStatusSchema.parse({ requestId });
+      const result = authorizationStatusResultSchema.safeParse(
+        await call('/authorizations/status', signal, body),
+      );
+      if (!result.success) invalid();
+      return result.data;
     },
     async revoke(signal: AbortSignal, endpointId?: string) {
       const data = await call(

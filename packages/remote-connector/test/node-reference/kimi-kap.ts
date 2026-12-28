@@ -115,7 +115,8 @@ async function registry(home: string, product: string): Promise<Instance> {
         port < 1 ||
         port > 65535 ||
         typeof host_version !== 'string' ||
-        !/^2\.10\.\d+$/.test(host_version)
+        (!/^2\.10\.\d+$/.test(host_version) &&
+          !(product === 'kimi-code-desktop' && /^2\.11\.[01]$/.test(host_version)))
       )
         continue;
       const loopback =

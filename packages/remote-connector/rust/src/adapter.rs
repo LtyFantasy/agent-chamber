@@ -1,4 +1,4 @@
-//! AGENT-CODE-HOOK | Remote Harness §4, §6.1, §7.1, §12.29–32.
+//! AGENT-CODE-HOOK | Remote Harness §4, §6.1, §7.1, §12.29–32, §12.41.
 //! The host owns authority, lease, sequencing and persistence. Adapters own
 //! native sessions. A reconnect must never retry a possibly applied command.
 use anyhow::Result;
@@ -11,6 +11,12 @@ use std::{
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
+
+/// Matches remote-protocol's OBSERVATION_LIMIT across all adapters on a device.
+pub(crate) const OBSERVATION_LIMIT: usize = 96;
+/// A heartbeat may report the timestamp of a recent native observation. It
+/// never extends the lifetime of a cached idle sample.
+pub(crate) const OBSERVATION_MAX_AGE_MS: i64 = 20_000;
 
 /// Issued locally after verifying the directory identity and current policy.
 /// Only the fields in view may travel in a catalog frame.
@@ -48,6 +54,11 @@ impl Ticket {
                 .as_str()
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .is_some_and(|t| t > Utc::now())
+    }
+    /// The cloud grants this only for one idle collaboration send. A Web send
+    /// cannot opt in, and an invalid envelope must never open a new channel.
+    pub fn idle_wake(&self) -> bool {
+        self.command["idleWake"] == true && crate::wire::idle_wake_action(self.action())
     }
     pub fn action(&self) -> &Value {
         &self.command["action"]

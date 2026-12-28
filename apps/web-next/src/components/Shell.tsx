@@ -25,7 +25,15 @@
 import { useUiText } from '../i18n/client';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { LOGIN_PATH } from '@agent-chamber/shared';
 import {
   Avatar,
@@ -59,6 +67,41 @@ function activeItem(pathname: string, href: string): boolean {
 
 const NAVIGATION_KEY = 'agent-chamber.web-next.navigation-collapsed.v1';
 
+// Generate the approved pattern once. Identical server/client positions keep hydration stable.
+// Particles at label height fade near the icon, leaving the text clear.
+function navigationParticles() {
+  let seed = 9317;
+  const sample = () => {
+    seed = (1664525 * seed + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  return Array.from({ length: 43 }, (_, index) => {
+    const y = (sample() - 0.5) * 94;
+    const outer = Math.abs(y) > 21;
+    const seconds = 2 + sample() * 2.8;
+    const opacity = sample() * 0.55 + 0.42;
+    const size = 1.3 + sample() * 2.1;
+    return (
+      <i
+        key={index}
+        style={
+          {
+            top: 50 + y + '%',
+            width: size,
+            height: size,
+            '--dust-y': (outer ? y * 0.24 : (sample() - 0.5) * 16) + 'px',
+            '--dust-x': (outer ? 105 + sample() * 105 : 32 + sample() * 20) + 'px',
+            '--dust-alpha': opacity,
+            animationDuration: seconds + 's',
+            animationDelay: -sample() * seconds + 's',
+          } as CSSProperties
+        }
+      />
+    );
+  });
+}
+const particles = navigationParticles();
+
 function Navigation({
   pathname,
   onNavigate,
@@ -74,6 +117,28 @@ function Navigation({
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null);
   const reminder = useSiteUpdate()?.reminder;
   const flyout = useRef<HTMLDivElement>(null);
+  const glow = useRef<HTMLSpanElement>(null);
+  const previousLink = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const marker = glow.current;
+    const next = marker?.parentElement ?? null;
+    const previous = previousLink.current;
+    previousLink.current = next;
+    if (
+      !marker?.animate ||
+      !next ||
+      !previous?.isConnected ||
+      previous === next ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return;
+    // Measure both links in the same frame so scrolling and collapsed rows need no offsets.
+    const dy = previous.getBoundingClientRect().top - next.getBoundingClientRect().top;
+    marker.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], {
+      duration: 335,
+      easing: 'cubic-bezier(.22,.8,.22,1)',
+    });
+  }, [pathname]);
 
   // Keep the label outside the scrolling clip but next to its link in Tab order.
   // Only track geometry while a compact item is being inspected.
@@ -153,22 +218,21 @@ function Navigation({
                 active ? 'text-ink' : 'text-ink2 hover:text-ink',
               )}
             >
-              <span
-                className={cn(
-                  'absolute left-0 top-1.5 bottom-1.5 w-0.5 bg-teal transition-all duration-500',
-                  active ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-0',
-                )}
-              />
-              <span
-                className={cn(
-                  'absolute inset-0 bg-gradient-to-r from-teal/10 to-transparent transition-opacity',
-                  active ? 'opacity-100' : 'opacity-0 group-hover:opacity-50',
-                )}
-              />
+              {active ? (
+                <span ref={glow} aria-hidden="true" className="nav-glow">
+                  <span className="nav-rail" />
+                  {particles}
+                </span>
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-gradient-to-r from-teal/10 to-transparent transition-opacity opacity-0 group-hover:opacity-50"
+                />
+              )}
               <Icon
                 name={item.icon}
                 size={collapsed ? 21 : 19}
-                className={cn('relative', active && 'text-teal-d')}
+                className={cn('relative', active && 'text-teal-d nav-glyph nav-' + item.icon)}
               />
               {collapsed && reviews && (
                 <span
@@ -371,13 +435,14 @@ export default function Shell({ children }: { children: ReactNode }) {
             <svg
               className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
               aria-hidden="true"
+              stroke="var(--color-header-line)"
             >
-              <line x1="1%" x2="42%" y1="66" y2="66" stroke="var(--color-header-line)" />
-              <line x1="42%" x2="43%" y1="66" y2="61" stroke="var(--color-header-line)" />
-              <line x1="43%" x2="98.6%" y1="61" y2="61" stroke="var(--color-header-line)" />
-              <line x1="98.6%" x2="99.2%" y1="61" y2="55" stroke="var(--color-header-line)" />
-              <line x1="1%" x2="12%" y1="66" y2="66" stroke="var(--color-teal)" strokeWidth="1.5" />
+              <line x1="1%" x2="42%" y1="66" y2="66" />
+              <line x1="42%" x2="43%" y1="66" y2="61" />
+              <line x1="43%" x2="98.6%" y1="61" y2="61" />
+              <line x1="98.6%" x2="99.2%" y1="61" y2="55" />
             </svg>
+            <span aria-hidden="true" className="header-breath" />
             <button
               type="button"
               aria-label={tr('components.openNavigation')}
@@ -499,7 +564,7 @@ export default function Shell({ children }: { children: ReactNode }) {
               <div aria-live="polite" className="sr-only">
                 {tr('components.currentPage', { value: pageName })}
               </div>
-              <div className="px-4 sm:px-6 xl:px-10 py-6 sm:py-8 min-h-full max-w-panel mx-auto has-[[data-remote-detail]]:p-0">
+              <div className="px-4 sm:px-6 xl:px-10 py-2 md:py-5 min-h-full max-w-panel mx-auto has-[[data-page-fill]]:h-full has-[[data-remote-detail]]:p-0">
                 {children}
               </div>
             </main>

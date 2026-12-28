@@ -337,12 +337,54 @@ async fn main() -> Result<()> {
     target["runtimeId"] = receipt["resumedRuntimeId"].clone();
     command(&d, &target, send("B"), "accepted").await?;
     f.answer(&d, "B").await?;
+    let mut d = d;
     if std::env::args().nth(3).as_deref() == Some("--duplex") {
         // The native prompt deliberately bypasses the Connector. Count stable
         // message IDs, not frames, since a snapshot may replay previous turns.
         cue(&format!("NATIVE {}", id["nativeId"].as_str().unwrap()))?;
         f.answer(&d, "D").await?;
-        command(&d, &target, send("E"), "accepted").await?;
+        // A fresh Connector sees the native writer, without a Web open,
+        // remembered subscription or any permission override.
+        d.close().await;
+        f.clear();
+        f.journal.lock().unwrap().clear();
+        d = dsh::new(ctx.clone());
+        d.discover().await?;
+        f.until(&d, "unopened idle writer", |s| {
+            s["capabilities"]["send"] == false
+                && d.presence()
+                    .iter()
+                    .any(|p| p["nativeId"] == id["nativeId"] && p["phase"] == "idle")
+        })
+        .await?;
+        ensure!(
+            f.messages().is_empty(),
+            "passive discovery replayed history"
+        );
+        target["runtimeId"] = f.latest()["runtimeId"].clone();
+        let a = json!({"kind":"send","mode":"auto","text":"RH24-QA-E","expectedTurnId":null});
+        ensure!(
+            command(&d, &target, a.clone(), "rejected").await?["reason"] == "open_required",
+            "ordinary send opened a channel"
+        );
+        let ticket = Ticket {
+            command: json!({"commandId":uid(),"target":target,"action":a,"idleWake":true,"expiresAt":(chrono::Utc::now()+chrono::Duration::seconds(30)).to_rfc3339()}),
+            cancel: Default::default(),
+        };
+        let receipt = d.execute(ticket).await?;
+        ensure!(
+            receipt["state"] == "accepted" && receipt["delivery"] == "native",
+            "idle wake {receipt}"
+        );
+        ensure!(
+            !f.journal
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|k| k.starts_with("dsh.")),
+            "remembered Web open"
+        );
+        println!("PASS DSH unopened writer, idle wake accepted/native");
         f.answer(&d, "E").await?;
         assert_eq!(f.latest()["nativeId"], id["nativeId"]);
         let messages = f.messages();

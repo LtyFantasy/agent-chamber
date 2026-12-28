@@ -226,6 +226,7 @@ async fn connect(l: &TcpListener, issued: &Issued, excluded: Vec<Value>) -> Resu
             "Session-Tools",
             "Directory",
             "Collaboration",
+            "Idle-Wake",
             "Presence",
             "Creation",
         ] {
@@ -249,7 +250,7 @@ async fn run() -> Result<()> {
         Codex::Auto,
     )?;
     let (paired, previous) = tokio::try_join!(
-        pair::bind(&mut d, &parent, "test", None, None, false, User),
+        pair::bind(&mut d, &parent, "test", None, false, User),
         authorize(&l, uid())
     )?;
     assert_eq!(paired, ());
@@ -279,13 +280,13 @@ async fn run() -> Result<()> {
         respond(c, Value::Null, 403).await
     };
     let (denied, response) = tokio::join!(
-        pair::bind(&mut next, &parent, "test", None, None, true, User),
+        pair::bind(&mut next, &parent, "test", None, true, User),
         deny,
     );
     response?;
     ensure!(denied.is_err() && Device::read(&parent)? == d);
     let (_, issued) = tokio::try_join!(
-        pair::bind(&mut next, &parent, "test", None, None, true, User),
+        pair::bind(&mut next, &parent, "test", None, true, User),
         authorize(&l, previous.endpoint)
     )?;
     ensure!(previous.key == issued.key && previous.token != issued.token);

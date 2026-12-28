@@ -1,7 +1,7 @@
 //! Scope-bound native clients. Each family refreshes independently. An error
 //! or slow native launch in one slot cannot stall approvals in another.
 use crate::{
-    adapter::{Adapter, Context, Ticket},
+    adapter::{Adapter, Context, Ticket, OBSERVATION_LIMIT},
     device::creation,
     host::Core,
     journal::Receipt,
@@ -112,7 +112,7 @@ impl Pool {
             for group in &groups {
                 if let Some(o) = group.get(i).filter(|o| core.allowed(o).is_some()) {
                     observations.push(o.clone());
-                    if observations.len() >= 96 {
+                    if observations.len() >= OBSERVATION_LIMIT {
                         return observations;
                     }
                 }
@@ -179,6 +179,10 @@ impl Pool {
             Some("workspace")
         } else if native && ready["sessionTools"] != true
             || ticket.command.get("notification").is_some() && ready["collaboration"] != true
+            || ticket.command["idleWake"] == true
+                && (ready["collaboration"] != true
+                    || !crate::device::HARNESSES.contains(&harness)
+                    || !ticket.idle_wake())
         {
             Some("unsupported")
         } else if full {

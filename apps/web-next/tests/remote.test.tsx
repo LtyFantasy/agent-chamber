@@ -96,6 +96,7 @@ const preview = () => ({
 });
 const previewResponse = jest.fn();
 const decisionResponse = jest.fn();
+const statusResponse = jest.fn();
 
 beforeEach(() => {
   session = original;
@@ -107,6 +108,7 @@ beforeEach(() => {
   readStatus = 200;
   mockAuth.user = testUser;
   previewResponse.mockReset().mockImplementation(() => ok(preview()));
+  statusResponse.mockReset().mockImplementation(() => ok({ status: 'approved' }));
   decisionResponse
     .mockReset()
     .mockImplementation(() => ok({ status: 'approved', confirmOnDevice: false }));
@@ -132,8 +134,8 @@ beforeEach(() => {
         return previewResponse(JSON.parse(String(init.body)), init.method);
       case '/authorizations/decide?claude=1':
         return decisionResponse(JSON.parse(String(init.body)), init.method);
-      case '/pairings':
-        return ok({ code: 'TEST-0000', expiresAt: new Date(Date.now() + 60000).toISOString() });
+      case '/authorizations/status':
+        return statusResponse(JSON.parse(String(init.body)), init.method, init.signal);
       case '/sessions/' + session.id + '/snapshot?recovery=1':
         if (readStatus !== 200)
           return { ok: false, status: readStatus, json: async () => ({ code: 404 }) };
@@ -1461,6 +1463,7 @@ describe('device display name', () => {
     fireEvent.click(button(/^重命名设备 另一端/));
     expect(screen.getByLabelText('设备名称')).toHaveValue('另一端');
     fireEvent.click(button('取消'));
+    expect(await within(screen.getByRole('dialog')).findByText('状态未知')).toBeVisible();
     expect(writes).toBe(1);
   });
 
@@ -1504,6 +1507,55 @@ describe('device Agent collaboration', () => {
   };
   const projectKey = 'project:' + linkId;
   const legacy = 'workspace:' + workspace.workspaceId;
+  it('reads one device on demand and keeps the ID and destructive action behind More', async () => {
+    const reads: string[] = [];
+    intercept((url, init) => {
+      if (!url.endsWith('/collaboration')) return;
+      reads.push(init.method + ' ' + url);
+      return ok({ ...initial, paused: true });
+    });
+    endpoints = [device, { ...device, id: linkId, name: '其他设备' }];
+    render(<RemotePage />);
+    fireEvent.click(await screen.findByRole('button', { name: '设备 · 2' }));
+    expect(reads).toEqual([]);
+    fireEvent.click(button('管理设备 主机 #854aa051'));
+    const detail = within(screen.getByRole('dialog', { name: '设备详情' }));
+    expect(await detail.findByText('已暂停')).toBeVisible();
+    expect(reads).toEqual(['GET ' + path]);
+    expect(detail.queryByText('断开并撤销')).toBeNull();
+    expect(detail.queryByText('#854aa051')).toBeNull();
+    fireEvent.click(button('更多设备操作'));
+    expect(detail.getByText('#854aa051')).toBeVisible();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(button('更多设备操作')).toHaveFocus();
+    expect(detail.queryByText('断开并撤销')).toBeNull();
+    fireEvent.click(button('查看已授权工作区'));
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(within(screen.getByRole('dialog')).getByText('项目目录')).toBeVisible();
+    fireEvent.click(button('返回设备'));
+    expect(await screen.findByText('已暂停')).toBeVisible();
+    fireEvent.click(button('更多设备操作'));
+    fireEvent.click(button('断开并撤销'));
+    fireEvent.click(button('取消'));
+    expect(await screen.findByRole('dialog', { name: '设备详情' })).toBeVisible();
+    expect(mockFetch.mock.calls.some(([url]) => url.endsWith('/revoke'))).toBe(false);
+  });
+
+  it('does not report revoked access as enabled even if an obsolete exception remains', async () => {
+    intercept((url) =>
+      url === path
+        ? ok({
+            ...initial,
+            defaults: closed,
+            projects: [{ projectKey, access: shared }],
+          })
+        : undefined,
+    );
+    render(<RemotePage />);
+    fireEvent.click(await screen.findByRole('button', { name: '管理设备 主机' }));
+    expect(await within(screen.getByRole('dialog')).findByText('已关闭')).toBeVisible();
+  });
+
   const change = (name: string, value: string) =>
     fireEvent.change(screen.getByLabelText(name), { target: { value } });
   const toggle = (name: string) => fireEvent.click(screen.getByRole('switch', { name }));
@@ -1525,6 +1577,46 @@ describe('device Agent collaboration', () => {
     return saved;
   };
 
+  it('applies recommendations only on save, keeping the version and project exceptions', async () => {
+    const projects = [{ projectKey: legacy, access: closed }];
+    const saved = writes({ ...initial, paused: true, projects });
+    await edit();
+    await screen.findByLabelText('可读最近正文条数');
+    change('可读最近正文条数', '101');
+    fireEvent.click(button('更多协作操作'));
+    fireEvent.click(button('使用推荐设置'));
+    expect(screen.getByLabelText('可读最近正文条数')).toHaveValue('100');
+    expect(screen.getByRole('switch', { name: '查看工作进展' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: '允许空闲时唤醒' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: '忙时插话' })).not.toBeChecked();
+    expect(button('暂停协作')).toBeEnabled();
+    expect(saved).toEqual([]);
+    fireEvent.click(button('保存设置'));
+    await screen.findByText(/已保存「主机」的智能体协作设置/);
+    expect(saved).toEqual([{ ...initial, defaults: { ...shared, steer: false }, projects }]);
+  });
+
+  it('protects drafts on exit, dismisses more actions first and restores the saved policy without writing', async () => {
+    const saved = writes(initial);
+    await edit();
+    await screen.findByLabelText('设置范围');
+    fireEvent.click(button('暂停协作'));
+    fireEvent.click(button('更多协作操作'));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(button('更多协作操作')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('放弃未保存的修改？')).toBeNull();
+    fireEvent.click(button('返回设备'));
+    fireEvent.click(button('继续编辑'));
+    expect(button('恢复协作')).toBeEnabled();
+    fireEvent.click(button('还原'));
+    expect(button('保存设置')).toBeDisabled();
+    change('可读最近正文条数', '');
+    fireEvent.click(button('关闭对话框'));
+    fireEvent.click(button('放弃并关闭'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(saved).toEqual([]);
+  });
+
   it('reads only on demand, groups shared projects and saves per-device and workspace changes without opening a session', async () => {
     const project = { ...workspace, workspaceId: 'first', projectId: linkId };
     endpoints = [
@@ -1542,6 +1634,7 @@ describe('device Agent collaboration', () => {
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '设备 · 1' }));
     expect(mockFetch.mock.calls.some(([url]) => url.endsWith(path))).toBe(false);
+    fireEvent.click(button('管理设备 主机 #854aa051'));
     fireEvent.click(button('智能体协作'));
     const select = await screen.findByLabelText('设置范围');
     expect(within(select).getAllByRole('option')).toHaveLength(3);
@@ -1556,7 +1649,7 @@ describe('device Agent collaboration', () => {
       expect(screen.getByText(/请输入 0 至 100/)).toBeVisible();
     }
     change('可读最近正文条数', '100');
-    toggle('空闲时话题提醒');
+    toggle('允许空闲时唤醒');
     toggle('忙时插话');
     change('设置范围', projectKey);
     toggle('查看目录和状态');
@@ -1636,7 +1729,8 @@ describe('device Agent collaboration', () => {
       await screen.findByLabelText('设置范围');
       change('设置范围', legacy);
       toggle('查看目录和状态');
-      fireEvent.click(screen.getByText('撤销协作授权'));
+      fireEvent.click(button('更多协作操作'));
+      fireEvent.click(button('撤销协作授权'));
       fireEvent.click(button(keepDirectory ? '仅保留原目录' : '关闭全部协作权限'));
       expect(saved).toEqual([]);
       fireEvent.click(button('保存设置'));
@@ -1656,6 +1750,10 @@ describe('device Agent collaboration', () => {
   );
 
   it('requires a fresh read after conflict and rejects missing, unchanged or invalid policy receipts', async () => {
+    // The summary may fail independently. Opening the editor must still fetch its own policy.
+    render(<RemotePage />);
+    fireEvent.click(await screen.findByRole('button', { name: '管理设备 主机' }));
+    expect(await within(screen.getByRole('dialog')).findByText('状态未知')).toBeVisible();
     let reads = 0;
     const saved: CollaborationPolicy[] = [];
     intercept((url, init) => {
@@ -1671,7 +1769,7 @@ describe('device Agent collaboration', () => {
         ? { ok: false, status: 409, json: async () => ({ code: 409 }) }
         : ok(body);
     });
-    await edit();
+    fireEvent.click(button('智能体协作'));
     await screen.findByText(/无法读取协作设置/);
     expect(screen.queryByRole('switch')).toBeNull();
     fireEvent.click(button('重新读取'));
@@ -1708,14 +1806,51 @@ describe('device discovery', () => {
   };
   const edit = async () => {
     fireEvent.click(await screen.findByRole('button', { name: '设备 · 1' }));
+    fireEvent.click(button('管理设备 主机 #854aa051'));
     fireEvent.click(button('设置发现范围'));
   };
 
   it('keeps a legacy device on its original grant until upgrade', async () => {
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '设备 · 1' }));
-    expect(screen.queryByText('设置发现范围')).toBeNull();
+    fireEvent.click(button('管理设备 主机 #854aa051'));
+    expect(screen.queryByRole('button', { name: '设置发现范围' })).toBeNull();
     expect(screen.getByText(/升级 Connector/)).toBeVisible();
+    expect(await within(screen.getByRole('dialog')).findByText('状态未知')).toBeVisible();
+  });
+
+  it('filters only the project list, keeps counts across tabs and warns only for new exclusions', async () => {
+    endpoints = [{ ...device, discovery: { ...discovery, excludedProjects: [linkId] } }];
+    const writes = jest.fn();
+    intercept((url) => (url === path ? writes() : undefined));
+    render(<RemotePage />);
+    await edit();
+    const projects = screen.getByRole('tab', { name: /项目 1 \/ 2/ });
+    expect(projects).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('#17c16d4a')).toBeVisible();
+    expect(screen.getByText('#0d171a22')).toBeVisible();
+    expect(screen.queryByText(/排除会话会清除/)).toBeNull();
+    fireEvent.click(button('仅已排除'));
+    expect(screen.getAllByRole('switch')).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText('查找项目'), { target: { value: '17c16d' } });
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(button('保存范围')).toBeDisabled();
+    fireEvent.click(button('仅已排除'));
+    fireEvent.click(screen.getByRole('switch', { name: '项目目录 #17c16d4a' }));
+    expect(projects).toHaveTextContent(/0 \/ 2/);
+    fireEvent.click(screen.getByRole('tab', { name: /客户端/ }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Codex' }));
+    expect(screen.getByText(/排除会话会清除/)).toBeVisible();
+    expect(screen.getByText(/2 项变更/)).toBeVisible();
+    fireEvent.click(button('返回设备'));
+    fireEvent.click(button('继续编辑'));
+    fireEvent.click(projects);
+    expect(screen.getByLabelText('查找项目')).toHaveValue('17c16d');
+    fireEvent.click(button('还原'));
+    expect(button('保存范围')).toBeDisabled();
+    expect(screen.getByRole('switch', { name: '项目目录 #17c16d4a' })).toBeChecked();
+    expect(screen.queryByText(/排除会话会清除/)).toBeNull();
+    expect(writes).not.toHaveBeenCalled();
   });
 
   it('keeps selected mode until an explicit save and can return without carrying exclusions', async () => {
@@ -1742,6 +1877,7 @@ describe('device discovery', () => {
     expect(button('保存范围')).toBeDisabled();
     fireEvent.change(screen.getByLabelText('发现方式'), { target: { value: 'all' } });
     expect(screen.getByText(/设备上报项目后/)).toBeVisible();
+    fireEvent.click(screen.getByRole('tab', { name: /客户端/ }));
     fireEvent.click(screen.getByRole('switch', { name: 'Kimi Code Web' }));
     expect(writes).toEqual([]);
     fireEvent.click(button('保存范围'));
@@ -1778,9 +1914,11 @@ describe('device discovery', () => {
     render(<RemotePage />);
     await edit();
     expect(screen.queryByLabelText('发现方式')).toBeNull();
-    const switches = screen.getAllByRole('switch');
-    expect(switches).toHaveLength(7);
-    switches.forEach((toggle) => fireEvent.click(toggle));
+    expect(screen.getAllByRole('switch')).toHaveLength(2);
+    screen.getAllByRole('switch').forEach((toggle) => fireEvent.click(toggle));
+    fireEvent.click(screen.getByRole('tab', { name: /客户端/ }));
+    expect(screen.getAllByRole('switch')).toHaveLength(5);
+    screen.getAllByRole('switch').forEach((toggle) => fireEvent.click(toggle));
     expect(screen.getByText(/全部客户端已关闭/)).toBeVisible();
     fireEvent.click(button('保存范围'));
     await screen.findByText(/已排除 5 个客户端、2 个项目/);
@@ -1817,7 +1955,8 @@ describe('device discovery', () => {
     await open();
     fireEvent.change(screen.getByLabelText('消息'), { target: { value: '保留未受影响的草稿' } });
     await edit();
-    fireEvent.click(screen.getAllByRole('switch')[1]);
+    fireEvent.click(screen.getByRole('tab', { name: /客户端/ }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Kimi Code Desktop' }));
     fireEvent.click(button('保存范围'));
     await screen.findByText(/已保存.*发现范围/);
     fireEvent.click(button('关闭对话框'));
@@ -1836,6 +1975,7 @@ describe('device discovery', () => {
     intercept((url) => (url === path ? write() : undefined));
     render(<RemotePage />);
     await edit();
+    fireEvent.click(screen.getByRole('tab', { name: /客户端/ }));
     fireEvent.click(screen.getByRole('switch', { name: 'Codex' }));
     fireEvent.click(button('保存范围'));
     await screen.findByText(/未覆盖其他修改/);
@@ -2046,6 +2186,127 @@ describe('remote device authorization', () => {
   };
   const radio = (name: string | RegExp) => screen.getByRole('radio', { name });
 
+  it('waits for this claim and a fresh directory before offering the exact namesake', async () => {
+    const fresh = deferred<unknown>();
+    const policyRequests: string[] = [];
+    endpoints = [device, { ...device, id: original.id }];
+    previewResponse.mockReturnValueOnce(ok({ ...preview(), name: device.name }));
+    statusResponse
+      .mockReturnValueOnce(ok({ status: 'approved' }))
+      .mockReturnValueOnce(ok({ status: 'claimed', endpointId: original.id }));
+    intercept((path, init) => {
+      if (path === '/endpoints' && statusResponse.mock.calls.length >= 2) return fresh.promise;
+      if (path.endsWith('/collaboration')) {
+        policyRequests.push(init.method + ' ' + path);
+        return ok({
+          version: requestId,
+          paused: false,
+          defaults: {
+            directory: true,
+            activity: true,
+            messageLimit: 100,
+            wake: true,
+            steer: false,
+          },
+          projects: [],
+        });
+      }
+    });
+    render(<RemotePage />);
+    const approve = await screen.findByRole('button', { name: '同意授权' });
+    jest.useFakeTimers();
+    try {
+      fireEvent.click(approve);
+      await act(() => jest.advanceTimersByTimeAsync(0));
+      expect(statusResponse).toHaveBeenCalledWith({ requestId }, 'POST', expect.anything());
+      expect(screen.queryByText('管理协作设置')).toBeNull();
+      await act(() => jest.advanceTimersByTimeAsync(3000));
+      expect(statusResponse).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('管理协作设置')).toBeNull();
+      await act(async () => fresh.resolve(ok(endpoints)));
+      const dialog = within(screen.getByRole('dialog'));
+      expect(dialog.getByText('#' + original.id.slice(0, 8))).toBeVisible();
+      expect(policyRequests).toEqual([]);
+      fireEvent.click(button('管理协作设置'));
+      await screen.findByLabelText('设置范围');
+      expect(screen.getByRole('switch', { name: '允许空闲时唤醒' })).toBeChecked();
+      expect(screen.getByLabelText('可读最近正文条数')).toHaveValue('100');
+      expect(screen.queryByText('使用推荐设置')).toBeNull();
+      expect(policyRequests).toEqual(['GET /endpoints/' + original.id + '/collaboration']);
+      expect(requests).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([device.id, original.id])(
+    'checks the restored ID before offering setup (%s)',
+    async (id) => {
+      endpoints = [device, { ...device, id: original.id }];
+      previewResponse.mockReturnValueOnce(ok({ ...preview(), recovery: { targets: [target] } }));
+      statusResponse.mockReturnValueOnce(ok({ status: 'claimed', endpointId: id }));
+      render(<RemotePage />);
+      fireEvent.click(await screen.findByRole('radio', { name: /#854aa051/ }));
+      fireEvent.click(button('核对恢复'));
+      fireEvent.click(button('确认恢复并授权'));
+      if (id === device.id) {
+        expect(await screen.findByText('管理协作设置')).toBeVisible();
+        expect(screen.getByText(/已为这台设备启用智能体协作/)).toBeVisible();
+      } else {
+        await screen.findByText(/电脑终端显示配对成功后/);
+        expect(screen.queryByText('管理协作设置')).toBeNull();
+      }
+      fireEvent.click(button('完成'));
+      expect(mockFetch.mock.calls.some(([url]) => url.endsWith('/collaboration'))).toBe(false);
+    },
+  );
+
+  it.each([
+    { ok: false, status: 404, json: async () => ({ code: 404 }) },
+    ok({ status: 'approved', endpointId: device.id }),
+    ok({ status: 'claimed', endpointId: original.id }),
+  ])('leaves no shortcut on unavailable, malformed or missing devices (%#)', async (reply) => {
+    endpoints = [device];
+    statusResponse.mockReturnValueOnce(reply);
+    render(<RemotePage />);
+    fireEvent.click(await screen.findByRole('button', { name: '同意授权' }));
+    await screen.findByText(/电脑终端显示配对成功后/);
+    expect(screen.queryByText('管理协作设置')).toBeNull();
+    expect(button('完成')).toBeEnabled();
+    expect(decisionResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['dismiss', 'account', 'expiry'])(
+    'abandons an outstanding claim on %s',
+    async (reason) => {
+      const pending = deferred<unknown>();
+      statusResponse.mockReturnValueOnce(pending.promise);
+      const page = render(<RemotePage />);
+      fireEvent.click(await screen.findByRole('button', { name: '同意授权' }));
+      await waitFor(() => expect(statusResponse).toHaveBeenCalledTimes(1));
+      const signal = statusResponse.mock.calls[0][2];
+      if (reason === 'dismiss') fireEvent.click(button('完成'));
+      if (reason === 'account') {
+        mockAuth.user = { ...testUser, id: 'other' };
+        page.rerender(<RemotePage />);
+      }
+      if (reason === 'expiry') {
+        const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+        try {
+          await act(async () => pending.resolve(ok({ status: 'claimed', endpointId: device.id })));
+          await screen.findByText(/电脑终端显示配对成功后/);
+        } finally {
+          now.mockRestore();
+        }
+      } else {
+        expect(signal.aborted).toBe(true);
+        await act(async () => pending.resolve(ok({ status: 'claimed', endpointId: device.id })));
+      }
+      expect(screen.queryByText('管理协作设置')).toBeNull();
+      expect(statusResponse).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps one-click approval for a new name without claiming another device', async () => {
     previewResponse.mockReturnValueOnce(
       ok({ ...preview(), recovery: { targets: [{ ...target, name: '家中电脑' }] } }),
@@ -2055,10 +2316,27 @@ describe('remote device authorization', () => {
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByText(/不支持恢复/)).toBeNull();
     expect(button('找回其他名称的设备')).toBeVisible();
+    const collaboration = screen.getByRole('checkbox', { name: '启用智能体协作' });
+    expect(collaboration).toBeChecked();
+    expect(collaboration).toHaveAccessibleDescription(/按需读取最近 100 条对话.*忙时不插话/);
     fireEvent.click(button('同意授权'));
     await screen.findByText(/等待设备完成配对/);
     expect(decisionResponse).toHaveBeenCalledWith(
-      { requestId, decision: 'approve', linkId },
+      { requestId, decision: 'approve', linkId, enableCollaboration: true },
+      'POST',
+    );
+  });
+
+  it('shows a declined collaboration choice only once the requested device is paired', async () => {
+    endpoints = [device];
+    statusResponse.mockReturnValueOnce(ok({ status: 'claimed', endpointId: device.id }));
+    render(<RemotePage />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: '启用智能体协作' }));
+    fireEvent.click(button('同意授权'));
+    expect(await screen.findByText(/这台设备的智能体协作已暂停/)).toBeVisible();
+    expect(button('管理协作设置')).toBeVisible();
+    expect(decisionResponse).toHaveBeenCalledWith(
+      { requestId, decision: 'approve', linkId, enableCollaboration: false },
       'POST',
     );
   });
@@ -2094,7 +2372,7 @@ describe('remote device authorization', () => {
     fireEvent.click(button('新增设备并授权'));
     await screen.findByText(/等待设备完成配对/);
     expect(decisionResponse).toHaveBeenCalledWith(
-      { requestId, decision: 'approve', linkId, createAnother: true },
+      { requestId, decision: 'approve', linkId, createAnother: true, enableCollaboration: true },
       'POST',
     );
   });
@@ -2122,6 +2400,7 @@ describe('remote device authorization', () => {
       {
         requestId,
         decision: 'approve',
+        enableCollaboration: true,
         linkId,
         replace: { endpointId: device.id, revision: target.revision },
       },
@@ -2146,6 +2425,7 @@ describe('remote device authorization', () => {
     fireEvent.click(radio(/这是另一台设备/));
     fireEvent.click(button('拒绝'));
     await screen.findByText(/已拒绝这次配对请求/);
+    expect(statusResponse).not.toHaveBeenCalled();
     expect(decisionResponse).toHaveBeenCalledWith({ requestId, decision: 'deny', linkId }, 'POST');
   });
 
@@ -2197,17 +2477,22 @@ describe('remote device authorization', () => {
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: '同意授权' })).toBeNull();
     expect(confirmation.getByText('#854aa051')).toBeVisible();
-    expect(confirmation.getByText(/旧授权失效/)).toHaveTextContent(/重新开启智能体协作/);
+    expect(confirmation.getByText(/旧授权失效/)).toHaveTextContent(
+      /旧会话绑定和项目单独设置将清除/,
+    );
+    expect(confirmation.getByRole('checkbox', { name: '启用智能体协作' })).toBeChecked();
     expect(confirmation.getByText('此设备上所有现有和新增项目')).toBeVisible();
     expect(confirmation.queryByText(/Kimi Code Web/)).toBeNull();
     expect(confirmation.getByText(testUser.email)).toBeVisible();
     expect(button('确认恢复并授权')).toBeDisabled();
-    fireEvent.click(confirmation.getByRole('checkbox'));
+    fireEvent.click(confirmation.getByRole('checkbox', { name: /我同意用以上范围/ }));
     fireEvent.click(confirmation.getByRole('button', { name: '返回' }));
     fireEvent.click(button('核对恢复'));
     expect(button('确认恢复并授权')).toBeDisabled();
     expect(decisionResponse).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('checkbox', { name: '启用智能体协作' }));
+    expect(button('确认恢复并授权')).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /我同意用以上范围/ }));
     const approve = button('确认恢复并授权');
     fireEvent.click(approve);
     fireEvent.click(approve);
@@ -2217,13 +2502,14 @@ describe('remote device authorization', () => {
         requestId,
         linkId,
         decision: 'approve',
+        enableCollaboration: false,
         replace: { endpointId: device.id, revision: target.revision, confirmScopeChange: true },
       },
       'POST',
     );
     result.resolve(ok({ status: 'approved', confirmOnDevice: false }));
     await screen.findByText(/等待设备完成配对/);
-    expect(screen.getByText(/旧会话绑定会清除/)).toHaveTextContent(/重新开启智能体协作/);
+    expect(screen.queryByText(/这台设备的智能体协作已暂停/)).toBeNull();
   });
 
   it('discards the entire replacement flow when the signed-in account changes', async () => {
@@ -2234,7 +2520,7 @@ describe('remote device authorization', () => {
     await screen.findByLabelText('配对核对码');
     expect(screen.queryByRole('radio')).toBeNull();
     expect(button('确认恢复并授权')).toBeDisabled();
-    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /我同意用以上范围/ }));
     expect(button('确认恢复并授权')).toBeEnabled();
     mockAuth.user = { ...testUser, id: 'other', email: 'other@example.test' };
     view.rerender(<RemotePage />);
@@ -2272,7 +2558,8 @@ describe('remote device authorization', () => {
     await screen.findByLabelText('配对核对码');
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.getByText('#854aa051')).toBeVisible();
-    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /我同意用以上范围/ })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: '启用智能体协作' })).toBeChecked();
     expect(decisionResponse).not.toHaveBeenCalled();
     fireEvent.click(button('确认恢复并授权'));
     await screen.findByText(/核对账号并确认/);
@@ -2280,6 +2567,7 @@ describe('remote device authorization', () => {
       {
         requestId,
         decision: 'approve',
+        enableCollaboration: true,
         replace: { endpointId: device.id, revision: target.revision },
       },
       'POST',
@@ -2305,6 +2593,7 @@ describe('remote device authorization', () => {
     fireEvent.click(radio(/#854aa051/));
     fireEvent.click(button('拒绝'));
     await screen.findByText(/已拒绝这次配对请求/);
+    expect(statusResponse).not.toHaveBeenCalled();
     expect(decisionResponse).toHaveBeenLastCalledWith(
       { requestId, decision: 'deny', linkId },
       'POST',
@@ -2395,7 +2684,7 @@ describe('remote device authorization', () => {
     expect(screen.getByRole('dialog')).toBeVisible();
     expect(decisionResponse).toHaveBeenCalledTimes(1);
     expect(decisionResponse).toHaveBeenCalledWith(
-      { requestId, decision: 'approve', linkId },
+      { requestId, decision: 'approve', linkId, enableCollaboration: true },
       'POST',
     );
     result.resolve(ok({ status: 'approved', confirmOnDevice: false }));
@@ -2421,12 +2710,18 @@ describe('remote device authorization', () => {
     fireEvent.click(button('查看请求'));
     await screen.findByLabelText('配对核对码');
     expect(previewResponse).toHaveBeenCalledWith({ userCode: 'ABC234' }, 'POST');
+    fireEvent.click(screen.getByRole('checkbox', { name: '启用智能体协作' }));
     expect(decisionResponse).not.toHaveBeenCalled();
     fireEvent.click(button('同意授权'));
     expect(await screen.findByText(/核对账号并确认/)).toHaveTextContent(
       '#' + testUser.id.slice(0, 8),
     );
-    expect(decisionResponse).toHaveBeenCalledWith({ requestId, decision: 'approve' }, 'POST');
+    expect(decisionResponse).toHaveBeenCalledWith(
+      { requestId, decision: 'approve', enableCollaboration: false },
+      'POST',
+    );
+    expect(statusResponse).toHaveBeenCalledWith({ requestId }, 'POST', expect.anything());
+    expect(screen.queryByText('管理协作设置')).toBeNull();
   });
 
   it('submits denial only on an explicit click', async () => {
@@ -2434,6 +2729,7 @@ describe('remote device authorization', () => {
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '拒绝' }));
     await screen.findByText(/已拒绝这次配对请求/);
+    expect(statusResponse).not.toHaveBeenCalled();
     expect(decisionResponse).toHaveBeenCalledWith({ requestId, decision: 'deny', linkId }, 'POST');
   });
 
@@ -2507,19 +2803,17 @@ describe('remote device authorization', () => {
   });
 });
 
-it('confirms cloud removal and presents pairing secrets only on demand', async () => {
+it('confirms cloud removal and only accepts a device-initiated pairing', async () => {
   await open();
   fireEvent.click(button('清除云端会话'));
   expect(screen.getByText(/恢复同步需要重新配对/)).toBeInTheDocument();
   fireEvent.click(button('确认清除'));
   fireEvent.click(await screen.findByRole('button', { name: '配对设备' }));
   await screen.findByText(/本站暂时没有可用的安装包/);
-  expect(screen.queryByText('TEST-0000')).toBeNull();
-  fireEvent.click(screen.getByText(/旧版 Connector/));
-  fireEvent.click(button('生成配对码'));
-  expect(await screen.findByText('TEST-0000')).toBeInTheDocument();
+  expect(screen.getByLabelText('六位码')).toBeVisible();
+  expect(screen.queryByText(/旧版 Connector|生成配对码|--legacy/)).toBeNull();
+  expect(mockFetch.mock.calls.some(([url]) => String(url).endsWith('/pairings'))).toBe(false);
   fireEvent.click(button('关闭对话框'));
-  expect(screen.queryByText('TEST-0000')).toBeNull();
 });
 
 const releaseUrl = window.location.origin + '/connector/windows-x64/rust-release.json';
@@ -2567,9 +2861,6 @@ describe('Windows 安装包', () => {
         redirect: 'error',
       });
       expect(options.headers).toBeUndefined();
-      fireEvent.click(screen.getByText(/旧版 Connector/));
-      fireEvent.click(button('生成配对码'));
-      await screen.findByText('TEST-0000');
       fireEvent.click(button('复制安装命令'));
       await screen.findByText(/已复制安装命令/);
       const command: string = writeText.mock.calls[0][0];
@@ -2588,7 +2879,7 @@ describe('Windows 安装包', () => {
       );
       expect(command.indexOf('SHA-256 校验失败')).toBeLessThan(command.indexOf('& $exe install'));
       expect(command).not.toMatch(
-        /[\r\n]|TEST-0000|test-access|unrelated|--workspace|--harness|\biex\b|Invoke-Expression/i,
+        /[\r\n]|--legacy|test-access|unrelated|--workspace|--harness|\biex\b|Invoke-Expression/i,
       );
       const preview = screen.getByText(/& \$exe install/, { selector: 'pre' });
       expect(preview).not.toBeVisible();
@@ -2753,7 +3044,7 @@ it('offers only supported installations and copies a single PowerShell harness a
   }
 });
 
-it('copies only the install command and does not attribute another new device to the pairing code', async () => {
+it('copies only the install command and does not treat unrelated devices as pairing confirmation', async () => {
   endpoints = [];
   const writeText = jest
     .fn()
@@ -2764,10 +3055,7 @@ it('copies only the install command and does not attribute another new device to
   try {
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '配对设备' }));
-    fireEvent.click(screen.getByText(/旧版 Connector/));
-    fireEvent.click(button('生成配对码'));
-    await screen.findByText('TEST-0000');
-    fireEvent.click(button('复制安装命令'));
+    fireEvent.click(await screen.findByRole('button', { name: '复制安装命令' }));
     await screen.findByText(/已复制安装命令/);
     expect(writeText).toHaveBeenCalledWith(
       '.\\chamber-connector.exe install --server ' +
@@ -2777,13 +3065,14 @@ it('copies only the install command and does not attribute another new device to
     await screen.findByText(/手动复制/);
     endpoints = [device, { ...device, id: original.id }];
     fireEvent(window, new Event('online'));
-    await screen.findByText(/检测到新设备/);
-    expect(screen.getByText('TEST-0000')).toBeVisible();
-    fireEvent.click(button('核对设备'));
+    await screen.findByRole('button', { name: '设备 · 2', hidden: true });
+    expect(screen.queryByText('管理协作设置')).toBeNull();
+    expect(screen.queryByText(/配对完成|检测到新设备/)).toBeNull();
+    fireEvent.click(button('关闭对话框'));
+    fireEvent.click(await screen.findByRole('button', { name: '设备 · 2' }));
     const management = within(screen.getByRole('dialog'));
     expect(management.getByText('#' + device.id.slice(0, 8))).toBeVisible();
     expect(management.getByText('#' + original.id.slice(0, 8))).toBeVisible();
-    expect(screen.queryByText('TEST-0000')).toBeNull();
   } finally {
     if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
     else Reflect.deleteProperty(navigator, 'clipboard');
@@ -2796,6 +3085,10 @@ it.each([
 ])('requires confirmation before %s', async (name, path) => {
   await open();
   fireEvent.click(button(/设备 · 1/));
+  if (name === '断开并撤销') {
+    fireEvent.click(button('管理设备 主机 #854aa051'));
+    fireEvent.click(button('更多设备操作'));
+  }
   fireEvent.click(button(name));
   expect(screen.getByText(/撤权不会清除云端记录/)).toBeVisible();
   fireEvent.click(button('确认撤销'));
@@ -2993,7 +3286,7 @@ it('explains Kimi reminder routing without preselecting allowances or opening th
   setKimiFixture('yolo', 'queue');
   const { writes } = await openBindingEditor(sharedBinding);
   fireEvent.click(button(/设置协作权限 协作者/));
-  fireEvent.click(screen.getByRole('switch', { name: '接收话题提醒' }));
+  fireEvent.click(screen.getByRole('switch', { name: '接收提醒和直发消息' }));
   expect(screen.getByRole('switch', { name: '允许忙时提醒' })).not.toBeChecked();
   expect(screen.queryByRole('switch', { name: '允许忙时插话' })).toBeNull();
   expect(screen.getByText(/忙时提醒将进入原生队列/)).toBeVisible();
@@ -3009,7 +3302,7 @@ it('limits activity, messages and reminders per reader and sends only the chosen
   const toggle = (name: string) => screen.getByRole('switch', { name });
   fireEvent.click(button(/设置协作权限 协作者/));
   expect(toggle('查看活动摘要')).not.toBeChecked();
-  expect(toggle('接收话题提醒')).not.toBeChecked();
+  expect(toggle('接收提醒和直发消息')).not.toBeChecked();
   expect(screen.queryByRole('switch', { name: '允许空闲唤醒' })).toBeNull();
   const limit = screen.getByLabelText('可读取最近消息条数');
   expect(limit).toHaveValue('0');
@@ -3019,15 +3312,17 @@ it('limits activity, messages and reminders per reader and sends only the chosen
   }
   fireEvent.change(limit, { target: { value: '100' } });
   fireEvent.click(toggle('查看活动摘要'));
-  fireEvent.click(toggle('接收话题提醒'));
+  fireEvent.click(toggle('接收提醒和直发消息'));
   expect(screen.getByText(/上次同步为完全访问/)).toBeInTheDocument();
   fireEvent.click(toggle('允许空闲唤醒'));
   fireEvent.click(toggle('允许忙时插话'));
-  fireEvent.click(toggle('接收话题提醒'));
-  fireEvent.click(toggle('接收话题提醒'));
+  fireEvent.click(toggle('接收提醒和直发消息'));
+  fireEvent.click(toggle('接收提醒和直发消息'));
   expect(toggle('允许空闲唤醒')).not.toBeChecked();
   expect(toggle('允许忙时插话')).not.toBeChecked();
   fireEvent.click(toggle('允许空闲唤醒'));
+  expect(screen.getByText(/直发消息会带正文/)).toBeVisible();
+  expect(screen.getByText(/填写后仅允许指定话题提醒/)).toBeVisible();
   const topics = screen.getByLabelText('允许提醒的话题');
   for (const value of [
     ',',
@@ -3043,7 +3338,7 @@ it('limits activity, messages and reminders per reader and sends only the chosen
   fireEvent.change(topics, { target: { value: [href, device.id, linkId].join('\n') } });
   fireEvent.click(button('应用权限'));
   expect(writes).toEqual([]);
-  fireEvent.click(toggle('暂停接收所有话题提醒'));
+  fireEvent.click(toggle('暂停提醒和直发消息'));
   fireEvent.click(button('保存设置'));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   expect(writes).toEqual([
@@ -3087,7 +3382,7 @@ it.each(['directory', 'selected', 'rebind'])(
     });
     if (source === 'rebind') {
       fireEvent.change(screen.getByLabelText('绑定我的智能体'), { target: { value: device.id } });
-      expect(screen.getByRole('switch', { name: '暂停接收所有话题提醒' })).not.toBeChecked();
+      expect(screen.getByRole('switch', { name: '暂停提醒和直发消息' })).not.toBeChecked();
     } else {
       const reader = screen.getByRole('checkbox', { name: /协作者/ });
       fireEvent.click(source === 'directory' ? reader : button(/移除共享对象/));

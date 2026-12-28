@@ -411,6 +411,7 @@ impl Service {
         for key in [
             "X-Chamber-Presence",
             "X-Chamber-Collaboration",
+            "X-Chamber-Idle-Wake",
             "X-Chamber-Directory",
             "X-Chamber-Session-Tools",
             "X-Chamber-Reasoning-Ranges",

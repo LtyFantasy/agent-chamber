@@ -14,6 +14,7 @@ describe('Remote authorization route limits', () => {
   const service = {
     start: jest.fn(() => ({})),
     preview: jest.fn(() => ({})),
+    status: jest.fn(() => ({ status: 'approved' })),
     poll: jest.fn(() => ({ status: 'pending' })),
   };
   const route = (action: string) =>
@@ -70,6 +71,19 @@ describe('Remote authorization route limits', () => {
     const deviceCode = randomBytes(32).toString('base64url');
     for (let i = 0; i < 21; i++) await route('poll').send({ deviceCode }).expect(201);
     expect(service.poll).toHaveBeenCalledTimes(21);
+  }, 10_000);
+
+  it('lets owners follow claims independently of the short-code limit', async () => {
+    const requestId = randomUUID();
+    const owner = randomUUID();
+    const status = (id: string) =>
+      route('status')
+        .set('Authorization', 'Bearer ' + id)
+        .send({ requestId });
+    for (let i = 0; i < 60; i++) await status(owner).expect(201);
+    expect(service.status).toHaveBeenCalledWith(owner, requestId);
+    await status(owner).expect(429).expect('Retry-After-actor', /\d+/);
+    await status(randomUUID()).expect(201);
   }, 10_000);
 
   it('counts six-character lookups independently per user and caps the whole IP', async () => {

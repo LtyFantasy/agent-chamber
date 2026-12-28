@@ -7,7 +7,7 @@
  * [代码职责]
  *   - 约束设备上报与服务端下发的数据，隔离原生 RPC 和浏览器可见字段。
  * [权威文档]
- *   - Agent Chamber DocSpace /plans/remote-harness-sessions-prototype.md §3.5–3.6、§4.2、§6.1、§12.7、§12.9、§12.14–15、§12.18、§12.20、§12.29、§12.31、§12.34、§12.37
+ *   - Agent Chamber DocSpace /plans/remote-harness-sessions-prototype.md §3.5–3.6、§4.2、§6.1、§12.7、§12.9、§12.14–15、§12.18、§12.20、§12.29、§12.31、§12.34、§12.37、§12.41、§12.42
  * [关键不变量]
  *   - 设备只提交本机事实，云端 UUID 和人类归属由服务器决定。发送选择与送达证据独立。
  *   - RH-14 Claude Code 普通打开只读或附着。恢复须显式选择且无活动，权限档位仅供新建。
@@ -314,11 +314,13 @@ export type RemoteWorkspace = z.infer<typeof endpointWorkspaceSchema>;
 export function collaborationProjectKey(w: Pick<RemoteWorkspace, 'workspaceId' | 'projectId'>) {
   return w.projectId ? 'project:' + w.projectId : 'workspace:' + w.workspaceId;
 }
+/** Maximum readable dialogue window. Each read still requests its own page. */
+export const MAX_COLLABORATION_MESSAGES = 100;
 export const collaborationAccessSchema = z
   .strictObject({
     directory: z.boolean(),
     activity: z.boolean(),
-    messageLimit: z.number().int().min(0).max(100),
+    messageLimit: z.number().int().min(0).max(MAX_COLLABORATION_MESSAGES),
     wake: z.boolean(),
     steer: z.boolean(),
   })
@@ -343,6 +345,20 @@ export const collaborationPolicySchema = z
   })
   .refine((p) => new Set(p.projects.map((r) => r.projectKey)).size === p.projects.length);
 export type CollaborationPolicy = z.infer<typeof collaborationPolicySchema>;
+/** RH-38. A fresh device policy, separate from project overrides and bound readers. */
+export function initialCollaboration(enabled = true): Omit<CollaborationPolicy, 'version'> {
+  return {
+    paused: !enabled,
+    defaults: {
+      directory: true,
+      activity: true,
+      messageLimit: MAX_COLLABORATION_MESSAGES,
+      wake: true,
+      steer: false,
+    },
+    projects: [],
+  };
+}
 // 申请会同时显示在终端和页面。仅容许可见单行文字，禁止路径和改变显示方向的控制字符。
 const singleLine = z
   .string()
@@ -728,11 +744,23 @@ export const deviceCommandSchema = z
   .strictObject({
     commandId: id,
     notification: notificationSchema.optional(),
+    /** RH-37. Device-only opt-in for an idle collaboration turn on a native receiver. */
+    idleWake: z.literal(true).optional(),
     target: targetSchema.nullable(),
     action: actionSchema,
     expiresAt: timestamp,
   })
   .refine((c) => (c.action.kind === 'create') === (c.target === null), 'Invalid command scope')
+  .refine(
+    ({ idleWake, action: a }) =>
+      !idleWake ||
+      (a.kind === 'send' &&
+        a.mode === 'auto' &&
+        a.expectedTurnId === null &&
+        !a.confirmUnknownAccess &&
+        !a.attachments),
+    'Invalid idle wake',
+  )
   .refine(
     ({ notification: n, action: a }) =>
       !n ||
@@ -883,7 +911,7 @@ export const permissionSchema = z
   .strictObject({
     readerId: id.toLowerCase(),
     activity: z.boolean(),
-    messageLimit: z.number().int().min(0).max(100),
+    messageLimit: z.number().int().min(0).max(MAX_COLLABORATION_MESSAGES),
     notify: z.boolean(),
     wake: z.boolean(),
     steer: z.boolean(),
@@ -914,10 +942,6 @@ export const bindingSchema = z
       new Set(v.readerIds).size === v.readerIds.length,
   );
 export type SessionBinding = z.infer<typeof bindingSchema>;
-export const redeemSchema = z.strictObject({
-  code: z.string().min(8).max(128),
-  name: z.string().trim().min(1).max(96),
-});
 
 /** §12.20 仅修改云端显示名。先拒绝换行等控制字符，再按去掉首尾空白后的 UTF-16 长度校验。 */
 export const renameEndpointSchema = z.strictObject({
@@ -936,16 +960,12 @@ export const renameEndpointSchema = z.strictObject({
 });
 export type RenameEndpoint = z.infer<typeof renameEndpointSchema>;
 
-export interface Pairing {
-  code: string;
-  expiresAt: string;
-}
 export interface Credential {
   endpointId: string;
   token: string;
 }
 
-/** 新版由设备发起。短码供人类查找申请，绝不混用旧版一次兑换码或设备领取凭据。 */
+/** 配对由设备发起。短码仅供人类查找申请，不能作为设备领取凭据。 */
 export const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const canonicalUserCode = z.string().regex(new RegExp('^[' + USER_CODE_ALPHABET + ']{6}$'));
 export const userCodeSchema = z
@@ -1031,6 +1051,8 @@ export const authorizationDecisionSchema = z
     requestId: id,
     decision: z.enum(['approve', 'deny']),
     linkId: id.optional(),
+    /** Owner choice for this approval. Omitted on older pages and never set by Connector. */
+    enableCollaboration: z.boolean().optional(),
     /** Explicit choice of a different machine despite a matching name. */
     createAnother: z.literal(true).optional(),
     replace: z
@@ -1041,16 +1063,24 @@ export const authorizationDecisionSchema = z
       })
       .optional(),
   })
-  .refine(
-    (r) =>
-      (!r.replace && !r.createAnother) ||
-      (r.decision === 'approve' && !(r.replace && r.createAnother)),
+  .refine((r) =>
+    r.decision === 'approve'
+      ? !(r.replace && r.createAnother)
+      : !r.replace && !r.createAnother && r.enableCollaboration === undefined,
   );
 export const authorizationDecisionResultSchema = z.strictObject({
   status: z.enum(['approved', 'denied']),
   confirmOnDevice: z.boolean(),
 });
 export type AuthorizationDecision = z.infer<typeof authorizationDecisionResultSchema>;
+
+/** Only the approving human can follow a request. A replacement target is not a claim receipt. */
+export const authorizationStatusSchema = z.strictObject({ requestId: id });
+export const authorizationStatusResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('approved') }),
+  z.strictObject({ status: z.literal('claimed'), endpointId: id }),
+]);
+export type AuthorizationStatus = z.infer<typeof authorizationStatusResultSchema>;
 
 export const authorizationPollSchema = z.strictObject({ deviceCode });
 export const authorizationPollResultSchema = z.discriminatedUnion('status', [

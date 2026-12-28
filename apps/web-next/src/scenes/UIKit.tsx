@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   Avatar, Bars, Button, ComparisonChart, Counter, Decrypt, Divider, Drawer, EmptyState, ErrorState,
   Field, FilterGroup, Icon, IconButton, Input, Kv, Loading, Logo, MeshScene, Modal, Panel, Progress,
-  Ring, SectionTitle, Select, Skeleton, Sparkline, StatusDot, Tabs, Tag, Textarea, Toggle, Wave,
+  Ring, PageHeader, Select, Skeleton, Sparkline, StatusDot, Tabs, Tag, Textarea, Toggle, Wave,
   useToast,
 } from '../ui';
 import { COLOR_SWATCHES, TYPE_SPECIMENS, type TokenName } from '../theme/tokens';
@@ -15,7 +15,7 @@ import { useTheme } from '../theme/ThemeProvider';
 import { themeDefinition } from '../theme/themes';
 
 const PUBLIC_COMPONENTS = [
-  'Icon', 'Logo', 'Panel', 'SectionTitle', 'Divider', 'Kv', 'Button', 'IconButton', 'Tag', 'StatusDot', 'Avatar',
+  'Icon', 'Logo', 'Panel', 'PageHeader', 'Divider', 'Kv', 'Button', 'IconButton', 'Tag', 'StatusDot', 'Avatar',
   'FilterGroup', 'Tabs', 'Field', 'Input', 'Textarea', 'Select', 'Toggle', 'Loading', 'Skeleton', 'EmptyState',
   'ErrorState', 'ToastProvider', 'Modal', 'Drawer', 'Counter', 'Decrypt', 'Progress', 'Sparkline', 'Wave', 'Ring',
   'Bars', 'ComparisonChart', 'Background', 'MeshScene',
@@ -80,8 +80,8 @@ export default function UIKit() {
     }
   };
   return (
-    <div className="flex flex-col gap-6">
-      <SectionTitle title={tr('uikit.previewTitle')} right={<div className="mono text-step-10-5 text-mute text-right">{tr('uikit.themeLabel')} {currentTheme.name} {currentTheme.mode === 'dark' ? tr('ui.darkMode') : tr('ui.lightMode')}<br />{PUBLIC_COMPONENTS.length} {tr('uikit.componentCount')}</div>} />
+    <div className="flex flex-col gap-3">
+      <PageHeader title={tr('uikit.previewTitle')} right={<div className="mono text-step-10-5 text-mute text-right">{tr('uikit.themeLabel')} {currentTheme.name} {currentTheme.mode === 'dark' ? tr('ui.darkMode') : tr('ui.lightMode')}<br />{PUBLIC_COMPONENTS.length} {tr('uikit.componentCount')}</div>} />
 
       <div className="grid grid-cols-12 gap-5">
         <Block title={tr('uikit.typography')} className="col-span-12 xl:col-span-7">
@@ -158,7 +158,8 @@ export default function UIKit() {
 
       <Block title={tr('uikit.mesh')} className="relative"><div className="flex flex-wrap items-center gap-3 mb-2">{[1, 3, 5, 9].map((value) => <button key={value} type="button" onClick={() => setSeed(value)} className={cn('mono text-step-10-5 border px-3 py-2 max-sm:min-h-11 cursor-pointer', seed === value ? 'border-teal text-teal-d bg-teal/10' : 'border-line text-ink2')}>{tr('uikit.seed')} {String(value).padStart(2, '0')}</button>)}<Toggle checked={meshStatus} onChange={setMeshStatus} label={tr('uikit.meshLabels')} /><Toggle checked={meshLayout === 'satellites'} onChange={(on) => setMeshLayout(on ? 'satellites' : 'single')} label={tr('uikit.distributed')} /><Toggle checked={meshLayout === 'interlock'} onChange={(on) => setMeshLayout(on ? 'interlock' : 'single')} label={tr('uikit.interlocking')} /><span className="sm:ml-auto label text-step-9 text-mute flex items-center gap-2"><Icon name="arrow" size={12} />{tr('uikit.drag')}</span></div><MeshScene key={seed} seed={seed * 2.3} className="h-80" showStatus={meshStatus} layout={meshLayout} callouts={meshLayout === 'interlock' ? [] : [{ label: tr('uikit.node'), sub: tr('uikit.specimen', { value: seed }) }]} /><p className="text-code text-mute mt-3">{tr('uikit.meshHint')}</p></Block>
 
-      <Modal open={modal} onClose={() => setModal(false)} title={tr('uikit.confirmDemo')}><p className="text-step-13-5 text-ink2 leading-relaxed">{tr('uikit.modalIntro')}</p><div className="flex flex-wrap justify-end gap-3 mt-6"><Button size="sm" onClick={() => setModal(false)}>{tr('uikit.cancel')}</Button><Button size="sm" variant="primary" icon="arrow" onClick={() => { setModal(false); toast(tr('uikit.confirmed'), 'success'); }}>{tr('uikit.confirm')}</Button></div></Modal>
+      <Modal open={modal} onClose={() => setModal(false)} title={tr('uikit.confirmDemo')}
+        headerContent={<span aria-hidden className="flex items-center gap-2 text-body-small text-ink"><Icon name="info" size={16} className="text-teal-d" />{tr('uikit.confirmDemo')}</span>}><p className="text-step-13-5 text-ink2 leading-relaxed">{tr('uikit.modalIntro')}</p><div className="flex flex-wrap justify-end gap-3 mt-6"><Button size="sm" onClick={() => setModal(false)}>{tr('uikit.cancel')}</Button><Button size="sm" variant="primary" icon="arrow" onClick={() => { setModal(false); toast(tr('uikit.confirmed'), 'success'); }}>{tr('uikit.confirm')}</Button></div></Modal>
       <Drawer open={navigation} placement="left-navigation" onClose={() => setNavigation(false)} title={tr('uikit.leftDirectory')}><div className="p-4 text-body-small text-ink2">{tr('uikit.drawerHint')}</div></Drawer>
       <Drawer open={drawer} onClose={() => setDrawer(false)} title={tr('uikit.drawer')}><p className="text-body text-ink2">{tr('uikit.drawerDescription')}</p><div className="brackets p-4 mt-6"><Kv k={tr('uikit.portal')} v="document.body" /><Kv k={tr('uikit.focus')} v={tr('uikit.focusState')} /><Kv k="Escape" v={tr('uikit.topLayer')} /></div><Button className="mt-6" onClick={() => { setDrawer(false); toast(tr('uikit.drawerDone'), 'success'); }}>{tr('uikit.finish')}</Button></Drawer>
     </div>

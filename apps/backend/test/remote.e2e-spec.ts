@@ -17,6 +17,7 @@ import {
   authorizationStartResultSchema,
   endpointUpdateSchema,
   authorizationPreviewResultSchema,
+  authorizationStatusResultSchema,
   authorizationPollResultSchema,
   authorizationClaimResultSchema,
   type AuthorizationStart,
@@ -65,6 +66,7 @@ import { AddRemoteCommandRuntime1793500000000 } from '../src/database/migrations
 import { AddRemoteAuthorizations1793600000000 } from '../src/database/migrations/1793600000000-AddRemoteAuthorizations';
 import { AddRemoteDiscovery1793900000000 } from '../src/database/migrations/1793900000000-AddRemoteDiscovery';
 import { AddRemoteDeviceIdentity1794100000000 } from '../src/database/migrations/1794100000000-AddRemoteDeviceIdentity';
+import { AddRemoteCollaborationDefaults1794600000000 } from '../src/database/migrations/1794600000000-AddRemoteCollaborationDefaults';
 import { AddRemoteCreationIntent1794200000000 } from '../src/database/migrations/1794200000000-AddRemoteCreationIntent';
 import { AddConnectorUpdateReport1794300000000 } from '../src/database/migrations/1794300000000-AddConnectorUpdateReport';
 import { DB_CONFIG } from './db-config';
@@ -89,15 +91,15 @@ const secret = randomUUID();
 })
 class RemoteTestAuthModule {}
 const workspace = {
-  installationId: 'installation',
-  workspaceId: 'workspace',
+  installationId: randomUUID(),
+  workspaceId: randomUUID(),
   harness: 'example',
   label: 'test',
   create: true,
 };
 const session: DeviceSession = {
-  installationId: 'installation',
-  workspaceId: 'workspace',
+  installationId: workspace.installationId,
+  workspaceId: workspace.workspaceId,
   nativeId: 'native',
   runtimeId: 'runtime',
   title: 'Concurrent session',
@@ -190,9 +192,6 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       .set('Authorization', bearer(id))
       .send(body);
   }
-  async function issue() {
-    return (await post('/pairings').expect(201)).body.data.code as string;
-  }
   function upload(sessionId: string, bytes: Buffer, name: string, user = owner) {
     return http()
       .post(base + '/sessions/' + sessionId + '/attachments')
@@ -211,18 +210,40 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     ws.send(JSON.stringify({ type: 'receipt', receipt: { commandId, state } }));
     expect(await exchange(ws, { type: 'ping' })).toEqual({ type: 'pong' });
   }
-  function redeem(code: string) {
-    return http()
-      .post(base + '/pairings/redeem')
-      .send({ code, name: 'Same device name' });
+  async function pair(user = owner): Promise<Credential> {
+    const { claim } = await approvedRequest(user, {
+      name: 'Same device name',
+      workspaces: [workspace],
+    });
+    const reply = await device('claim', claim).expect(201);
+    const { endpointId } = authorizationClaimResultSchema.parse(reply.body.data);
+    return { endpointId, token: claim.token };
   }
-  async function pair(): Promise<Credential> {
-    return (await redeem(await issue()).expect(201)).body.data;
+
+  // Pre-approval installations have a credential but no immutable scope snapshot.
+  // Seed their persisted state without adding an unapproved enrollment path to the service.
+  async function existingDevice(): Promise<Credential> {
+    const token = newToken();
+    const endpointId = await app.get(RemoteStore).transaction(async (tx) => {
+      await tx.lockOwner(owner);
+      const [row] = await tx.rows<{ id: string }>(
+        "INSERT INTO remote_endpoints(owner_user_id,name) VALUES ($1,'Existing device') RETURNING id",
+        [owner],
+      );
+      await tx.issueCredential(row.id, token);
+      return row.id;
+    });
+    return { endpointId, token };
   }
   const authScope = { ...workspace, installationId: randomUUID(), workspaceId: randomUUID() };
   const proposed = { name: 'My desktop', workspaces: [authScope] };
   const newSecret = () => randomBytes(32).toString('base64url');
   const newToken = () => 'rh1_' + newSecret();
+  const recommended = {
+    paused: false,
+    defaults: { directory: true, activity: true, messageLimit: 100, wake: true, steer: false },
+    projects: [],
+  };
   const authPath = '/authorizations/';
   const device = (operation: string, body: object) =>
     http()
@@ -232,6 +253,14 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     authorizationPollResultSchema.parse(
       (await device('poll', { deviceCode }).expect(201).expect('Cache-Control', 'no-store')).body
         .data,
+    );
+  const authorizationStatus = async (requestId: string) =>
+    authorizationStatusResultSchema.parse(
+      (
+        await post(authPath + 'status', { requestId })
+          .expect(201)
+          .expect('Cache-Control', 'no-store')
+      ).body.data,
     );
   type Proposal = Pick<AuthorizationPreview, 'name' | 'workspaces' | 'discovery'>;
   async function startAuthorization(
@@ -504,8 +533,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
         [topic, agent, peer],
       );
       async function device(user: string, who: string, reader: string, native: string) {
-        const code = (await post('/pairings', {}, user).expect(201)).body.data.code;
-        const { token, endpointId } = (await redeem(code).expect(201)).body.data;
+        const { token, endpointId } = await pair(user);
         devices.set(endpointId, user);
         const socket = connect(token, true, true, false, false, false, false, false, inherit);
         await once(socket, 'open');
@@ -1444,7 +1472,6 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
           );
         }
         await m.query('DELETE FROM remote_endpoints WHERE owner_user_id=ANY($1::uuid[])', params);
-        await m.query('DELETE FROM remote_pairings WHERE owner_user_id=ANY($1::uuid[])', params);
         await m.query('DELETE FROM audit_logs WHERE actor_id=ANY($1::uuid[])', params);
         await m.query('DELETE FROM api_keys WHERE agent_id=ANY($1::uuid[])', params);
         await m.query('DELETE FROM agents WHERE id=ANY($1::uuid[])', params);
@@ -1469,16 +1496,19 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       .set('x-api-key', agentKey)
       .expect(403);
     await get('/events').set('x-api-key', agentKey).expect(403);
-    await post('/pairings').set('x-api-key', agentKey).expect(403);
-    await post('/pairings', { ownerId: other }).expect(400);
+    await post('/pairings').expect(404);
+    await post(authPath + 'preview', { userCode: 'ABC234' })
+      .set('x-api-key', agentKey)
+      .expect(403);
+    await post(authPath + 'preview', { userCode: 'ABC234', ownerId: other }).expect(400);
     await post('/revoke-all', { ownerId: other }).expect(400);
     await http()
       .get(base + '/events?token=invalid')
       .expect(401);
     await http()
       .post(base + '/pairings/redeem')
-      .send({ code: 'a', name: 'fake' })
-      .expect(400);
+      .send({ code: randomBytes(16).toString('base64url'), name: 'fake' })
+      .expect(404);
     const ws = connect(agentKey);
     expect((await once(ws, 'close'))[0]).toBe(4401);
   });
@@ -1648,16 +1678,13 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     ).toHaveLength(0);
   });
 
-  it('consumes once, rejects expired codes and confers no rights by name, key or ownership of an Agent', async () => {
-    const expired = await issue();
-    await ds.query('UPDATE remote_pairings SET expires_at=now() WHERE owner_user_id=$1', [owner]);
-    await redeem(expired).expect(401);
-    const code = await issue();
-    const attempts = await Promise.all([redeem(code), redeem(code)]);
-    expect(attempts.map((x) => x.status).sort()).toEqual([201, 401]);
-    const first = attempts.find((x) => x.status === 201)!.body.data as Credential;
+  it('confers no rights by name, key or ownership of an Agent', async () => {
+    const first = await pair();
     const second = await pair();
     expect(first.endpointId).not.toEqual(second.endpointId);
+    const path = '/endpoints/' + first.endpointId + '/collaboration';
+    expect((await get(path).expect(200)).body.data).toMatchObject(recommended);
+    await get(path, other).expect(404);
     expect((await get('/endpoints', other)).body.data).toEqual([]);
     await post('/endpoints/' + first.endpointId + '/revoke', {}, other).expect(404);
     await get('/endpoints')
@@ -1674,13 +1701,13 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     expect((await once(connect(first.token), 'close'))[0]).toEqual(4401);
     await post('/endpoints/' + second.endpointId + '/commands', {
       commandId: randomUUID(),
-      action: { kind: 'create', installationId: 'installation', workspaceId: 'workspace' },
+      action: { kind: 'create', installationId, workspaceId },
     }).expect(409);
     const audit = JSON.stringify(
       await ds.query('SELECT * FROM audit_logs WHERE actor_id=$1', [owner]),
     );
     expect(audit).not.toContain(first.token);
-    expect(audit).not.toContain(code);
+    expect(audit).not.toContain(second.token);
   });
 
   it('separates human and device channels and allows a read-only preview before switching accounts', async () => {
@@ -1690,7 +1717,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       await device(op, {}).set('Origin', 'https://example.invalid').expect(403);
       await device(op, {}).set('X-Forwarded-Proto', 'http').expect(403);
     }
-    for (const op of ['preview', 'decide']) {
+    for (const op of ['preview', 'decide', 'status']) {
       await device(op, {}).expect(401);
       await device(op, {}).set('x-api-key', agentKey).expect(403);
       await post(authPath + op)
@@ -1714,6 +1741,10 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     expect(short).toEqual({ requestId, userCode, ...proposed, expiresAt });
     expect(short.requestId).not.toBe(linkId);
     expect(await preview({ linkId })).toEqual(short);
+    await post(authPath + 'status', { requestId: 'invalid' }).expect(400);
+    await post(authPath + 'status', { requestId, ownerId: other }).expect(400);
+    await post(authPath + 'status', { requestId }).expect(404);
+    await post(authPath + 'status', { requestId: randomUUID() }).expect(404);
     await post(authPath + 'decide', {
       requestId,
       decision: 'approve',
@@ -1724,6 +1755,8 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       201,
     );
     expect(response.body.data).toEqual({ status: 'approved', confirmOnDevice: true });
+    expect(await authorizationStatus(requestId)).toEqual({ status: 'approved' });
+    await post(authPath + 'status', { requestId }, other).expect(404);
     await post(authPath + 'decide', { requestId, decision: 'approve', linkId }, other).expect(404);
     await post(authPath + 'preview', { userCode }, other).expect(404);
     const approval = await poll(deviceCode);
@@ -1745,6 +1778,13 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     ]);
     const { endpointId } = authorizationClaimResultSchema.parse(replies[0].body.data);
     expect(replies[1].body.data).toEqual({ endpointId });
+    const claimed = { status: 'claimed', endpointId };
+    expect(await authorizationStatus(requestId)).toEqual(claimed);
+    expect(await authorizationStatus(requestId)).toEqual(claimed);
+    await post(authPath + 'status', { requestId }, other).expect(404);
+    await device('status', { requestId })
+      .set('Authorization', 'Bearer ' + claim.token)
+      .expect(401);
     await device('claim', { ...claim, token: newToken() }).expect(401);
     expect(await poll(deviceCode)).toEqual({ status: 'expired' });
     const [row] = await ds.query('SELECT * FROM remote_authorizations WHERE id=$1', [requestId]);
@@ -1766,6 +1806,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     ])
       expect(JSON.stringify(audit)).not.toContain(value);
     await post('/endpoints/' + endpointId + '/revoke').expect(201);
+    await post(authPath + 'status', { requestId }).expect(404);
     await device('claim', claim).expect(401);
     expect((await once(connect(claim.token), 'close'))[0]).toBe(4401);
   }, 20_000);
@@ -1816,6 +1857,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     const { requestId } = await preview({ userCode: start.userCode });
     const denial = await post(authPath + 'decide', { requestId, decision: 'deny' }).expect(201);
     expect(denial.body.data).toEqual({ status: 'denied', confirmOnDevice: false });
+    await post(authPath + 'status', { requestId }).expect(404);
     expect(await poll(start.deviceCode)).toEqual({ status: 'denied' });
     await post(authPath + 'decide', {
       requestId,
@@ -1836,6 +1878,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       [expired.requestId, accepted.requestId],
     ]);
     expect(await poll(pending.deviceCode)).toEqual({ status: 'expired' });
+    await post(authPath + 'status', { requestId: accepted.requestId }).expect(404);
     await post(authPath + 'preview', { linkId: pending.linkId }).expect(404);
     await post(authPath + 'decide', { requestId: expired.requestId, decision: 'approve' }).expect(
       404,
@@ -1951,8 +1994,8 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
         const { requestId, recovery } = await preview(locator, account, true);
         if (!recovery) throw new Error('Missing replacement preview');
         const decision = { requestId, decision: 'approve', ...(!manual && { linkId }) };
-        const approve = (replace?: object, user = account) =>
-          post(authPath + 'decide?claude=1', { ...decision, replace }, user);
+        const approve = (replace?: object, user = account, enableCollaboration?: boolean) =>
+          post(authPath + 'decide?claude=1', { ...decision, replace, enableCollaboration }, user);
         const createAnother = () =>
           post(authPath + 'decide?claude=1', { ...decision, createAnother: true }, account);
         const target = (endpointId: string) => {
@@ -1979,6 +2022,33 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
         };
         return { locator, approve, createAnother, claim, target, replacement, requestId };
       }
+
+      it.each([true, false])(
+        'applies the owner choice (%s) at claim, never on replay',
+        async (enabled) => {
+          const request = await enrollment(identity(), automatic, !enabled);
+          await post(authPath + 'decide', {
+            requestId: request.requestId,
+            decision: 'deny',
+            enableCollaboration: enabled,
+          }).expect(400);
+          await request.approve(undefined, owner, enabled).expect(201);
+          const receipt = await request.claim();
+          await device('claim', { ...receipt.body, enableCollaboration: !enabled })
+            .set(receipt.headers)
+            .expect(400);
+          const { endpointId } = authorizationClaimResultSchema.parse(
+            (await receipt.send().expect(201)).body.data,
+          );
+          const path = endpointPath(endpointId) + '/collaboration';
+          const policy = (await get(path).expect(200)).body.data;
+          expect(policy).toMatchObject({ ...recommended, paused: !enabled });
+          const saved = (await post(path, { ...policy, paused: enabled }).expect(201)).body.data;
+          await receipt.send().expect(201);
+          expect((await get(path).expect(200)).body.data).toEqual(saved);
+          await post(endpointPath(endpointId) + '/revoke').expect(201);
+        },
+      );
 
       it('requires a deliberate second machine for a name collision without changing the first', async () => {
         const input = { ...automatic, name: 'Work Laptop' };
@@ -2009,11 +2079,25 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
           (await (await original.claim()).send().expect(201)).body.data,
         );
         await rename(endpointId, { expectedName: 'Desk', name: 'Office' }).expect(200);
+        const path = endpointPath(endpointId) + '/collaboration';
+        const old = (await get(path).expect(200)).body.data;
+        expect(old).toMatchObject(recommended);
+        const paused = (await post(path, { ...old, paused: true }).expect(201)).body.data;
         const again = await enrollment(signer, { ...automatic, name: 'Desk' });
         expect(again.target(endpointId)).toMatchObject({ matched: true, name: 'Office' });
         await again.createAnother().expect(409);
-        await again.approve(again.replacement(endpointId)).expect(201);
+        await again.approve(again.replacement(endpointId), owner, true).expect(201);
+        expect((await get(path).expect(200)).body.data).toEqual(paused);
+        expect(await authorizationStatus(again.requestId)).toEqual({ status: 'approved' });
         expect((await (await again.claim()).send().expect(201)).body.data).toEqual({ endpointId });
+        const restored = (await get(path).expect(200)).body.data;
+        expect(restored).toMatchObject(recommended);
+        expect(restored.version).not.toBe(paused.version);
+        expect(await authorizationStatus(again.requestId)).toEqual({
+          status: 'claimed',
+          endpointId,
+        });
+        await post(authPath + 'status', { requestId: original.requestId }).expect(404);
         expect((await view(endpointId))?.name).toBe('Office');
         await post(endpointPath(endpointId) + '/revoke').expect(201);
       }, 20_000);
@@ -2879,7 +2963,13 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       await join(token, selected, [codex]);
       const path = endpointPath(endpointId) + '/collaboration';
       const policy = (await get(path).expect(200)).body.data;
-      const access = { ...policy.defaults, directory: false };
+      const access = {
+        directory: false,
+        activity: false,
+        messageLimit: 0,
+        wake: false,
+        steer: false,
+      };
       const projects = [{ projectKey: 'workspace:' + codex.workspaceId, access }];
       const old = (await post(path, { ...policy, projects }).expect(201)).body.data;
       await save(endpointId, all).expect(200);
@@ -2942,7 +3032,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     }, 20_000);
 
     it('pins a legacy pairing on its first negotiated hello and rejects later scope substitution', async () => {
-      const { token, endpointId } = await pair();
+      const { token, endpointId } = await existingDevice();
       await save(endpointId, all).expect(409);
       const ws = await join(token, selected, [codex]);
       const invalid = connect(token, false, false, false, true);
@@ -3232,7 +3322,12 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     const { endpointId } = authorizationClaimResultSchema.parse(
       (await device('claim', claim).expect(201)).body.data,
     );
+    await setRemaining(endpointId, 0);
+    await post(authPath + 'status', { requestId }).expect(404);
+    await setRemaining(endpointId, 30);
+    expect(await authorizationStatus(requestId)).toEqual({ status: 'claimed', endpointId });
     await ds.query('UPDATE remote_authorizations SET expires_at=now() WHERE id=$1', [requestId]);
+    await post(authPath + 'status', { requestId }).expect(404);
     await device('claim', claim).expect(401);
     await app.get(RemoteAuthorizationsService).sweep();
     const soon = await setRemaining(endpointId, 30);
@@ -3286,7 +3381,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
   }, 20_000);
 
   it('keeps legacy pairing scopes mutable, rolls live credentials, and refuses late or revoked heartbeats', async () => {
-    const { token, endpointId } = await pair();
+    const { token, endpointId } = await existingDevice();
     await setRemaining(endpointId, 1);
     const first = await online(token);
     expect((await expiry(endpointId)).getTime() - Date.now()).toBeGreaterThan(89 * 86_400_000);
@@ -3298,6 +3393,9 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       version: 1,
     });
     expect((await replaced)[0]).toBe(4409);
+    await setRemaining(endpointId, 1);
+    expect(await exchange(next, { type: 'ping' })).toEqual({ type: 'pong' });
+    expect((await expiry(endpointId)).getTime() - Date.now()).toBeGreaterThan(89 * 86_400_000);
     const soon = await setRemaining(endpointId, 1);
     await ds.query(
       "UPDATE remote_endpoints SET last_seen_at=now()-interval '61 seconds' WHERE id=$1",
@@ -3311,6 +3409,74 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     expect((await once(connect(token), 'close'))[0]).toBe(4401);
     expect(await expiry(endpointId)).toEqual(soon);
   }, 20_000);
+
+  it('changes only future device defaults and protects unclaimed decisions on downgrade', async () => {
+    const runner = ds.createQueryRunner();
+    await runner.connect();
+    try {
+      await runner.startTransaction();
+      const schema = 'rh_' + randomUUID().replace(/-/g, '');
+      await runner.query(`CREATE SCHEMA ${schema}`);
+      await runner.query(`SET LOCAL search_path TO ${schema}, public`);
+      await runner.query(`
+        CREATE TABLE remote_endpoints (
+          id serial PRIMARY KEY, collaboration jsonb NOT NULL,
+          collaboration_version uuid NOT NULL DEFAULT uuid_generate_v4()
+        );
+        CREATE TABLE remote_authorizations (status text, expires_at timestamptz);
+        INSERT INTO remote_authorizations VALUES ('pending', now()+interval '5 minutes');
+      `);
+      const old = {
+        paused: true,
+        defaults: { ...recommended.defaults, wake: false, messageLimit: 20 },
+        projects: [{ projectKey: 'workspace:kept', access: recommended.defaults }],
+      };
+      const before = await runner.query(
+        'INSERT INTO remote_endpoints(collaboration) VALUES ($1) RETURNING *',
+        [old],
+      );
+      const migration = new AddRemoteCollaborationDefaults1794600000000();
+      await migration.up(runner);
+      expect(await runner.query('SELECT * FROM remote_endpoints')).toEqual(before);
+      const insert = 'INSERT INTO remote_endpoints DEFAULT VALUES RETURNING collaboration';
+      expect(await runner.query(insert)).toEqual([{ collaboration: recommended }]);
+      expect(await runner.query('SELECT enable_collaboration FROM remote_authorizations')).toEqual([
+        { enable_collaboration: null },
+      ]);
+      await runner.query('SAVEPOINT pending');
+      await expect(
+        runner.query('UPDATE remote_authorizations SET enable_collaboration=true'),
+      ).rejects.toThrow('chk_remote_collaboration_choice');
+      await runner.query('ROLLBACK TO SAVEPOINT pending');
+      await runner.query(
+        "UPDATE remote_authorizations SET enable_collaboration=false, status='approved'",
+      );
+      await runner.query('SAVEPOINT outstanding');
+      await expect(migration.down(runner)).rejects.toThrow('Wait for outstanding device approvals');
+      await runner.query('ROLLBACK TO SAVEPOINT outstanding');
+      await runner.query('UPDATE remote_authorizations SET expires_at=now()');
+      await migration.down(runner);
+      expect(await runner.query(insert)).toEqual([
+        {
+          collaboration: {
+            paused: false,
+            defaults: {
+              directory: true,
+              activity: false,
+              messageLimit: 0,
+              wake: false,
+              steer: false,
+            },
+            projects: [],
+          },
+        },
+      ]);
+      expect(await runner.query('SELECT * FROM remote_endpoints WHERE id=1')).toEqual(before);
+    } finally {
+      if (runner.isTransactionActive) await runner.rollbackTransaction();
+      await runner.release();
+    }
+  });
 
   it('migrates existing device rows, supports legacy inserts, and refuses destructive scope rollback', async () => {
     const runner = ds.createQueryRunner();
@@ -3644,7 +3810,7 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     const path = '/endpoints/' + endpointId + '/commands';
     const create = {
       commandId: randomUUID(),
-      action: { kind: 'create', installationId: 'installation', workspaceId: 'workspace' },
+      action: { kind: 'create', installationId, workspaceId },
     };
     await post(path, { ...create, action: { ...create.action, workspaceId: 'not-listed' } }).expect(
       409,
@@ -4231,10 +4397,10 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
     await get('/commands/' + commandId).expect(404);
     await post(path, accept).expect(404);
     expect((await once(connect(token), 'close'))[0]).toBe(4401);
-    const spare = await issue();
+    const spare = await approvedRequest();
     await post('/revoke-all').expect(201);
     expect((await get('/endpoints')).body.data).toEqual([]);
-    await redeem(spare).expect(401);
+    await device('claim', spare.claim).expect(401);
   }, 20_000);
 
   it('fences a committed but undelivered command when revoke-all wins the dispatch race', async () => {

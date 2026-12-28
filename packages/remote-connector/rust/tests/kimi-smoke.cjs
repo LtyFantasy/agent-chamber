@@ -212,7 +212,7 @@ async function start() {
         const m = await api('meta');
         assert.equal(resolve(m.home_dir), profile);
         assert.equal(m.product, desktop ? 'kimi-code-desktop' : 'kimi-code-cli');
-        assert.match(m.server_version, /^2\.10\.\d+$/);
+        assert.match(m.server_version, desktop ? /^2\.(10\.\d+|11\.[01])$/ : /^2\.10\.\d+$/);
         return { version: m.server_version };
       }
     } catch {
@@ -237,6 +237,22 @@ async function perform({ op, id }) {
     return {};
   }
   if (op === 'trace') return { calls };
+  if (op === 'seed') {
+    const native = await api('sessions', {
+      workspace_root: join(home, 'project'),
+      agent_config: { model: 'flash' },
+    });
+    const route = 'sessions/' + native.id;
+    await api(route + '/prompts', {
+      prompt_id: randomUUID(),
+      content: [{ type: 'text', text: 'RH20-A' }],
+    });
+    await until(async () => {
+      const page = await api(route + '/agents/main/turns?page_size=1');
+      return page.turns.at(-1)?.status === 'ended' && (await api(route)).activity === 'idle';
+    }, 'native seed');
+    return { id: native.id };
+  }
   if (op === 'finish') {
     finishChild = true;
     return {};

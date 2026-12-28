@@ -10,6 +10,7 @@
  *   - 提名链路：幂等键预检 → 装配冻结 → 落账本行 → 提交引擎 → §7 映射 → 回写账本 + 遥测
  *   - 恢复三通道：`recover`（项目级未收敛扫描 ≤10 行/次）/ `retry`（单行显式续跑）/
  *     `onApplicationBootstrap` 的异步启动扫描（**非阻塞**）
+ *   - 独立的 MemoryProjectionCollector 只收取普通已提交行的终态。迟到父请求只追加历史。
  *   - 读面：账本列表（逐行降级投影 + 门控正文取用）与详情（含 `select:false` 的正文/理由）；
  *     提名者归属名**批量**解析（`resolveNominatorLabels`）
  *   - 更正链路的**续跑**（`completeCorrectionLink`）：由 correction 服务调用，单向依赖；
@@ -21,6 +22,8 @@
  *   - docs/architecture.md §3.2.14 / docs/spec.md §3.2.32 — 数据身份短锁协议与状态不变量
  *
  * [关键不变量]
+ *   - 普通提名的 intent 与正文一并冻结。preserve 只接受明确、完整的 contentOverride，
+ *     绝不装配、截断或清理原文。原 intent 经同键续跑和原受理验证保持不变。
  *   - 首次建账与所有 PATCH 共用项目行 FOR UPDATE、显式 READ COMMITTED；
  *     required projectSnapshot 在锁内核对，Provider/来源冻结/权限 IO 均不持锁。
  *   - 非空恢复候选选出后再读 fresh 项目；首条耐久账本固定 engine/workspace/actor。
@@ -97,7 +100,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import { MemoryReformationExecution } from '../../database/entities/memory-reformation-execution.entity';
 import {
   effectiveAdmissionParent,
@@ -111,6 +114,7 @@ import {
   ActorType,
   MEMORY_FORMATION_OUTCOME,
   MEMORY_FORMATION_STATE,
+  MEMORY_NOMINATION_INTENT,
   MEMORY_NOMINATION_STATUS,
   MEMORY_PROJECT_STATUS,
   MEMORY_SOURCE_REF_TYPE,
@@ -162,6 +166,7 @@ import {
   applyContentOverride,
   buildSourceLocator,
   extractContentExcerpt,
+  isPreservableContent,
   truncateUtf8Bytes,
   utf8ByteLength,
 } from './memory-content.assembler';
@@ -170,6 +175,7 @@ import {
   MEMORY_CONTENT_MAX_BYTES,
   MEMORY_DEFAULT_PAGE_SIZE,
   MEMORY_MAX_PAGE_SIZE,
+  MEMORY_PROJECTION_ACTION,
   MEMORY_RATIONALE_MAX_BYTES,
   MEMORY_RECOVERY_SCAN_LIMIT,
   MEMORY_SOURCE_REFS_MAX,
@@ -205,20 +211,17 @@ const logger = new Logger('MemoryFormation');
  *
  * 判据是"这一行还能不能被平台用账本行幂等键续跑（retry）推进"，不是"引擎侧怎么称呼它"：
  * - `submitted`：引擎在途（pending / claimed / provider_inflight / proposed / committing /
- *   no_material），`inspect` 只读不推进 job ⇒ `POST /memory/nominations/:id/retry` 是**唯一**收敛方式
+ *   no_material）。定时 inspect 只收取已有终态；主动推进仍须原 key 的 retry / recover。
  * - `failed`：请求未到达（连接拒绝 / durable=false 的 500）或引擎回了可重试错误 ⇒
  *   平台可用账本行幂等键续跑本行
  * - `unknown`：**客户端超时**（无回执）——Chamber 侧不可恢复，但行仍是**非终态**：
  *   平台续跑时用账本行幂等键让引擎侧 replay 把回执补出来（mapper 早已假设"启动扫描会带上它"）。
  *   ⚠️ `provider_outcome_unknown` 这类 unknown 行**不会**因此误烧配额：映射器给它
  *   `hub_manual_required`，被下面的排除集子查询挡住；`rejected` 同理（`hub_manual_required`）
- * - `conflict`：409（**逐因不再同形**：quota / exact_content / prefix_unresolved /
- *   idempotency_conflict & co）。扫描会把它们重发——**刻意保留**，且无害：
- *   quota / exact_content / 幂等冲突的重发**不消耗配额**；而 `prefix_unresolved` 的
- *   "在途 blocker"分支重发正是自愈通道（等一轮后通常自愈）。
- *   ⚠️ **fence 的另一个分支不能自愈**：早先提名**终拒/unknown 未结算**时，只有引擎运营侧
- *   能结算（`POST recover` 重发同一行只会再拿一次 409）。别把这里的"重发"读成通用修复法
- *   ——排障看 `engineDiagnostics.admissionCause` 分辨两分支。
+ * - `conflict`：按 `engineDiagnostics.admissionCause` 分因核对。普通在途任务不构成
+ *   `prefix_unresolved`。若历史冲突当时未受理，解除阻塞后重发可能首次受理并计费。
+ *   启动扫描和显式 recover 沿用此候选集。待逐行核对时保持启动恢复关闭，避免批量重发。
+ *   只读的 MemoryProjectionCollector 另选有原受理凭据的 submitted，永不重发冲突行。
  */
 const MEMORY_SCAN_FORMATION_STATES: readonly MemoryFormationState[] = [
   MEMORY_FORMATION_STATE.SUBMITTED,
@@ -391,6 +394,18 @@ export class MemoryFormationService implements OnApplicationBootstrap {
         },
       });
       if (existing) {
+        // 兼容 remember 的旧键重放。切换意图或替换作者原文时，不能把旧回执当作新内容的成功。
+        const intent = dto.intent ?? MEMORY_NOMINATION_INTENT.REMEMBER;
+        if (
+          existing.intent !== intent ||
+          (intent === MEMORY_NOMINATION_INTENT.PRESERVE &&
+            (await this.ledgerRepository.findForReplay(existing.id))?.content !==
+              dto.contentOverride)
+        )
+          throw memoryNominationConflict(
+            'This clientRequestId is bound to another intent or preserved text. Read the original nomination before retrying.',
+            { ledgerId: existing.id, formationState: existing.formationState },
+          );
         // 最近一次尝试的 {recoveryPath, diagnostics} 一次取回（同源同档）
         const attempt = (await this.latestRecoveryPaths([existing.id])).get(existing.id);
         return this.toHttpResult(project, existing, {
@@ -700,6 +715,18 @@ export class MemoryFormationService implements OnApplicationBootstrap {
 
     const sourceLocators = sourceRefs.map(buildSourceLocator);
 
+    if (dto.intent === MEMORY_NOMINATION_INTENT.PRESERVE) {
+      if (!isPreservableContent(dto.contentOverride))
+        throw new BadRequestException({
+          code: ErrorCode.VALIDATION_ERROR,
+          message:
+            'preserve requires one contentOverride with valid Unicode, no surrounding whitespace ' +
+            'and no C0 controls except internal tabs and line breaks. ' +
+            `Limit: 1–${MEMORY_CONTENT_MAX_BYTES} UTF-8 bytes. 原文不可截断，请检查正文和首尾空白。`,
+        });
+      return { content: dto.contentOverride, contentTruncated: false, sourceRefs, sourceLocators };
+    }
+
     if (dto.contentOverride !== undefined) {
       const overridden = applyContentOverride(dto.contentOverride);
       return {
@@ -786,6 +813,7 @@ export class MemoryFormationService implements OnApplicationBootstrap {
           projectId: params.projectId,
           nominatorId: params.actor.id,
           nominatorType: params.actor.type,
+          intent: params.dto.intent ?? MEMORY_NOMINATION_INTENT.REMEMBER,
           category: params.dto.category,
           subject: params.dto.subject,
           scope: params.dto.scope,
@@ -844,6 +872,7 @@ export class MemoryFormationService implements OnApplicationBootstrap {
     const startedAt = Date.now();
     const result = await this.engine!.nominate(target, {
       ledgerId: row.id,
+      intent: row.intent,
       category: row.category,
       content: payload.content,
       rationale: payload.rationale,
@@ -868,7 +897,7 @@ export class MemoryFormationService implements OnApplicationBootstrap {
         durable: value.durable,
       };
       const mapping = mapFormationState(signal);
-      const resolved = await this.resolveAliasMirror(project, mapping);
+      const resolved = await this.resolveAliasMirror(project, mapping, row.intent);
       // 终拒 / unknown 的引擎证据（`diagnostics.failure` 只在这两个 outcome 下出现）；
       // 值域单源 = shared `MEMORY_FORMATION_OUTCOME`，不写字面量（magic-string lint）。
       const engineDiagnostics =
@@ -1001,8 +1030,26 @@ export class MemoryFormationService implements OnApplicationBootstrap {
             lock: { mode: 'pessimistic_write' },
           })
         : null;
+      const events = manager.getRepository(MemoryFormationEvent);
+      // 请求出发时可能还是 conflict，另一次续跑先获受理、再被 inspect 收取终态。保留真实尝试历史，
+      // 但不能用旧的 deferred / 错误覆盖原证明、记忆 ID 或当前处置提示。
+      const collected =
+        !operation &&
+        !row.correctionOf &&
+        locked &&
+        row.formationState !== locked.formationState &&
+        locked.formationState !== MEMORY_FORMATION_STATE.SUBMITTED
+          ? await events.findOne({
+              where: {
+                ledgerId: row.id,
+                executionId: IsNull(),
+                actionKind: In([MEMORY_PROJECTION_ACTION.INSPECT, MEMORY_PROJECTION_ACTION.MIRROR]),
+              },
+              order: { createdAt: 'DESC', retryCount: 'DESC', id: 'DESC' },
+            })
+          : null;
       // Merge private sources before parent_history's early return; never let stored-first swallow late wire.
-      if (proofRow && outcome.admissionProof) {
+      if (!collected && proofRow && outcome.admissionProof) {
         try {
           row.admissionProof = mergeAdmissionProof(proofRow.admissionProof, outcome.admissionProof);
         } catch {
@@ -1017,14 +1064,17 @@ export class MemoryFormationService implements OnApplicationBootstrap {
         ]);
         if (locked) locked.admissionProof = row.admissionProof;
       }
-      const events = manager.getRepository(MemoryFormationEvent);
       await events.save(
         events.create({
           projectId: project.id,
           ledgerId: row.id,
           category: row.category,
           executionId: operation?.id ?? null,
-          actionKind: operation ? 'parent_history' : 'parent_submit',
+          actionKind: operation
+            ? 'parent_history'
+            : collected
+              ? MEMORY_PROJECTION_ACTION.LATE
+              : 'parent_submit',
           outcome: toTelemetryOutcome(outcome.signal),
           reasonCode: outcome.engineCode ?? null,
           latencyMs: outcome.latencyMs,
@@ -1038,6 +1088,15 @@ export class MemoryFormationService implements OnApplicationBootstrap {
           diagnostics: outcome.engineDiagnostics ?? null,
         }),
       );
+      if (collected && locked) {
+        Object.assign(row, locked);
+        outcome.formationState = locked.formationState;
+        outcome.recoveryPath = collected.recoveryPath as MemoryRecoveryPath | null;
+        outcome.engineDiagnostics = (collected.diagnostics as MemoryEngineDiagnostics) ?? undefined;
+        outcome.engineCode = undefined;
+        outcome.unavailableReason = undefined;
+        return;
+      }
       if (operation) {
         // History is append-only; a late parent cannot replace current child state, IDs or response evidence.
         if (locked) Object.assign(row, locked);
@@ -1249,6 +1308,7 @@ export class MemoryFormationService implements OnApplicationBootstrap {
              SELECT DISTINCT ON (ev.ledger_id) ev.ledger_id, ev.recovery_path
                FROM memory_formation_events ev
               WHERE ev.ledger_id = nomination.id
+                AND ev.action_kind IS DISTINCT FROM '${MEMORY_PROJECTION_ACTION.LATE}'
               ORDER BY ev.ledger_id, ev.created_at DESC, ev.retry_count DESC, ev.id DESC
            ) latest
            WHERE latest.recovery_path = ANY(:excludedPaths)
@@ -1340,6 +1400,7 @@ export class MemoryFormationService implements OnApplicationBootstrap {
          SELECT DISTINCT ON (ev.ledger_id) ev.ledger_id, ev.id
            FROM memory_formation_events ev
           WHERE ev.ledger_id = ANY($1::uuid[])
+            AND ev.action_kind IS DISTINCT FROM '${MEMORY_PROJECTION_ACTION.LATE}'
           ORDER BY ev.ledger_id, ev.created_at DESC, ev.retry_count DESC, ev.id DESC
        )
        SELECT l.ledger_id, ev.recovery_path, ev.diagnostics
@@ -1412,6 +1473,7 @@ export class MemoryFormationService implements OnApplicationBootstrap {
   private async resolveAliasMirror(
     project: MemoryProject,
     mapping: FormationMapping,
+    intent: MemoryNomination['intent'],
   ): Promise<{ formationState: MemoryFormationState; recoveryPath: MemoryRecoveryPath | null }> {
     if (mapping.formationState !== null) {
       return { formationState: mapping.formationState, recoveryPath: mapping.recoveryPath };
@@ -1424,7 +1486,12 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       return { formationState: MEMORY_FORMATION_STATE.CONFLICT, recoveryPath: null };
     }
     const canonical = await this.nominations.findOne({
-      where: { projectId: project.id, engineNominationId: canonicalId, deletedAt: IsNull() },
+      where: {
+        projectId: project.id,
+        intent,
+        engineNominationId: canonicalId,
+        deletedAt: IsNull(),
+      },
     });
     if (!canonical) {
       // canonical 不在本项目 ⇒ conflict（§7）；不猜、不建影子行
@@ -1633,6 +1700,7 @@ export class MemoryFormationService implements OnApplicationBootstrap {
 
     const dto: MemoryNominationDto = {
       ...base,
+      intent: row.intent,
       subject: row.subject,
       scope: row.scope,
       effectiveNote: row.effectiveNote,
@@ -1657,10 +1725,10 @@ export class MemoryFormationService implements OnApplicationBootstrap {
       // 仍属执行细节，不属于治理观察者的可见面）。
       ...(options.engineDiagnostics ? { engineDiagnostics: options.engineDiagnostics } : {}),
       deferred: row.deferred,
-      // 卡片摘要（二期 D1④）：从冻结正文里抽锚点后的摘录、剥掉 locator、280 字符封顶。
+      // 卡片摘要（二期 D1④）：remember 剥模板与 locator，preserve 只受展示长度上限约束。
       // ⚠️ 与 `content`（只有详情给）分流：列表给摘要不给正文，故它挂在 `full` 档而不是
       // `includeContent` 档。`?? ''` 是防御：`full` 而漏 addSelect 时退化成空摘要而不是崩。
-      contentExcerpt: extractContentExcerpt(row.content ?? ''),
+      contentExcerpt: extractContentExcerpt(row.content ?? '', row.intent),
     };
     /** An original rejected claim exposes the same action guidance as retry; reads never certify Hub eligibility. */
     if (

@@ -4,7 +4,7 @@
 //! [功能概念] Remote Harness · Claude Code 原生会话
 //! [代码职责] 单一 CLI 执行者的离线目录、消息、原生审批、改名和协作来源。
 //! [权威文档] Agent Chamber DocSpace plans/remote-harness-sessions-prototype.md
-//!   §12.25–26、§12.28–32 与 docs/architecture.md「Remote Harness 的单进程边界」。
+//!   §12.25–26、§12.28–32、§12.41 与 docs/architecture.md「Remote Harness 的单进程边界」。
 //! [关键不变量] 进程、工作区、文件与租约逐次复核。收件箱写入不证明执行。
 //!   未核实审批留给原生端。只有官方 SDK 可写标题。不 attach 或模拟键盘。
 //! [修改检查]
@@ -26,7 +26,9 @@ mod tests;
 mod wire;
 
 use crate::{
-    adapter::{now, uid, Adapter, Context, Grant, Ticket},
+    adapter::{
+        now, uid, Adapter, Context, Grant, Ticket, OBSERVATION_LIMIT, OBSERVATION_MAX_AGE_MS,
+    },
     common,
 };
 use anyhow::{ensure, Context as _, Result};
@@ -534,7 +536,7 @@ impl Adapter for Claude {
             .values()
             .filter(|e| core.allowed(e) && !state.busy.contains(&e.sid))
             .filter_map(Session::presence)
-            .take(96)
+            .take(OBSERVATION_LIMIT)
             .collect()
     }
     fn handover_blocked(&self) -> bool {

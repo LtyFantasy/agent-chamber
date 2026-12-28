@@ -7,7 +7,7 @@ import { Visibility, type DocSpaceSummary } from '@agent-chamber/shared';
 import { DOC_SPACE_PAGE_SIZE, listReadableSpaces } from '../../lib/docs-api';
 import { docDirectoryHref, docSpaceHref, parseDocBrowseQuery } from '../../lib/docs-routes';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
-import { EmptyState, ErrorState, Icon, SectionTitle, Skeleton } from '../../ui';
+import { EmptyState, ErrorState, Icon, PageHeader, Skeleton } from '../../ui';
 import { DocDate, DocPagination } from './docs-display';
 import styles from './DocsDirectory.module.css';
 
@@ -130,8 +130,8 @@ export default function DocsDirectory({ page }: { page: number }) {
   const { state, retry } = useAuthenticatedRead(read);
 
   return (
-    <section className="min-w-0 space-y-6">
-      <SectionTitle title={tr('nav.documents')} />
+    <section className="min-w-0 space-y-3">
+      <PageHeader title={tr('nav.documents')} />
       {state.status === 'loading' && <Skeleton label={tr('docs.loadingSpace')} />}
       {state.status === 'error' && (
         <ErrorState

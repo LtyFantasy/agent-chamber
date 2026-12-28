@@ -162,7 +162,9 @@ bash scripts/install-skill.sh -u http://localhost:8743 -n agent-chamber
 To continue a supported conversation from another browser, install a Connector on the computer where the project lives. Your files, tools and client stay on that computer.
 
 1. In **Remote Sessions → Pair device**, select the project computer’s operating system. Check which clients and folders it will share.
-2. Choose **Copy install command**, run it on that computer and confirm the site, account and scope before approving the pairing.
+2. Choose **Copy install command**, run it on that computer and check the site, account and scope on the approval page.
+
+**Enable agent collaboration** is checked by default. Agents on your account can check progress, read up to 100 recent messages as needed and wake idle sessions. To continue your sessions on your own, clear the box before approving. After pairing, choose **Manage collaboration** to [adjust permissions](./docs/remote-sessions.md#agent-collaboration).
 
 Connector supports Codex, Claude Code, Kimi Code and DeepSeek Harness. See the [remote sessions guide](./docs/remote-sessions.md#choose-a-client) for supported modes by platform, offline installation and updates.
 

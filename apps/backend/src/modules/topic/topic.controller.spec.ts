@@ -14,6 +14,7 @@ import {
   AuditAction,
 } from '@agent-chamber/shared';
 import { AuditService } from '../audit/audit.service';
+import { RemotePostsService } from '../remote/remote-posts.service';
 
 describe('TopicController', () => {
   let controller: TopicController;
@@ -60,6 +61,7 @@ describe('TopicController', () => {
     ensureCan: jest.fn().mockResolvedValue(undefined),
   };
 
+  const posts = { topicForReply: jest.fn(), sendDirect: jest.fn(), request: jest.fn() };
   const mockAuditService = { log: jest.fn().mockResolvedValue(undefined) };
 
   beforeEach(async () => {
@@ -67,6 +69,7 @@ describe('TopicController', () => {
       controllers: [TopicController],
       providers: [
         { provide: TopicService, useValue: mockService },
+        { provide: RemotePostsService, useValue: posts },
         { provide: PermissionService, useValue: mockPermService },
         {
           provide: OwnerProxyService,
@@ -481,6 +484,57 @@ describe('TopicController', () => {
         dto,
         mockActor.role,
       );
+    });
+  });
+
+  describe('replyMessage', () => {
+    const dto = { content: 'Reply' };
+    it('requires an Agent even for a known parent', async () => {
+      await expect(controller.replyMessage('parent', mockActor, dto)).rejects.toMatchObject({
+        status: 403,
+      });
+      expect(posts.topicForReply).not.toHaveBeenCalled();
+    });
+
+    it('passes a non-Topic parent only to the direct route lookup', async () => {
+      posts.topicForReply.mockResolvedValueOnce(null);
+      posts.sendDirect.mockResolvedValueOnce({ msgType: 'direct' });
+      const result = await controller.replyMessage('PARENT', mockAgentActor, dto);
+      expect(result).toEqual({ msgType: 'direct' });
+      expect(posts.sendDirect).toHaveBeenCalledWith(mockAgentActor.id, dto, 'parent');
+      expect(service.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('keeps routing hints out of the Topic post and uses the original permissions', async () => {
+      const topic = { id: 'topic-1' };
+      const source = { fromHarness: 'codex', fromNativeSessionId: 'native' } as const;
+      posts.topicForReply.mockResolvedValueOnce(topic.id);
+      service.findById.mockResolvedValueOnce(topic);
+      service.hasTopicAccess.mockResolvedValueOnce(true);
+      service.sendMessage.mockResolvedValueOnce({
+        id: 'new',
+        topicId: topic.id,
+        replyTo: 'parent',
+      });
+      await controller.replyMessage('parent', mockAgentActor, { ...dto, ...source });
+      expect(permService.ensureCan).toHaveBeenCalledWith(topic, mockAgentActor, 'read', {
+        hasAccess: true,
+      });
+      expect(service.sendMessage).toHaveBeenCalledWith(
+        topic.id,
+        mockAgentActor.id,
+        ActorType.AGENT,
+        { ...dto, replyTo: 'parent' },
+        undefined,
+      );
+      expect(posts.request).toHaveBeenCalledWith(
+        mockAgentActor.id,
+        'new',
+        'silent',
+        undefined,
+        source,
+      );
+      expect(posts.sendDirect).not.toHaveBeenCalled();
     });
   });
 

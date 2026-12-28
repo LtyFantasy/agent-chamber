@@ -1,7 +1,35 @@
 import React, { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Button, Field, Input, Textarea, Select, Toggle, Tabs, FilterGroup } from '../src/ui';
+import { Button, Field, Input, Textarea, Select, Toggle, Tabs, FilterGroup, PageHeader } from '../src/ui';
+
+it('keeps the heading focusable and independent of navigation, metadata and custom actions', async () => {
+  const user = userEvent.setup();
+  const ref = React.createRef<HTMLHeadingElement>();
+  const refresh = jest.fn();
+  const { rerender } = render(
+    <PageHeader
+      ref={ref}
+      left={<a href="/docs">返回</a>}
+      title={<a href="/docs/one">文档空间</a>}
+      description="workspace/guide.md"
+      right={<><Button onClick={refresh}>刷新</Button><Button disabled>新建</Button></>}
+    />,
+  );
+  const heading = screen.getByRole('heading', { level: 1, name: '文档空间' });
+  expect(within(heading).getByRole('link')).toHaveAttribute('href', '/docs/one');
+  expect(screen.getByText('workspace/guide.md')).toBeVisible();
+  expect(screen.getByRole('link', { name: '返回' })).toHaveAttribute('href', '/docs');
+  await user.click(screen.getByRole('button', { name: '刷新' }));
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: '新建' })).toBeDisabled();
+  ref.current?.focus();
+  expect(heading).toHaveFocus();
+  rerender(<PageHeader title="数据总览" />);
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('数据总览');
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
 
 /** Consumer state verifies controlled behavior, names and native semantics. */
 it('associates Field labels, hints and errors with Input/Textarea/Select', async () => {

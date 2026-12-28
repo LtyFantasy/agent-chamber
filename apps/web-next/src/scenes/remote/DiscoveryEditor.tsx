@@ -12,7 +12,8 @@ import {
   type DiscoveryPolicy,
   type RemoteEndpoint,
 } from '@agent-chamber/remote-protocol';
-import { Button, Field, Input, Select, Toggle } from '../../ui';
+import { Button, Input, Select, Tabs, Toggle } from '../../ui';
+import { DeviceSettings, SettingsSummary, settingToggle } from './DeviceSettings';
 
 export const clientNames: Record<DiscoveryHarness, string> = {
   codex: 'Codex',
@@ -39,9 +40,13 @@ function change<T extends string>(items: T[], id: T, allowed: boolean) {
   return allowed ? items.filter((item) => item !== id) : [...items, id];
 }
 
-function same(a: string[], b: string[]) {
-  const items = new Set(b);
-  return a.length === b.length && a.every((id) => items.has(id));
+// 首屏在手机上保留搜索、五行和保存操作。长列表复用弹框的滚动区。
+const PROJECT_PAGE_SIZE = 5;
+
+// 与已保存范围按集合比较，搜索和分页不参与计数。
+function difference(values: string[], other: string[]) {
+  const existing = new Set(other);
+  return values.filter((id) => !existing.has(id)).length;
 }
 
 // 目录按客户端上报。同一路径只给一个开关，同名目录用设备分配的项目标识区分。
@@ -56,14 +61,18 @@ function knownProjects(discovery: Discovery) {
 }
 
 export function DiscoveryEditor({
+  deviceName,
   discovery,
+  close,
   busy,
   usable,
   error,
   save,
   back,
 }: {
+  deviceName: string;
   discovery: Discovery;
+  close: () => void;
   busy: boolean;
   usable: boolean;
   error: string;
@@ -77,25 +86,166 @@ export function DiscoveryEditor({
   const [clients, setClients] = useState(discovery.excludedHarnesses);
   const [excluded, setExcluded] = useState(discovery.excludedProjects);
   const [query, setQuery] = useState('');
-  const [limit, setLimit] = useState(30);
+  const [tab, setTab] = useState('projects');
+  const [onlyExcluded, setOnlyExcluded] = useState(false);
+  const [limit, setLimit] = useState(PROJECT_PAGE_SIZE);
   const projects = knownProjects(discovery);
+  const counts = new Map<string, number>();
+  for (const label of projects.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+  const excludedSet = new Set(excluded);
   const filter = query.trim().toLowerCase();
   const visible = [...projects].filter(
-    ([id, label]) => !filter || label.toLowerCase().includes(filter) || id.includes(filter),
+    ([id, label]) =>
+      (!onlyExcluded || excludedSet.has(id)) &&
+      (!filter || label.toLowerCase().includes(filter) || id.includes(filter)),
   );
-  const excludedSet = new Set(excluded);
   const all = mode === 'all';
   const stale = revision !== discovery.revision;
-  const changed =
-    mode !== discovery.mode ||
-    (all &&
-      (!same(clients, discovery.excludedHarnesses) || !same(excluded, discovery.excludedProjects)));
-  const disabled = busy || stale || !usable;
-  return (
+  const disabled = busy || stale || !usable || !!error;
+  const added =
+    difference(clients, discovery.excludedHarnesses) +
+    difference(excluded, discovery.excludedProjects);
+  const changes =
+    Number(mode !== discovery.mode) +
+    (all
+      ? added +
+        difference(discovery.excludedHarnesses, clients) +
+        difference(discovery.excludedProjects, excluded)
+      : 0);
+  const reset = () => {
+    setMode(discovery.mode);
+    setClients(discovery.excludedHarnesses);
+    setExcluded(discovery.excludedProjects);
+    setOnlyExcluded(false);
+  };
+  const conflict = error || (!busy && stale ? tr('remote.deviceSettingsConflict') : '');
+  const narrowsScope = all ? added > 0 : discovery.mode === 'all';
+  const activeClients = discoveryHarnesses.length - clients.length;
+  const activeProjects = [...projects.keys()].filter((id) => !excludedSet.has(id)).length;
+  const clientList = (
     <>
+      <div className="divide-y divide-line">
+        {discoveryHarnesses.map((id) => (
+          <Toggle
+            key={id}
+            className={settingToggle}
+            label={clientNames[id]}
+            disabled={disabled}
+            checked={!clients.includes(id)}
+            onChange={(allowed) => setClients(change(clients, id, allowed))}
+          />
+        ))}
+      </div>
+      <p className="mt-2 text-label text-mute-strong">{tr('remote.claudeHookToggle')}</p>
+    </>
+  );
+  const projectList = !projects.size ? (
+    <p>{tr('remote.excludeWhenReported')}</p>
+  ) : (
+    <>
+      <div className="flex items-center gap-2 mb-1">
+        <Input
+          wrapperClassName="min-w-0 flex-1 sm:min-h-9"
+          type="search"
+          icon="search"
+          aria-label={tr('remote.findProject')}
+          placeholder={tr('remote.projectNameOrId')}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setLimit(PROJECT_PAGE_SIZE);
+          }}
+        />
+        <Button
+          size="sm"
+          aria-pressed={onlyExcluded}
+          variant={onlyExcluded ? 'primary' : 'line'}
+          onClick={() => {
+            setOnlyExcluded(!onlyExcluded);
+            setLimit(PROJECT_PAGE_SIZE);
+          }}
+        >
+          {tr('remote.onlyExcluded')}
+        </Button>
+      </div>
+      {/* 搜索时保留首屏五行的高度，避免弹框随每个按键上下跳动。 */}
+      <div
+        className="divide-y divide-line data-[paged=true]:min-h-55"
+        data-paged={projects.size >= PROJECT_PAGE_SIZE}
+      >
+        {!visible.length && (
+          <p className="py-4">
+            {onlyExcluded && !filter ? tr('remote.noneExcluded') : tr('remote.noMatchingProjects')}
+          </p>
+        )}
+        {visible.slice(0, limit).map(([id, label]) => (
+          <div key={id} className="flex items-center gap-3">
+            <div className="flex-1 min-w-0 py-1.5">
+              <bdi className="text-ink">{label}</bdi>
+              {((counts.get(label) ?? 0) > 1 || label === tr('remote.unreportedProjects')) && (
+                <span className="block mono text-code text-mute-strong" title={id}>
+                  #{id.slice(0, 8)}
+                </span>
+              )}
+            </div>
+            <Toggle
+              className={settingToggle + ' max-w-11'}
+              aria-label={label + ' #' + id.slice(0, 8)}
+              disabled={disabled}
+              checked={!excludedSet.has(id)}
+              onChange={(allowed) => setExcluded(change(excluded, id, allowed))}
+            />
+          </div>
+        ))}
+      </div>
+      {visible.length > limit && (
+        <button
+          type="button"
+          className="min-h-11 cursor-pointer text-teal-d hover:underline"
+          onClick={() => setLimit(limit + PROJECT_PAGE_SIZE)}
+        >
+          {tr('remote.moreProjects')} · {visible.length - limit}
+        </button>
+      )}
+      <p className="mt-2 text-label text-mute-strong">{tr('remote.projectExclusionHint')}</p>
+    </>
+  );
+
+  return (
+    <DeviceSettings
+      title={tr('remote.discoveryScope')}
+      deviceName={deviceName}
+      back={back}
+      close={close}
+      busy={busy}
+      editor={{
+        dirty: !!changes && !conflict,
+        disabled,
+        notice: conflict
+          ? tr('remote.scopeConflictHint')
+          : changes
+            ? tr('remote.scopeChanges', { value: changes })
+            : undefined,
+        warning: conflict || (narrowsScope ? tr('remote.excludeSessionWarning') : undefined),
+        reset,
+        saveLabel: tr('remote.saveScope'),
+        save: () =>
+          save({
+            mode,
+            revision,
+            excludedHarnesses: all ? clients : [],
+            excludedProjects: all ? excluded : [],
+          }),
+      }}
+    >
+      <SettingsSummary title={all ? tr('remote.autoDiscovery') : tr('remote.originalFoldersOnly')}>
+        {all ? tr('remote.allProjectsHint') : tr('remote.fixedDiscoveryHint')}
+      </SettingsSummary>
       {discovery.hasSelection && (
-        <Field label={tr('remote.discoveryMode')}>
+        <label className="flex min-h-11 items-center justify-between gap-3 text-ink">
+          {tr('remote.discoveryMode')}
           <Select
+            className="min-w-0 w-3/5 truncate sm:min-h-9"
             disabled={disabled}
             value={mode}
             onChange={(e) => setMode(e.target.value === 'selected' ? 'selected' : 'all')}
@@ -103,90 +253,43 @@ export function DiscoveryEditor({
             <option value="selected">{tr('remote.originalClientsAndFolders')}</option>
             <option value="all">{tr('remote.discoverAllProjects')}</option>
           </Select>
-        </Field>
+        </label>
       )}
-      {!all ? (
-        <p>{tr('remote.fixedDiscoveryHint')}</p>
-      ) : (
+      {all && (
         <>
-          <p className={discovery.mode === 'selected' ? 'border-l-2 border-amber pl-3' : undefined}>
-            {tr('remote.allProjectsHint')}
-          </p>
-          <section className="space-y-2">
-            <h3 className="text-ink font-medium">{tr('remote.clients')}</h3>
-            {discoveryHarnesses.map((id) => (
-              <Toggle
-                key={id}
-                className="flex w-full justify-between [&>button]:shrink-0"
-                label={clientNames[id]}
-                disabled={disabled}
-                checked={!clients.includes(id)}
-                onChange={(allowed) => setClients(change(clients, id, allowed))}
-              />
-            ))}
-            {!clients.includes('claude-code') && (
-              <p className="text-mute-strong">{tr('remote.claudeHookToggle')}</p>
-            )}
-            {clients.length === discoveryHarnesses.length && (
-              <p className="border-l-2 border-amber pl-3">{tr('remote.allClientsOff')}</p>
-            )}
-          </section>
-          <section className="border-t border-line pt-3 space-y-2">
-            <h3 className="text-ink font-medium">
-              {tr('remote.projectsExcluded', { value: excluded.length })}
-            </h3>
-            {!projects.size ? (
-              <p>{tr('remote.excludeWhenReported')}</p>
-            ) : (
-              <>
-                <p>{tr('remote.projectExclusionHint')}</p>
-                {projects.size > 8 && (
-                  <Input
-                    type="search"
-                    icon="search"
-                    aria-label={tr('remote.findProject')}
-                    placeholder={tr('remote.projectNameOrId')}
-                    value={query}
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                      setLimit(30);
-                    }}
-                  />
-                )}
-                <div className="max-h-60 overflow-y-auto overscroll-contain pr-1">
-                  {!visible.length && <p>{tr('remote.noMatchingProjects')}</p>}
-                  {visible.slice(0, limit).map(([id, label]) => (
-                    <div key={id} className="flex items-center gap-3 py-1.5">
-                      <div className="flex-1 min-w-0">
-                        <bdi className="text-ink">{label}</bdi>
-                        <span className="block mono text-code text-mute-strong" title={id}>
-                          #{id.slice(0, 8)}
-                        </span>
-                      </div>
-                      <Toggle
-                        aria-label={label + ' #' + id.slice(0, 8)}
-                        disabled={disabled}
-                        checked={!excludedSet.has(id)}
-                        onChange={(allowed) => setExcluded(change(excluded, id, allowed))}
-                      />
-                    </div>
-                  ))}
-                  {visible.length > limit && (
-                    <Button size="sm" onClick={() => setLimit(limit + 30)}>
-                      {tr('remote.moreProjects')}
-                    </Button>
-                  )}
-                </div>
-              </>
-            )}
-          </section>
+          <Tabs
+            label={tr('remote.discoveryScope')}
+            value={tab}
+            onChange={setTab}
+            className="[&_[role=tab]]:px-2 [&_[role=tab]]:tracking-normal [&_[role=tab]]:text-body-small [&_[role=tablist]]:gap-3"
+            items={[
+              {
+                id: 'clients',
+                label:
+                  tr('remote.clients') + '  ' + activeClients + ' / ' + discoveryHarnesses.length,
+                content: clientList,
+              },
+              {
+                id: 'projects',
+                label: tr('remote.projectsTab') + '  ' + activeProjects + ' / ' + projects.size,
+                content: projectList,
+              },
+            ]}
+          />
+          {!activeClients && (
+            <p className="mt-2 border-l-2 border-amber pl-2 text-label">
+              {tr('remote.allClientsOff')}
+            </p>
+          )}
           {(!!excluded.length || !!clients.length) && (
             <Button
+              className="mt-2"
               size="sm"
               disabled={disabled}
               onClick={() => {
                 setClients([]);
                 setExcluded([]);
+                setOnlyExcluded(false);
               }}
             >
               {tr('remote.restoreClientsProjects')}
@@ -194,32 +297,6 @@ export function DiscoveryEditor({
           )}
         </>
       )}
-      <p className="text-mute-strong">{tr('remote.excludeSessionWarning')}</p>
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : (
-        !busy && stale && <p role="alert">{tr('remote.deviceSettingsConflict')}</p>
-      )}
-      <div className="sticky -bottom-6 -mx-2 flex flex-wrap justify-end gap-2 border-t border-line bg-paper-raised px-2 py-3">
-        <Button disabled={busy} onClick={back}>
-          {tr('remote.backToDevices')}
-        </Button>
-        <Button
-          variant="primary"
-          loading={busy}
-          disabled={disabled || !changed}
-          onClick={() =>
-            save({
-              mode,
-              revision,
-              excludedHarnesses: all ? clients : [],
-              excludedProjects: all ? excluded : [],
-            })
-          }
-        >
-          {tr('remote.saveScope')}
-        </Button>
-      </div>
-    </>
+    </DeviceSettings>
   );
 }

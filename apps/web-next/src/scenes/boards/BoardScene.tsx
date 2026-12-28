@@ -35,6 +35,7 @@ import {
   Input,
   Loading,
   Modal,
+  PageHeader,
   Panel,
   Progress,
   Select,
@@ -61,8 +62,10 @@ function UnavailableBoard({ page }: { page: number }) {
   const tr = useUiText();
   return (
     <>
-      <PageBack href={directoryHref(page)} label={tr('boards.backToBoards')} />
-      <h1 className="sr-only">{tr('boards.boardUnavailable')}</h1>
+      <PageHeader
+        left={<PageBack href={directoryHref(page)} label={tr('boards.backToBoards')} />}
+        title={tr('boards.boardUnavailable')}
+      />
       <EmptyState
         title={tr('boards.cannotOpenBoard')}
         description={tr('boards.boardAccessDenied')}
@@ -348,28 +351,25 @@ function BoardWorkspaceContent({
 
   return (
     <>
-      <header className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-3">
-        <div className="flex w-full min-w-0 items-center gap-3 sm:w-auto">
-          <PageBack href={directoryHref(directoryPage)} label={tr('boards.backToBoards')} />
-          <h1
-            ref={heading}
-            tabIndex={-1}
-            className="brackets-tl min-w-0 px-3 py-1.5 font-display text-title font-light text-ink [overflow-wrap:anywhere] sm:text-heading"
-          >
-            {board.name}
-          </h1>
-        </div>
-        <BoardCompletion
-          taskCount={board.taskCount}
-          completedTaskCount={board.completedTaskCount}
-        />
-        <BoardMemberAvatars members={board.members} />
-        {description && (
-          <Button size="sm" icon="file" onClick={() => setShowDescription(true)}>
-            {tr('boards.boardDescription')}
-          </Button>
-        )}
-      </header>
+      <PageHeader
+        ref={heading}
+        left={<PageBack href={directoryHref(directoryPage)} label={tr('boards.backToBoards')} />}
+        title={board.name}
+        right={
+          <>
+            <BoardCompletion
+              taskCount={board.taskCount}
+              completedTaskCount={board.completedTaskCount}
+            />
+            <BoardMemberAvatars members={board.members} />
+            {description && (
+              <Button size="sm" icon="file" onClick={() => setShowDescription(true)}>
+                {tr('boards.boardDescription')}
+              </Button>
+            )}
+          </>
+        }
+      />
       <div className="space-y-2">
         <form
           role="search"
@@ -567,7 +567,7 @@ export default function BoardScene({
   );
   const { state, retry } = useAuthenticatedRead(read);
   return (
-    <section className="min-w-0 space-y-5 sm:space-y-6">
+    <section className="min-w-0 space-y-3">
       {state.status !== 'ready' && (
         <PageBack href={directoryHref(directoryPage)} label={tr('boards.backToBoards')} />
       )}

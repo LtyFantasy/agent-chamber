@@ -3,9 +3,9 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
- * [代码职责] 人类一次性授权、设备显示名、设备凭据、连接租约和强制撤权。
+ * [代码职责] 设备显示名、设备凭据、连接租约和强制撤权。
  * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.20、§12.34、§12.37
- * [关键不变量] 只向兑换方返回随机设备令牌，公开渠道与审计均不写凭据、路径或对话。
+ * [关键不变量] 只接受已授权设备凭据，公开渠道与审计均不写凭据、路径或对话。
  *   工作区的可选新建权限随当前租约返回，不写入配对授权或 hello 快照。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -17,12 +17,10 @@
 
 import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type {
-  Credential,
   DiscoveryPolicy,
   EndpointUpdate,
-  Pairing,
   RemoteEndpoint,
   RemoteWorkspace,
   RenameEndpoint,
@@ -50,56 +48,6 @@ export class RemoteAccessService {
     private readonly signals: RemoteSignals,
     private readonly audit: AuditService,
   ) {}
-
-  async issue(ownerId: string): Promise<Pairing> {
-    const code = randomBytes(16).toString('base64url');
-    const pairing = await this.store.transaction(async (tx) => {
-      await tx.lockOwner(ownerId);
-      await tx.rows('DELETE FROM remote_pairings WHERE expires_at<=clock_timestamp()');
-      const [row] = await tx.rows<{ id: string; expires: Date }>(
-        `INSERT INTO remote_pairings(owner_user_id,code_hash,expires_at)
-        VALUES ($1,$2,clock_timestamp()+interval '5 minutes') RETURNING id,expires_at AS expires`,
-        [ownerId, digest(code)],
-      );
-      return row;
-    });
-    await this.audit.log({
-      actorId: ownerId,
-      action: AuditAction.CREATE,
-      entityType: 'remote_pairing',
-      entityId: pairing.id,
-    });
-    return { code, expiresAt: pairing.expires.toISOString() };
-  }
-
-  async redeem(code: string, name: string): Promise<Credential> {
-    const token = 'rh1_' + randomBytes(32).toString('base64url');
-    const hash = digest(code);
-    const { endpointId, ownerId } = await this.store.transaction(async (tx) => {
-      const [owner] = await tx.rows(
-        'SELECT owner_user_id AS id FROM remote_pairings WHERE code_hash=$1',
-        [hash],
-      );
-      if (!owner) throw new UnauthorizedException('Invalid or expired pairing');
-      await tx.lockOwner(owner.id);
-      // Consume under the same owner lock as global revocation. Roll back the code on any insert failure.
-      const [consumed] = await tx.rows(
-        `DELETE FROM remote_pairings WHERE owner_user_id=$1 AND code_hash=$2
-        AND expires_at>clock_timestamp() RETURNING id`,
-        [owner.id, hash],
-      );
-      if (!consumed) throw new UnauthorizedException('Invalid or expired pairing');
-      return { endpointId: await tx.createEndpoint(owner.id, name, token), ownerId: owner.id };
-    });
-    this.signals.refresh(ownerId, { endpointId });
-    await this.audit.log({
-      actorId: ownerId,
-      action: AuditAction.CREATE,
-      entityType: 'remote_endpoint',
-      entityId: endpointId,
-    });
-    return { endpointId, token };
-  }
 
   /** Authenticate before admitting any device frames. Hello rechecks this binding while taking the lock. */
   async authenticate(token: string, existingLease = false): Promise<Lease> {
@@ -332,7 +280,6 @@ export class RemoteAccessService {
         [ownerId, endpointId ?? null],
       );
       if (endpointId) await tx.lockEndpoint(ownerId, endpointId);
-      else await tx.rows('DELETE FROM remote_pairings WHERE owner_user_id=$1', [ownerId]);
       const rows = await tx.rows(
         `UPDATE remote_endpoints SET revoked_at=clock_timestamp(),lease_id=NULL
         WHERE owner_user_id=$1 AND revoked_at IS NULL AND ($2::uuid IS NULL OR id=$2) RETURNING id`,

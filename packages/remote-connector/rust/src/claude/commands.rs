@@ -47,7 +47,7 @@ impl Core {
     ) -> Result<native::Instance> {
         ensure!(
             self.target(t, e)
-                && e.opened
+                && (e.opened || t.idle_wake())
                 && e.token.as_deref() == Some(token)
                 && running.matches(&e.instance),
             "stale session"
@@ -101,7 +101,7 @@ impl Core {
                     return Err(err);
                 }
                 ensure!(self.target(t, e), "changed process");
-                Ok((running, e.token.clone(), e.state()))
+                Ok((running, e.token.clone(), e.command_state(t.idle_wake())))
             })
             .await;
         let Ok((running, token, state)) = observed else {
@@ -200,7 +200,7 @@ impl Core {
                 ensure!(self.listening(&state), "hook disabled");
                 let e = state.entries.get(sid).context("missing target")?;
                 let current = self.same_live(t, e, &running, &token)?;
-                let view = e.state();
+                let view = e.command_state(t.idle_wake());
                 ensure!(
                     current.status == status
                         && view["capabilities"]["access"]["claudeMode"] == *mode
