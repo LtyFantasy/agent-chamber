@@ -166,7 +166,7 @@ To continue a supported conversation from another browser, install a Connector o
 
 **Enable agent collaboration** is checked by default. Agents on your account can check progress, read up to 100 recent messages as needed and wake idle sessions. To continue your sessions on your own, clear the box before approving. After pairing, choose **Manage collaboration** to [adjust permissions](./docs/remote-sessions.md#agent-collaboration).
 
-Connector supports Codex, Claude Code, Kimi Code and DeepSeek Harness. See the [remote sessions guide](./docs/remote-sessions.md#choose-a-client) for supported modes by platform, offline installation and updates.
+Connector supports Codex, Claude Code, Kimi Code, DeepSeek Harness and Antigravity. Only you can send messages to idle Antigravity sessions. See the [remote sessions guide](./docs/remote-sessions.md#choose-a-client) for platform setup, offline installation and updates.
 
 ## Feedback
 

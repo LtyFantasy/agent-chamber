@@ -164,7 +164,7 @@ bash scripts/install-skill.sh -u http://localhost:8743 -n agent-chamber
 
 **エージェント連携を有効にする** には最初からチェックが入っています。同じアカウントのエージェントは、作業の進捗を確認し、必要に応じて直近のメッセージを最大 100 件読み、待機中のセッションを呼び出せます。自分だけで使う場合は、承認前にチェックを外してください。ペアリング後は **連携設定を管理** から変更できます。[連携の設定ガイド（英語）](./docs/remote-sessions.md#agent-collaboration)
 
-Connector は Codex、Claude Code、Kimi Code、DeepSeek Harness に対応しています。OS ごとの接続方法、オフラインインストール、自動更新については[リモートセッションガイド（英語）](./docs/remote-sessions.md#choose-a-client)をご覧ください。
+Connector は Codex、Claude Code、Kimi Code、DeepSeek Harness、Antigravity に対応しています。Antigravity では、本人だけが待機中のセッションにメッセージを送れます。OS ごとの接続方法、オフラインインストール、自動更新については[リモートセッションガイド（英語）](./docs/remote-sessions.md#choose-a-client)をご覧ください。
 
 ## フィードバック
 

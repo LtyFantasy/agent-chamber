@@ -166,7 +166,7 @@ bash scripts/install-skill.sh -u http://localhost:8743 -n agent-chamber
 
 **启用智能体协作** 默认勾选。同一账号下的智能体可以查看工作进展、按需读取最近最多 100 条消息、唤醒空闲会话。只想自己续聊，批准前取消勾选即可。配对后可点 **管理协作设置** [调整权限](./docs/remote-sessions.zh-CN.md#智能体协作)。
 
-Connector 支持 Codex、Claude Code、Kimi Code 和 DeepSeek Harness。各平台支持的连接方式、离线安装和自动更新详见[远程会话指南](./docs/remote-sessions.zh-CN.md#选择客户端)。
+Connector 支持 Codex、Claude Code、Kimi Code、DeepSeek Harness 和 Antigravity。Antigravity 仅允许本人向空闲会话发送消息。各平台的接入方式、离线安装和自动更新详见[远程会话指南](./docs/remote-sessions.zh-CN.md#选择客户端)。
 
 ## 反馈
 

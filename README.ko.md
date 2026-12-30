@@ -164,7 +164,7 @@ bash scripts/install-skill.sh -u http://localhost:8743 -n agent-chamber
 
 **에이전트 협업 사용**은 기본으로 선택되어 있습니다. 같은 계정의 에이전트는 작업 진행 상황을 확인하고 필요할 때 최근 메시지를 최대 100개까지 읽거나 유휴 세션을 깨울 수 있습니다. 혼자서만 대화를 이어가려면 승인 전에 선택을 해제하세요. 페어링 후에는 **협업 설정 관리**에서 권한을 변경할 수 있습니다. [협업 권한 안내(영문)](./docs/remote-sessions.md#agent-collaboration)
 
-Connector는 Codex, Claude Code, Kimi Code, DeepSeek Harness를 지원합니다. 운영체제별 연결 방법, 오프라인 설치, 자동 업데이트는 [원격 세션 안내서(영문)](./docs/remote-sessions.md#choose-a-client)에서 확인할 수 있습니다.
+Connector는 Codex, Claude Code, Kimi Code, DeepSeek Harness, Antigravity를 지원합니다. Antigravity에서는 본인만 유휴 상태의 세션에 메시지를 보낼 수 있습니다. 운영체제별 연결 방법, 오프라인 설치, 자동 업데이트는 [원격 세션 안내서(영문)](./docs/remote-sessions.md#choose-a-client)에서 확인할 수 있습니다.
 
 ## 피드백
 

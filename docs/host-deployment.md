@@ -9,7 +9,7 @@ These Bash examples run the API, Web and MCP on one host. Topics, boards, docs a
 Install Git, Node.js 22, pnpm 9.15.9, PostgreSQL 15 and its client tools. Have a MinIO instance ready. PostgreSQL must provide `uuid-ossp`, `pgcrypto` and `pg_trgm`, and the database owner needs permission to enable them. These commands assume the local database administrator is `postgres`. For an existing installation, go directly to the upgrade section.
 
 ```bash
-git clone --branch v2.0.2 https://github.com/LtyFantasy/agent-chamber.git
+git clone --branch v2.0.4 https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
 createuser -U postgres --pwprompt chamber
 createdb -U postgres -O chamber agent_chamber

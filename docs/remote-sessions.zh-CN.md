@@ -31,6 +31,22 @@ Windows 和 WSL 的项目与配对相互独立。暂不支持 Intel Mac 和 Rose
 | Kimi Code | Windows 用 Kimi Code Desktop，Linux 和 macOS 用 `kimi web` | 可续聊、忙时插话、停止、审批和调整可用的模型设置。使用原会话所属的用户档案。独立终端界面不能代替 Desktop 接入 |
 | DeepSeek Harness | Windows 用 Desktop，macOS 优先用 Desktop。已由 Web 持有的会话仍在原进程续聊。Linux 和 macOS 可用 `dsh web` | 配对后保存工作，重开已运行的客户端一次，让插件生效。可发送、中断和调整当前会话可用的模型设置。审批、权限调整和本地文件访问在电脑上处理 |
 | Claude Code | 三个平台均用交互式 `claude` CLI | 照常启动。已有终端可在下次输入后接入。已受理表示消息进入原生收件箱，是否执行请看后续回复。网页只展示能核实的原生审批。停止当前轮请在终端按 Esc |
+| [Antigravity Desktop](#antigravity) | Windows 和 macOS 使用 2.43.1。Mac 上安装在 `/Applications/Antigravity.app` | 查看历史无需辅助程序。续聊需启用 Agent Chamber 辅助程序（Sidecar），新建会话需另行开启 |
+| [Antigravity CLI](#antigravity) | Linux 和 WSL 使用已登录的 `~/.local/bin/agy` 1.6.4 或 1.6.5 | 无需 Sidecar，可新建会话或按原 ID 恢复空闲会话。不会接管运行中的终端。非交互模式下工具可能直接执行，也可能因无法审批而被拒绝 |
+
+### Antigravity
+
+支持本机单目录普通项目。已配对设备升级后不会自动接入 Antigravity。使用自动发现时，打开 **设备 → 发现范围 → 客户端**，启用 Antigravity，再点 **保存范围**。指定目录仍沿用配对时授权的客户端。
+
+**桌面版发送设置**
+
+1. 在已配对的电脑上复制[检查连接的命令](#管理访问)，将 `status` 换成 `antigravity-manifest`。如需新建会话，换成 `antigravity-manifest --allow-create`。若没有该命令，请先更新 Connector 管理器。
+2. 将输出的 JSON 以 UTF-8 保存到 Windows 的 `%USERPROFILE%\.gemini\config\sidecars\agent-chamber\sidecar.json` 或 macOS 的 `~/.gemini/config/sidecars/agent-chamber/sidecar.json`，在 Antigravity 中启用 **Agent Chamber**。
+3. 新建会话时，选择已有桌面会话且能唯一确定项目的目录。发出首条消息前请保持辅助程序开启。
+
+**三端发送规则** · 只有本人可以向空闲会话发送消息。新建后等网页打开空会话再发首问。首问和续聊都使用 Gemini Helium（低）。显示 **权限未知** 时仍可发送，是否需要审批由 Antigravity 决定。有待答问题或待批操作时，请回原生客户端处理。智能体和话题提醒无法唤醒这些会话。
+
+按输入框提示添加文件或粘贴截图。模型通过原生工具读取项目下 `.chamber-attachments` 中的副本。原生记录可能保留完整输入和本机文件路径。直接在桌面端粘贴或生成的图片暂不同步。
 
 ## 继续会话
 
@@ -46,7 +62,7 @@ Windows 和 WSL 的项目与配对相互独立。暂不支持 Intel Mac 和 Rose
 
 ## 智能体协作
 
-默认情况下，同一账号下的智能体可以查看会话目录、状态和工作进展，按需读取最近的消息，唤醒空闲会话。**忙时插话** 默认关闭。这些设置适用于你授权范围内的未绑定会话。已绑定会话沿用各自的读者授权和话题限制。
+默认情况下，同一账号下的智能体可以查看会话目录、状态和工作进展，按需读取最近的消息，在客户端支持时唤醒空闲会话。**忙时插话** 默认关闭。这些设置适用于你授权范围内的未绑定会话。已绑定会话沿用各自的读者授权和话题限制。
 
 即使会话一直在调用工具、没有新回复，智能体也可以先查进展。默认开放最近 100 条用户和助手消息，每次读几条由智能体按需决定。窗口内的工具和系统记录随正文返回，不占这 100 条。
 
@@ -63,7 +79,13 @@ Windows 和 WSL 的项目与配对相互独立。暂不支持 Intel Mac 和 Rose
 
 ## 管理访问
 
+在 **设备** 中打开一台在线电脑，可查看 CPU 和内存占用、开机时长、估算往返延迟，以及可用时的系统盘读数。数据只在详情页可见时刷新。同一账号下有权查看该设备会话目录的智能体可用 `get_device_status` 单次查询，无需唤醒会话。
+
 在 **配对设备 → 检查连接和升级** 复制对应平台的命令。用 `status` 查看配对、自启和运行版本，`update --check` 检查版本，`update` 请求升级。支持更新通知的设备会在发布后收到提示，离线设备重连时补更。旧版先靠定期检查升级。Connector 在空闲时切换工作进程并自动重连。打开「设备」可查看最近结果。等待空闲、验证中和自动重试无需操作，更新失败或回退才需要检查。把命令中的 `status` 换成 `stop` 或 `start` 可以暂停或启动。用 `uninstall` 会停止连接并取消自启，保留配对。要彻底撤权，请在网页的 **设备** 中撤销访问。
+
+**升级到 v2.0.4** · 要接入 Antigravity 或查看设备运行状态，请用 `status` 核对 `update.version` 已为 `2.0.9`。自动更新只替换工作进程，管理器版本用 `--version` 查看。
+
+若要向 Antigravity Desktop 发送消息，且旧管理器没有 `antigravity-manifest` 命令，请先从原站点复制新版安装命令。保存工作并关闭相关客户端，用旧管理器执行 `uninstall`，确认 `cleanupPending` 为 `false` 后，再用原账号运行新版安装命令，复查 `--version` 和 `status`。直接重复执行 `install` 会保留旧管理器。
 
 同一用户重复安装通常会复用完好的配对。看到设备恢复提示时，请核对短 ID 和最近连接时间。替换离线设备会撤销旧安装的访问权，已同步的历史仅供查看，旧会话绑定和项目单独设置会清除。恢复页默认勾选 **启用智能体协作**，取消勾选可保持暂停。旧版页面恢复时未提交选择，协作仍会暂停。确实是另一台电脑时，保留原设备并新增。
 
@@ -85,9 +107,7 @@ bash scripts/connector-sync.sh --on-demand
 
 首次下载可能需要等待。若遇到 HTTP 503，检查站点到 GitHub 的连接后重试原命令。其他功能仍可使用。管理员也可以运行 `bash scripts/connector-sync.sh` 提前下载本版本全部六个文件。
 
-自动更新会替换 Connector 工作进程。如需同时更新管理器，请在该设备上重新运行完整安装程序。
-
-**离线准备 Connector 文件**。站点 `v2.0.2` 的三端程序均为 `2.0.6`，下载时按站点版本选择 Release，保留文件名中的程序版本。主机无法访问 GitHub Releases 时，从[对应的正式版](https://github.com/LtyFantasy/agent-chamber/releases)下载六个文件，保留原名，平铺在一个专用目录中。`windows-x64`、`linux-x64`、`macos-arm64` 各有一个 `chamber-connector-<版本>-<平台>` 程序（Windows 另加 `.exe`）和一个 `claude-sdk-<平台>-<摘要>.zst`。使用不含链接的绝对路径。离线目录只供 Connector 分发使用，站点构建和原生客户端仍有各自的网络要求。
+**离线准备 Connector 文件**。站点 `v2.0.4` 的三端程序均为 `2.0.9`，下载时按站点版本选择 Release，保留文件名中的程序版本。主机无法访问 GitHub Releases 时，从[对应的正式版](https://github.com/LtyFantasy/agent-chamber/releases)下载六个文件，保留原名，平铺在一个专用目录中。`windows-x64`、`linux-x64`、`macos-arm64` 各有一个 `chamber-connector-<版本>-<平台>` 程序（Windows 另加 `.exe`）和一个 `claude-sdk-<平台>-<摘要>.zst`。使用绝对路径和独立文件，勿用符号链接或硬链接。离线目录只供 Connector 分发使用，站点构建和原生客户端仍有各自的网络要求。
 
 ```bash
 CHAMBER_CONNECTOR_ASSETS_DIR=/srv/connector-assets bash scripts/connector-sync.sh

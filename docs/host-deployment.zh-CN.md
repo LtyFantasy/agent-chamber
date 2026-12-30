@@ -9,7 +9,7 @@
 准备 Git、Node.js 22、pnpm 9.15.9、PostgreSQL 15 及其客户端工具和可访问的 MinIO。PostgreSQL 需提供 `uuid-ossp`、`pgcrypto`、`pg_trgm`，并允许数据库所有者启用这些扩展。以下命令假设本机管理员角色是 `postgres`。已有数据库请直接跳到升级部分。
 
 ```bash
-git clone --branch v2.0.2 https://github.com/LtyFantasy/agent-chamber.git
+git clone --branch v2.0.4 https://github.com/LtyFantasy/agent-chamber.git
 cd agent-chamber
 createuser -U postgres --pwprompt chamber
 createdb -U postgres -O chamber agent_chamber
