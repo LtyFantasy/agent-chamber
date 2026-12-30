@@ -6,7 +6,7 @@ import { homedir, hostname } from 'node:os';
 import { basename, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import {
   deviceFrameSchema,
-  discoveryHarnesses,
+  interactiveHarnesses as discoveryHarnesses,
   type DiscoveryHarness,
   PROTOCOL_VERSION,
   type Credential,
@@ -238,7 +238,7 @@ function readConfig(wrapped: Buffer) {
       config.grants.length ||
       !isAbsolute(kimiHome) ||
       !Array.isArray(excludedHarnesses) ||
-      !excludedHarnesses.every((h) => discoveryHarnesses.includes(h)) ||
+      !excludedHarnesses.every((h) => discoveryHarnesses.some((name) => h === name)) ||
       new Set(excludedHarnesses).size !== excludedHarnesses.length ||
       excludedHarnesses.length >= discoveryHarnesses.length
     )

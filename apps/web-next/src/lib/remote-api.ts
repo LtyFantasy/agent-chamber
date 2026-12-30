@@ -1,6 +1,6 @@
 /**
  * AGENT-CODE-HOOK | Remote Sessions 的人类 HTTP 边界
- * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §6、§12.3–12.4、§12.9、§12.18、§12.20、RH-21、RH-25、§12.40。
+ * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §6、§12.3–12.4、§12.9、§12.18、§12.20、RH-21、RH-25、§12.40、§12.43、§12.45、§12.46、RH-64
  * 设备凭据与原生 RPC 不进入 Web。私有流仅使查询失效，绝不从提示合成状态或重放命令。
  * 变更时同步文档与 tests/remote.test.tsx，核对权限、断线、轮次和结果未知。
  */
@@ -23,6 +23,7 @@ import {
   type RenameEndpoint,
   endpointWorkspaceSchema,
   endpointUpdateSchema,
+  remoteDeviceStatusSchema,
   type DiscoveryPolicy,
   snapshotMessageSchema,
   receiptSchema,
@@ -95,6 +96,7 @@ export function remoteApi(access: AuthRetryAccess) {
     signal: AbortSignal,
     body?: unknown,
     method: 'GET' | 'POST' | 'PUT' = body ? 'POST' : 'GET',
+    feature?: 'input' | 'creation',
   ) =>
     withAuthRetry(
       access,
@@ -102,7 +104,13 @@ export function remoteApi(access: AuthRetryAccess) {
         httpRequest({
           path: '/remote' + path,
           // 旧版严格解析会话。离线和原生工具分别协商，目录、详情和回执能力一致。
-          featureHeaders: { 'X-Chamber-Offline': '1', 'X-Chamber-Session-Tools': '1' },
+          featureHeaders: {
+            'X-Chamber-Antigravity': '1',
+            'X-Chamber-Offline': '1',
+            'X-Chamber-Session-Tools': '1',
+            ...(feature && { 'X-Chamber-Antigravity-Input': '1' as const }),
+            ...(feature === 'creation' && { 'X-Chamber-Antigravity-Creation': '1' as const }),
+          },
           accessToken,
           signal,
           method,
@@ -111,6 +119,9 @@ export function remoteApi(access: AuthRetryAccess) {
         }),
       signal,
     );
+  // RH-64 · 仅在线工作区列表及命令协商新建。配对与授权范围仍沿用发现协议。
+  const sessionCall = (path: string, signal: AbortSignal, request?: CommandRequest) =>
+    call(path, signal, request, request ? 'POST' : 'GET', request ? 'creation' : 'input');
   const result = (id: string, data: unknown): RemoteCommandResult => {
     if (!isRecord(data)) invalid();
     const { state, ...fields } = data;
@@ -122,6 +133,12 @@ export function remoteApi(access: AuthRetryAccess) {
     return { ...parsed.data, state: final.data };
   };
   return {
+    async deviceStatus(id: string, signal: AbortSignal) {
+      const data = await call('/endpoints/' + uuid.parse(id) + '/status', signal);
+      const checked = remoteDeviceStatusSchema.safeParse(data);
+      if (!checked.success || checked.data.endpointId !== id) invalid();
+      return checked.data;
+    },
     async collaboration(id: string, signal: AbortSignal, policy?: CollaborationPolicy) {
       const body = policy && collaborationPolicySchema.parse(policy);
       const data = await call('/endpoints/' + uuid.parse(id) + '/collaboration', signal, body);
@@ -162,8 +179,8 @@ export function remoteApi(access: AuthRetryAccess) {
     },
     async directory(signal: AbortSignal) {
       const [devices, list] = await Promise.all([
-        call('/endpoints', signal),
-        call('/sessions?recovery=1', signal),
+        call('/endpoints', signal, undefined, 'GET', 'creation'),
+        sessionCall('/sessions?recovery=1', signal),
       ]);
       if (!Array.isArray(devices)) invalid();
       const endpoints = devices.map((d): RemoteEndpoint => {
@@ -220,7 +237,7 @@ export function remoteApi(access: AuthRetryAccess) {
       if (!isRecord(data) || data.revision !== body.revision + 1) invalid();
     },
     async snapshot(id: string, signal: AbortSignal, cursor?: string): Promise<RemoteSnapshot> {
-      const data = await call(
+      const data = await sessionCall(
         '/sessions/' +
           id +
           '/snapshot?recovery=1' +
@@ -345,7 +362,7 @@ export function remoteApi(access: AuthRetryAccess) {
     async command(endpointId: string, request: CommandRequest, signal: AbortSignal) {
       return result(
         request.commandId,
-        await call('/endpoints/' + endpointId + '/commands', signal, request),
+        await sessionCall('/endpoints/' + endpointId + '/commands', signal, request),
       );
     },
     async receipt(id: string, signal: AbortSignal) {

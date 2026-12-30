@@ -8,6 +8,7 @@
  *           「Web Next Topics：频道目录与聊天室」→「上下文与治理」。
  *           REST 契约见 docs/api-definition.md §6 与 §7a。
  * [关键不变量] 审批选项键原样提交，成员移除按身份和当前参与状态选端点。
+ *           编辑权独立于参与状态，成员抽屉仅向现有成员授权，不能重新创建邀请。
  *           只投影 UI 使用字段，写入权限由服务端最终判定。
  * [关联代码] src/scenes/topics/TopicContext.tsx、use-roundtable-context.ts。
  * [修改检查]
@@ -20,7 +21,7 @@
 import { uiText } from '../i18n/format';
 import {
   AGENDA_ITEM_STATUS_VALUES,
-  AgentStatus,
+  type UpdateTopicInput,
   PRESENCE_PHASES,
   SEAT_LIFECYCLE_STATUSES,
   type AgendaItemInput,
@@ -28,6 +29,7 @@ import {
   type SeatLifecycleStatus,
 } from '@agent-chamber/shared';
 import type { PermissionMode, SeatVendor } from '@agent-chamber/roundtable-protocol';
+import type { CandidateKind } from './resource-management-api';
 import { HttpError, httpRequest, isRecord } from './http';
 import { fieldsFor, requireRecord } from './payload-fields';
 
@@ -36,20 +38,15 @@ const topicPath = (id: string) => '/topics/' + encodeURIComponent(id);
 
 export type TopicStatusAction = 'pause' | 'resume' | 'close' | 'open' | 'archive';
 
+export type TopicSettings = Pick<UpdateTopicInput, 'title' | 'description' | 'visibility'>;
+
 export async function updateTopicText(
   id: string,
-  title: string,
-  description: string,
+  body: TopicSettings,
   token: string,
   signal: AbortSignal,
 ) {
-  await httpRequest({
-    method: 'PATCH',
-    path: topicPath(id),
-    body: { title, description },
-    accessToken: token,
-    signal,
-  });
+  await httpRequest({ method: 'PATCH', path: topicPath(id), body, accessToken: token, signal });
 }
 
 export async function changeTopicStatus(
@@ -90,33 +87,6 @@ export async function readTopicCreatorOwnership(
   }
 }
 
-export type CandidateKind = 'human' | 'agent';
-
-export async function readTopicCandidates(
-  kind: CandidateKind,
-  query: string,
-  page: number,
-  token: string,
-  signal: AbortSignal,
-) {
-  const params = new URLSearchParams({ page: String(page), pageSize: '25' });
-  if (query) params.set('q', query);
-  if (kind === 'agent') params.set('status', AgentStatus.ACTIVE);
-  const route = kind === 'human' ? '/users' : '/agents';
-  const raw = requireRecord(
-    await httpRequest({ method: 'GET', path: route + '?' + params, accessToken: token, signal }),
-    uiText('common.members'),
-  );
-  if (!Array.isArray(raw.items)) throw fields.invalid(uiText('topics.missingMembers'));
-  return {
-    hasNext: fields.boolean(raw, 'hasNext'),
-    items: raw.items.map((value) => {
-      const item = requireRecord(value, uiText('common.members'));
-      return { id: fields.string(item, 'id'), name: fields.string(item, 'name') };
-    }),
-  };
-}
-
 export async function inviteTopicMember(
   id: string,
   kind: CandidateKind,
@@ -129,6 +99,23 @@ export async function inviteTopicMember(
     method: 'POST',
     path: topicPath(id) + (human ? '/invite-user' : '/invite-agent'),
     body: human ? { userId: memberId } : { agentId: memberId },
+    accessToken: token,
+    signal,
+  });
+}
+
+/** §6.19–6.20 两种身份共用 agentId。授予时防止过期的成员列表恢复已撤销的邀请。 */
+export async function setTopicEditor(
+  id: string,
+  participantId: string,
+  grant: boolean,
+  token: string,
+  signal: AbortSignal,
+) {
+  await httpRequest({
+    method: 'POST',
+    path: topicPath(id) + (grant ? '/add-editor' : '/remove-editor'),
+    body: grant ? { agentId: participantId, requireExisting: true } : { agentId: participantId },
     accessToken: token,
     signal,
   });

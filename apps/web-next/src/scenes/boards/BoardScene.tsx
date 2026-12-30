@@ -11,11 +11,16 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import { TaskStatus } from '@agent-chamber/shared';
+import { useRouter } from 'next/navigation';
+import { TaskStatus, Visibility } from '@agent-chamber/shared';
 import { useAuth } from '../../components/auth/AuthProvider';
+import { CreateResourceDialog } from '../../components/CreateResourceDialog';
+import { ResourceSettings } from '../../components/ResourceSettings';
+import { ResourceMembers } from '../../components/ResourceMembers';
 import { PageBack } from '../../components/PageBack';
 import { historyEntry, HISTORY_TRAVERSAL_EVENT } from '../../lib/history-traversal';
 import { withAuthRetry } from '../../lib/auth-retry';
+import { boardResource, useResourceAccess } from '../../lib/use-resource-access';
 import {
   parseBoardDirectoryPage,
   parseBoardTaskFilter,
@@ -41,6 +46,7 @@ import {
   Select,
 } from '../../ui';
 import { TASK_STATUS_LABELS } from './BoardTaskCard';
+import { BoardSpaces } from './BoardSpaces';
 import { BoardTaskDrawer } from './BoardTaskDrawer';
 import { BoardTaskFeed } from './BoardTaskFeed';
 import type { ExitGuard, TaskSaved } from './board-task-edit';
@@ -156,7 +162,13 @@ function BoardWorkspaceContent({
 }: Omit<BoardSceneProps, 'boardId'> & { board: BoardWorkspace }) {
   const tr = useUiText();
   const { getAccessToken, refreshAccessToken } = useAuth();
-  const [boardRead, setBoardRead] = useState<{ board?: BoardWorkspace; failed?: boolean }>({});
+  const router = useRouter();
+  const [panel, setPanel] = useState<'members' | 'settings' | 'spaces' | null>(null);
+  const [boardRead, setBoardRead] = useState<{
+    board?: BoardWorkspace;
+    failed?: boolean;
+    revision: number;
+  }>({ revision: 0 });
   const [boardRevision, setBoardRevision] = useState(0);
   const [feedRevisions, setFeedRevisions] = useState({
     all: 0,
@@ -177,6 +189,7 @@ function BoardWorkspaceContent({
   const [activeTaskId, setActiveTaskId] = useState(entry.taskId);
   const [directoryPage, setDirectoryPage] = useState(entry.page);
   const [showDescription, setShowDescription] = useState(false);
+  const [creatingColumn, setCreatingColumn] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const taskOpener = useRef<HTMLButtonElement | null>(null);
@@ -186,6 +199,10 @@ function BoardWorkspaceContent({
     () => new Map(board.members.map((member) => [member.id, member])),
     [board.members],
   );
+  const resource = useMemo(() => boardResource(board), [board]);
+  const { owner, canWrite, canManage } = useResourceAccess(accessDenied ? null : resource);
+  const closePanel = () => setPanel(null);
+  const reloadBoard = () => setBoardRevision((revision) => revision + 1);
   const filtered = Boolean(filter.q || filter.status !== 'all' || filter.milestone || filter.label);
   const denyAccess = useCallback(() => setAccessDenied(true), []);
   const readMilestones = useCallback(
@@ -209,7 +226,7 @@ function BoardWorkspaceContent({
     ).then(
       (updated) => {
         if (signal.aborted) return;
-        if (updated) setBoardRead({ board: updated });
+        if (updated) setBoardRead({ board: updated, revision: boardRevision });
         else denyAccess();
       },
       () => {
@@ -349,24 +366,57 @@ function BoardWorkspaceContent({
 
   if (accessDenied) return <UnavailableBoard page={directoryPage} />;
 
+  // Do not append again using a stale tail position while the previous write is being read back.
+  const newColumn = canWrite && (
+    <Button
+      size="sm"
+      icon="plus"
+      variant="primary"
+      disabled={boardRead.revision !== boardRevision}
+      onClick={() => setCreatingColumn(true)}
+    >
+      {tr('boards.newColumn')}
+    </Button>
+  );
+
   return (
     <>
       <PageHeader
         ref={heading}
         left={<PageBack href={directoryHref(directoryPage)} label={tr('boards.backToBoards')} />}
         title={board.name}
+        description={
+          board.visibility &&
+          tr(board.visibility === Visibility.PRIVATE ? 'common.private' : 'common.public')
+        }
         right={
           <>
             <BoardCompletion
               taskCount={board.taskCount}
               completedTaskCount={board.completedTaskCount}
             />
-            <BoardMemberAvatars members={board.members} />
+            <div className="hidden lg:block">
+              <BoardMemberAvatars members={board.members} />
+            </div>
+            <Button size="sm" icon="users" onClick={() => setPanel('members')}>
+              {tr('docs.membersWithCount', {
+                value: board.members.length ? ' ' + board.members.length : '',
+              })}
+            </Button>
+            {canWrite && (
+              <Button size="sm" icon="settings" onClick={() => setPanel('settings')}>
+                {tr('docs.settings')}
+              </Button>
+            )}
+            <Button size="sm" icon="folder" onClick={() => setPanel('spaces')}>
+              {tr('boards.linkedSpaces')}
+            </Button>
             {description && (
               <Button size="sm" icon="file" onClick={() => setShowDescription(true)}>
                 {tr('boards.boardDescription')}
               </Button>
             )}
+            {(filtered || board.lists.length > 0) && newColumn}
           </>
         }
       />
@@ -476,6 +526,16 @@ function BoardWorkspaceContent({
             </Button>
           </div>
         )}
+        {owner.state.status === 'error' && (
+          <div role="alert" className="flex flex-wrap items-center gap-x-2 text-caption text-rose">
+            {tr(canWrite ? 'common.managementCheckFailed' : 'docs.writeCheckFailed', {
+              value: owner.state.message,
+            })}
+            <Button variant="ghost" size="sm" onClick={owner.retry}>
+              {tr('common.checkPermission')}
+            </Button>
+          </div>
+        )}
         {boardRead.failed && (
           <div role="alert" className="flex flex-wrap items-center gap-x-2 text-caption text-rose">
             <span>{tr('boards.summaryStale')}</span>
@@ -528,6 +588,44 @@ function BoardWorkspaceContent({
         <EmptyState
           title={tr('boards.noColumns')}
           description={tr('boards.noColumnsDescription')}
+          action={newColumn}
+        />
+      )}
+      {panel === 'members' && (
+        <ResourceMembers
+          resource={resource}
+          canManage={canManage}
+          onChanged={reloadBoard}
+          onClose={closePanel}
+        />
+      )}
+      {panel === 'settings' && canWrite && (
+        <ResourceSettings
+          resource={resource}
+          canManage={canManage}
+          onChanged={reloadBoard}
+          onClose={closePanel}
+          onDeleted={() => router.replace(directoryHref(directoryPage))}
+        />
+      )}
+      {panel === 'spaces' && (
+        <BoardSpaces board={board} canManage={canManage} onClose={closePanel} />
+      )}
+      {creatingColumn && canWrite && (
+        <CreateResourceDialog
+          kind="column"
+          boardId={board.id}
+          position={(board.lists.at(-1)?.position ?? -1) + 1}
+          onClose={() => setCreatingColumn(false)}
+          onCreated={() => {
+            setCreatingColumn(false);
+            setBoardRevision((revision) => revision + 1);
+            // The empty-state trigger disappears after the first successful creation.
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body)
+                heading.current?.focus({ preventScroll: true });
+            });
+          }}
         />
       )}
       {description && (
@@ -586,7 +684,7 @@ export default function BoardScene({
       {state.status === 'ready' &&
         (state.data ? (
           <BoardWorkspaceContent
-            key={`${user?.id}:${state.data.id}`}
+            key={`${user?.id}:${user?.role}:${state.data.id}`}
             board={state.data}
             directoryPage={directoryPage}
             initialFilter={initialFilter}

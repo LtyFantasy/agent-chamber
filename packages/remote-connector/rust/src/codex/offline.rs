@@ -733,6 +733,9 @@ fn read(
                 "unverified session"
             );
             verified = true;
+            // A fork may inherit a prefix outside this grant. Only the indexed
+            // rollout is authorized, so every page must report the missing prefix.
+            incomplete |= !p["history_base"].is_null();
             legacy = s(&p["cli_version"]).starts_with("0.159.");
             continue;
         }

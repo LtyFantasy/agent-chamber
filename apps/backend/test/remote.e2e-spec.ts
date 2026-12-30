@@ -2649,6 +2649,510 @@ describeDb('Remote human REST, private SSE and device WS with real PostgreSQL', 
       expect((await poll(deviceCode)).status).toBe('approved');
     });
 
+    it('keeps Antigravity history compatible and negotiates owner-only input without inventing a turn', async () => {
+      const feature = 'X-Chamber-Antigravity';
+      const { linkId, deviceCode } = (
+        await device('start', automatic)
+          .set(feature, '1')
+          .set('X-Chamber-Claude', '1')
+          .set('X-Chamber-DSH', '1')
+          .expect(201)
+      ).body.data;
+      const scope = (
+        await post(authPath + 'preview', { linkId })
+          .set(feature, '1')
+          .expect(201)
+      ).body.data;
+      expect(scope.discovery.excludedHarnesses).toEqual([]);
+      const accept = { requestId: scope.requestId, linkId, decision: 'approve' };
+      await post(authPath + 'decide?claude=1', accept).expect(409);
+      await post(authPath + 'decide?claude=1', accept)
+        .set(feature, '1')
+        .expect(201);
+      const approval = await poll(deviceCode);
+      if (approval.status !== 'approved') throw new Error('Expected owner approval');
+      const token = newToken();
+      const { endpointId } = (
+        await device('claim', { deviceCode, approvalId: approval.approvalId, token }).expect(201)
+      ).body.data;
+      const ws = connectWithHeaders(token, {
+        [feature]: '1',
+        'X-Chamber-Antigravity-Input': '1',
+        'X-Chamber-Discovery': '1',
+        'X-Chamber-Offline': '1',
+      });
+      await once(ws, 'open');
+      expect(await exchange(ws, { type: 'hello', version: 1, workspaces: [] })).toMatchObject({
+        antigravity: true,
+        antigravityInput: true,
+        offline: true,
+        discovery: all,
+      });
+      const ag = { ...project, harness: 'antigravity', create: false };
+      await catalog(ws, [ag]);
+      const stream = randomUUID();
+      const cold: DeviceSession = {
+        ...projectSession(ag),
+        phase: 'unloaded',
+        turnId: null,
+        capabilities: {
+          offline: 'catalog',
+          send: false,
+          stop: false,
+          approve: false,
+          busySend: 'none',
+          resume: false,
+        },
+      };
+      await update(ws, stream, 1, cold);
+      const original = await sessionFor(endpointId);
+      const path = '/sessions/' + original.id;
+      const read = async () =>
+        (
+          await get(path + '/snapshot')
+            .set('X-Chamber-Offline', '1')
+            .expect(200)
+        ).body.data;
+      expect((await read()).messages).toEqual([]);
+      const command = (action: object) =>
+        post(endpointPath(endpointId) + '/commands', {
+          commandId: randomUUID(),
+          sessionId: original.id,
+          expectedRuntimeId: cold.runtimeId,
+          action,
+        }).set('X-Chamber-Offline', '1');
+      await command({ kind: 'open', resume: true }).expect(409);
+      await command({ kind: 'send', mode: 'auto', text: 'no send', expectedTurnId: null }).expect(
+        409,
+      );
+      const received = nextFrame(ws);
+      await command({ kind: 'open' }).expect(201);
+      const commandFrame = await received;
+      if (commandFrame.type !== 'command') throw new Error('Expected an open command');
+      const open = commandFrame.command;
+      const history: DeviceSession = {
+        ...cold,
+        runtimeId: 'r1',
+        capabilities: { ...cold.capabilities, offline: 'history' },
+      };
+      await update(ws, stream, 2, history, [message(1), message(2)]);
+      await receipt(ws, open.commandId, 'applied');
+      await update(ws, stream, 3, { ...cold, runtimeId: 'r1' });
+      expect((await read()).messages).toHaveLength(2);
+      await update(ws, stream, 4, history, [message(2)]);
+      expect((await read()).messages).toHaveLength(2);
+      await update(ws, stream, 5, { ...history, runtimeId: 'r2' }, [
+        { ...message(1), text: 'replaced' },
+      ]);
+      expect((await read()).messages).toMatchObject([{ text: 'replaced' }]);
+      const live: DeviceSession = {
+        ...history,
+        phase: 'idle',
+        runtimeId: 'live',
+        capabilities: {
+          busySend: 'none',
+          send: true,
+          stop: false,
+          approve: false,
+          resume: false,
+          media: { images: false, files: true, fetch: false },
+        },
+      };
+      const input = 'X-Chamber-Antigravity-Input';
+      await update(ws, stream, 6, live);
+      expect((await read()).session.capabilities).toMatchObject({
+        offline: 'history',
+        send: false,
+      });
+      const attach = (
+        await get(path + '/snapshot')
+          .set(input, '1')
+          .expect(200)
+      ).body.data;
+      expect(attach.session.capabilities.send).toBe(true);
+      expect(attach.messages).toHaveLength(1);
+      const send = {
+        commandId: randomUUID(),
+        sessionId: original.id,
+        expectedRuntimeId: 'live',
+        action: {
+          kind: 'send',
+          mode: 'auto',
+          expectedTurnId: null,
+          confirmUnknownAccess: true,
+          text: 'same',
+        },
+      };
+      const issue = (body: object) => post(endpointPath(endpointId) + '/commands', body);
+      await issue(send).expect(409);
+      await issue({ ...send, action: { ...send.action, confirmUnknownAccess: undefined } })
+        .set(input, '1')
+        .expect(409);
+      // Older workers reject unfamiliar fields. The original command ID stays usable.
+      const native = {
+        ...send.action,
+        confirmUnknownAccess: undefined,
+        antigravityAccess: 'native',
+      };
+      const upgrade = await issue({ ...send, action: native })
+        .set(input, '1')
+        .expect(409);
+      expect(upgrade.body.data.reason).toBe('antigravity_connector_update_required');
+      await issue({ ...send, action: { ...send.action, mode: 'steer' } })
+        .set(input, '1')
+        .expect(409);
+      await issue({ ...send, expectedRuntimeId: 'r2' })
+        .set(input, '1')
+        .expect(409);
+      const outgoing = nextFrame(ws);
+      await issue(send).set(input, '1').expect(201);
+      expect(await outgoing).toMatchObject({
+        type: 'command',
+        command: {
+          commandId: send.commandId,
+          action: send.action,
+          target: { runtimeId: 'live', nativeId: cold.nativeId },
+        },
+      });
+      const concurrent = { ...send, commandId: randomUUID() };
+      await issue(concurrent).set(input, '1').expect(409);
+      await update(ws, stream, 7, {
+        ...live,
+        phase: 'unknown',
+        capabilities: { ...live.capabilities, send: false },
+      });
+      ws.send(
+        JSON.stringify({
+          type: 'receipt',
+          receipt: { commandId: send.commandId, state: 'accepted', delivery: 'native' },
+        }),
+      );
+      expect(await exchange(ws, { type: 'ping' })).toEqual({ type: 'pong' });
+      expect((await issue(send).set(input, '1').expect(201)).body.data).toMatchObject({
+        state: 'accepted',
+        delivery: 'native',
+      });
+      await issue(concurrent).set(input, '1').expect(409);
+      await update(ws, stream, 8, live, [
+        { ...message(2), role: 'user', turnId: null, text: 'same' },
+      ]);
+      expect((await read()).messages).toHaveLength(2);
+      await post(path + '/clear').expect(201);
+      await update(ws, stream, 9, history, [message(2)]);
+      await update(ws, stream, 10, { ...cold, nativeId: 'other' });
+      const rows = await sessions(endpointId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].id).not.toBe(original.id);
+      await post(endpointPath(endpointId) + '/revoke').expect(201);
+    }, 20000);
+
+    it('RH-65 negotiates Antigravity media independently of creation and binds image-only input', async () => {
+      const { token, endpointId } = await register();
+      const input = 'X-Chamber-Antigravity-Input';
+      const headers = {
+        'X-Chamber-Antigravity': '1',
+        'X-Chamber-Discovery': '1',
+        'X-Chamber-Offline': '1',
+        [input]: '1',
+      };
+      await save(endpointId, all).set('X-Chamber-Antigravity', '1').expect(200);
+      const hello = { type: 'hello' as const, version: 1 as const, workspaces: [] };
+      const ag = { ...project, harness: 'antigravity', create: false };
+      const live: DeviceSession = {
+        ...projectSession(ag),
+        phase: 'idle',
+        turnId: null,
+        capabilities: {
+          send: true,
+          busySend: 'none',
+          stop: false,
+          approve: false,
+          resume: false,
+          media: { files: true, images: true, fetch: true },
+        },
+      };
+      const old = connectWithHeaders(token, headers);
+      await once(old, 'open');
+      expect(await exchange(old, hello)).not.toHaveProperty('antigravityMedia');
+      await catalog(old, [ag]);
+      await conflict(old, {
+        type: 'update',
+        streamId: randomUUID(),
+        seq: 1,
+        update: { session: live, messages: [] },
+      });
+
+      const ws = connectWithHeaders(token, {
+        ...headers,
+        'X-Chamber-Antigravity-Media': '1',
+        'X-Chamber-Antigravity-Native-Input': '1',
+      });
+      await once(ws, 'open');
+      const ready = await exchange(ws, hello);
+      expect(ready).toMatchObject({ antigravityInput: true, antigravityMedia: true });
+      expect(ready).not.toHaveProperty('antigravityCreation');
+      await catalog(ws, [ag]);
+      const stream = randomUUID();
+      await update(ws, stream, 1, live);
+      const { id } = await sessionFor(endpointId);
+      const image: RemoteAttachment = (
+        await upload(id, await makeRealPngBuffer(32, 24), 'paste.png').expect(201)
+      ).body.data;
+      expect(image.kind).toBe('image');
+      const command = {
+        commandId: randomUUID(),
+        sessionId: id,
+        expectedRuntimeId: live.runtimeId,
+        action: {
+          kind: 'send',
+          mode: 'auto',
+          expectedTurnId: null,
+          antigravityAccess: 'native',
+          text: '',
+          attachments: [image],
+        },
+      };
+      const sent = nextFrame(ws);
+      await post(endpointPath(endpointId) + '/commands', command)
+        .set(input, '1')
+        .expect(201);
+      const outgoing = await sent;
+      expect(outgoing.type === 'command' && outgoing.command.action).toEqual(command.action);
+      const echo = { ...message(0), role: 'user' as const, text: '', attachments: [image] };
+      const ref = { id: randomUUID(), name: 'note.txt', kind: 'reference' as const };
+      const answer = { ...message(1), text: '[note](note.txt)', attachments: [ref] };
+      await update(ws, stream, 2, live, [echo, answer]);
+      await update(ws, stream, 3, live, [echo, answer]);
+      const snapshot = await get('/sessions/' + id + '/snapshot')
+        .set(input, '1')
+        .expect(200);
+      expect(snapshot.body.data.messages).toEqual([echo, answer]);
+      expect(snapshot.body.data.session.capabilities.media).toEqual(live.capabilities.media);
+      await post(endpointPath(endpointId) + '/revoke').expect(201);
+    }, 20000);
+
+    it('RH-64 pins an empty Antigravity creation to one live offer and sends the first file separately', async () => {
+      const { token, endpointId } = await register();
+      const feature = 'X-Chamber-Antigravity';
+      const input = 'X-Chamber-Antigravity-Input';
+      const creation = 'X-Chamber-Antigravity-Creation';
+      const web = { [feature]: '1', [input]: '1', [creation]: '1' };
+      const headers = {
+        ...web,
+        'X-Chamber-Antigravity-Native-Input': '1',
+        'X-Chamber-Discovery': '1',
+        'X-Chamber-Offline': '1',
+        'X-Chamber-Creation': '1',
+      };
+      const hello = { type: 'hello' as const, version: 1 as const, workspaces: [] };
+      const ag = { ...project, harness: 'antigravity', create: false };
+      const scope = { installationId: ag.installationId, workspaceId: ag.workspaceId };
+      const binding = 'ae'.repeat(32);
+      const offer = { ...scope, project: binding };
+      const path = endpointPath(endpointId);
+      const command = path + '/commands';
+      const create = {
+        commandId: randomUUID(),
+        action: { kind: 'create', ...scope, access: 'native', antigravityProject: binding },
+      };
+      const issue = (body: object, user = owner) => post(command, body, user).set(web);
+      const current = async () => {
+        const rows: RemoteEndpoint[] = (await get('/endpoints').set(web).expect(200)).body.data;
+        return rows.find((row) => row.id === endpointId);
+      };
+
+      // A newly installed Connector cannot silently enable an excluded client.
+      const old = connectWithHeaders(token, headers);
+      await once(old, 'open');
+      expect(await exchange(old, hello)).toMatchObject({
+        antigravityCreation: true,
+        discovery: { excludedHarnesses: ['antigravity'] },
+      });
+      await catalog(old, [ag]);
+      await exchange(old, { type: 'ping', antigravityProjects: [offer] });
+      expect((await current())?.workspaces).toEqual([]);
+      await issue(create).expect(409);
+      await save(endpointId, all).set(feature, '1').expect(200);
+
+      const ws = connectWithHeaders(token, headers);
+      await once(ws, 'open');
+      expect(await exchange(ws, hello)).toMatchObject({
+        antigravityCreation: true,
+        antigravityInput: true,
+        discovery: { ...all, revision: 2 },
+      });
+      const report = async (project: string) => {
+        expect(
+          await exchange(ws, { type: 'ping', antigravityProjects: [{ ...scope, project }] }),
+        ).toEqual({ type: 'pong' });
+      };
+      await issue(create).expect(409);
+      for (const reason of ['ambiguous', 'unavailable']) {
+        await report(reason);
+        expect((await current())?.workspaces).toEqual([{ ...ag, antigravityProject: reason }]);
+        await issue(create).expect(409);
+      }
+      await report(binding);
+      expect((await current())?.workspaces).toEqual([{ ...ag, antigravityProject: binding }]);
+      expect((await current())?.discovery?.catalog).toEqual([ag]);
+      expect((await view(endpointId))?.workspaces).toEqual([ag]);
+      await issue(create, other).expect(404);
+      await post(command, create).set(input, '1').expect(409);
+      await post(command, create).set(creation, '1').expect(409);
+      const incomplete = { [input]: '1', [creation]: '1' };
+      const hidden: RemoteEndpoint[] = (await get('/endpoints').set(incomplete).expect(200)).body
+        .data;
+      expect(hidden.find((row) => row.id === endpointId)?.workspaces).toEqual([ag]);
+      await post(command, create).set(incomplete).expect(409);
+      for (const fields of [
+        { access: undefined },
+        { access: 'manual' },
+        { antigravityProject: undefined },
+        { antigravityProject: 'b'.repeat(64) },
+        { workspaceId: randomUUID() },
+      ])
+        await issue({ ...create, action: { ...create.action, ...fields } }).expect(409);
+      await issue({ ...create, action: { ...create.action, text: 'not a create' } }).expect(400);
+
+      // Change the Sidecar instance between durable acceptance and the second authorization.
+      const audit = app.get(AuditService);
+      const persist = audit.log.bind(audit);
+      const swap = jest.spyOn(audit, 'log').mockImplementationOnce(async (entry) => {
+        const written = await persist(entry);
+        await report('c'.repeat(64));
+        return written;
+      });
+      try {
+        const changed = await issue({ ...create, commandId: randomUUID() }).expect(201);
+        expect(changed.body.data.state).toBe('rejected');
+      } finally {
+        swap.mockRestore();
+      }
+      await report(binding);
+      const delivery = nextFrame(ws);
+      await issue(create).expect(201);
+      expect(await delivery).toMatchObject({
+        type: 'command',
+        command: { ...create, target: null },
+      });
+      expect(
+        await ds.query('SELECT creation_target FROM remote_commands WHERE command_id=$1', [
+          create.commandId,
+        ]),
+      ).toEqual([{ creation_target: { kind: 'create', ...scope, access: 'native' } }]);
+      await issue({
+        ...create,
+        action: { ...create.action, antigravityProject: 'c'.repeat(64) },
+      }).expect(409);
+
+      const created = { ...scope, nativeId: 'new-root', runtimeId: 'empty-runtime' };
+      const result = async () => (await get('/commands/' + create.commandId).expect(200)).body.data;
+      const settle = async (fields: object) => {
+        ws.send(
+          JSON.stringify({
+            type: 'receipt',
+            receipt: { commandId: create.commandId, state: 'applied', created, ...fields },
+          }),
+        );
+        await report(binding);
+      };
+      await settle({});
+      expect((await result()).state).toBe('pending');
+      const stream = randomUUID();
+      const live: DeviceSession = {
+        ...projectSession(ag),
+        ...created,
+        phase: 'idle',
+        turnId: null,
+        capabilities: {
+          send: true,
+          busySend: 'none',
+          stop: false,
+          approve: false,
+          resume: false,
+          media: { files: true, images: false, fetch: false },
+        },
+      };
+      await update(ws, stream, 1, live);
+      const { id } = await sessionFor(endpointId);
+      await settle({ created: { ...created, nativeId: 'other' } });
+      await settle({ created: { ...created, runtimeId: 'stale' } });
+      await settle({ state: 'accepted', delivery: 'native' });
+      expect(await result()).toEqual({ commandId: create.commandId, state: 'pending' });
+      await receipt(ws, create.commandId, 'unknown');
+      expect((await current())?.workspaces).toEqual([ag]);
+      expect((await issue(create).expect(201)).body.data.state).toBe('unknown');
+      await settle({});
+      expect(await result()).toEqual({
+        commandId: create.commandId,
+        state: 'applied',
+        sessionId: id,
+      });
+      const read = async () =>
+        (
+          await get('/sessions/' + id + '/snapshot')
+            .set(web)
+            .expect(200)
+        ).body.data;
+      expect((await read()).messages).toEqual([]);
+
+      const draft: RemoteAttachment = (
+        await upload(id, Buffer.from('file secret'), 'first.txt').expect(201)
+      ).body.data;
+      const send = {
+        commandId: randomUUID(),
+        sessionId: id,
+        expectedRuntimeId: created.runtimeId,
+        action: {
+          kind: 'send',
+          mode: 'auto',
+          expectedTurnId: null,
+          text: 'first input',
+          attachments: [draft],
+        },
+      };
+      await issue(send).expect(409);
+      const first = { ...send, action: { ...send.action, antigravityAccess: 'native' } };
+      const sent = nextFrame(ws);
+      await issue(first).expect(201);
+      const firstFrame = await sent;
+      expect(firstFrame.type === 'command' && firstFrame.command.action).toEqual(first.action);
+      expect(firstFrame).toMatchObject({
+        command: { commandId: first.commandId, action: first.action, target: created },
+      });
+      await issue({ ...send, action: { ...send.action, confirmUnknownAccess: true } }).expect(409);
+      ws.send(
+        JSON.stringify({
+          type: 'receipt',
+          receipt: { commandId: first.commandId, state: 'accepted', delivery: 'native' },
+        }),
+      );
+      await report(binding);
+      expect((await issue(first).expect(201)).body.data).toMatchObject({
+        state: 'accepted',
+        delivery: 'native',
+      });
+      expect((await read()).messages).toEqual([]);
+      const echo = {
+        ...message(0),
+        role: 'user' as const,
+        text: first.action.text,
+        attachments: [draft],
+      };
+      await update(ws, stream, 2, live, [echo, message(1)]);
+      expect((await read()).messages).toEqual([echo, message(1)]);
+
+      const legacy = connectWithHeaders(token, { ...headers, 'X-Chamber-Creation': '0' });
+      await once(legacy, 'open');
+      expect(await exchange(legacy, hello)).not.toHaveProperty('antigravityCreation');
+      expect((await current())?.workspaces).toEqual([ag]);
+      await issue({ ...create, commandId: randomUUID() }).expect(409);
+      const closed = once(legacy, 'close');
+      legacy.send(JSON.stringify({ type: 'ping', antigravityProjects: [offer] }));
+      expect((await closed)[0]).toBe(4400);
+      await post(path + '/revoke').expect(201);
+    }, 20_000);
+
     it('pins deferred offline sends to one negotiated runtime and hides new fields on downgrade', async () => {
       const { endpointId, token } = await register();
       const ws = connect(token, false, false, false, true, false, false, true);

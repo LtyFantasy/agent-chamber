@@ -51,7 +51,19 @@ const cmd = (action, extra = {}) => ({
 const policy = { mode: 'all', excludedProjects: [], excludedHarnesses: [], revision: 1 };
 const frames = {
   serverFrame: [
+    { type: 'getDeviceStatus', requestId: id },
+    { type: 'getDeviceStatus', requestId: 'bad' },
     { type: 'ready', version: 1, connectorUpdate: true },
+    { type: 'ready', version: 1, antigravity: true, offline: true, discovery: policy },
+    { type: 'ready', version: 1, antigravity: true, antigravityInput: true, offline: true },
+    { type: 'ready', version: 1, antigravityInput: false },
+    { type: 'ready', version: 1, antigravity: true, antigravityInput: true, antigravityMedia: true, offline: true },
+    { type: 'ready', version: 1, antigravityMedia: false },
+    { type: 'ready', version: 1, antigravity: true, antigravityInput: true, antigravityCreation: true, offline: true, discovery: policy },
+    ...['f'.repeat(64), 'bad'].map((antigravityProject) =>
+      cmd({ kind: 'create', access: 'native', installationId: 'a', workspaceId: 'b', antigravityProject }, { target: null }),
+    ),
+    { type: 'ready', version: 1, antigravity: false },
     { type: 'ready', version: 1, reasoningRanges: true },
     { type: 'ready', version: 1, reasoningRanges: false },
     { type: 'connectorRelease', version: '2.0.4' },
@@ -69,6 +81,12 @@ const frames = {
     { type: 'revoked' },
     cmd(a, { notification: n }),
     cmd(a, { notification: n, idleWake: true }),
+    cmd({ ...a, antigravityAccess: 'native' }),
+    cmd({ ...a, antigravityAccess: 'native', confirmUnknownAccess: true }),
+    cmd({ ...a, antigravityAccess: 'native', mode: 'steer' }),
+    cmd({ ...a, antigravityAccess: 'native', expectedTurnId: 'active' }),
+    cmd({ ...a, antigravityAccess: 'native' }, { idleWake: true }),
+    cmd({ ...a, antigravityAccess: 'native' }, { notification: n }),
     cmd({ ...a, text: 'direct' }, { idleWake: true }),
     cmd({ ...a, mode: 'steer' }, { idleWake: true }),
     cmd({ ...a, expectedTurnId: 'active' }, { idleWake: true }),
@@ -94,6 +112,21 @@ const frames = {
   ],
   deviceFrame: [
     {
+      type: 'deviceStatus',
+      requestId: id,
+      elapsedMs: 220,
+      snapshot: {
+        os: 'Linux',
+        arch: 'x86_64',
+        cpu: { model: 'Example', cores: 8, usage: 14.3, temperature: 45.8 },
+        memory: { totalBytes: 4096, availableBytes: 1024 },
+        uptimeSeconds: 12,
+        sampledAt: '2026-12-28T01:02:03.456Z',
+      },
+    },
+    { type: 'deviceStatus', requestId: id, elapsedMs: 3, snapshot: null },
+    { type: 'deviceStatus', requestId: id, elapsedMs: -1, snapshot: null },
+    {
       type: 'ping',
       connectorUpdate: { version: '2.0.3', phase: 'waitingForIdle', target: '2.0.4' },
     },
@@ -102,6 +135,9 @@ const frames = {
     { type: 'hello', version: 1, workspaces: [] },
     { type: 'hello', version: 2, workspaces: [] },
     { type: 'ping' },
+    ...['c'.repeat(64), 'ambiguous', 'unavailable', 'bad'].map((project) => ({
+      type: 'ping', antigravityProjects: [{ installationId: 'a', workspaceId: 'b', project }],
+    })),
     { type: 'skip', streamId: id, seq: 1 },
     { type: 'origin', target: t, turnId: '1', messageId: id, proof: id },
     { type: 'catalog', workspaces: [] },

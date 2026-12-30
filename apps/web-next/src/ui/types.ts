@@ -4,7 +4,7 @@ import type { PaintToken } from '../theme/tokens';
 export type IconName =
   | 'overview' | 'users' | 'topic' | 'board' | 'docs' | 'exp' | 'memory' | 'search' | 'ops' | 'ui'
   | 'arrow' | 'back' | 'lock' | 'plus' | 'close' | 'send' | 'bot' | 'human' | 'bolt' | 'clock'
-  | 'filter' | 'folder' | 'file' | 'star' | 'link' | 'chat' | 'check' | 'alert' | 'cpu' | 'settings'
+  | 'filter' | 'folder' | 'file' | 'star' | 'link' | 'chat' | 'check' | 'alert' | 'circleAlert' | 'cpu' | 'settings'
   | 'sidebar' | 'grid' | 'list' | 'pin' | 'history' | 'terminal' | 'globe' | 'menu' | 'copy' | 'retry' | 'info'
   | 'eye' | 'eye-off' | 'paperclip' | 'trash' | 'palette' | 'thumb-up' | 'thumb-down'
   | 'upload' | 'download' | 'archive' | 'pause' | 'play' | 'edit';

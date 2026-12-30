@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 仅人类 JWT 的 Remote REST、私有 SSE，以及独立设备授权入口。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.20、§12.29、§12.31、§12.34、§12.40
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.20、§12.29、§12.31、§12.34、§12.40、§12.43、§12.45、§12.46、§12.47
  * [关键不变量] 拒绝 Agent 及混合凭据，禁止令牌出现在 URL，设备 API 不进入公开 OpenAPI/MCP。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -57,6 +57,7 @@ import { SkipTransform } from '../../common/decorators/skip-transform.decorator'
 import { actorTracker } from '../../common/utils/throttler-trackers';
 import { RemoteAuthorizationsService } from './remote-authorizations.service';
 import { RemoteAccessService } from './remote-access.service';
+import { RemoteDeviceStatusService } from './remote-device-status.service';
 import { RemoteSignals } from './remote.signals';
 import { RemoteCommandsService } from './remote-commands.service';
 import { RemoteSessionsService } from './remote-sessions.service';
@@ -146,6 +147,12 @@ export function parse<T>(
   return result.data;
 }
 
+// v1 browsers strictly parse exclusions. Only filter the response, never the persisted grant.
+function legacyDiscovery(discovery: { excludedHarnesses: string[] } | undefined, aware?: string) {
+  if (discovery && aware !== '1')
+    discovery.excludedHarnesses = discovery.excludedHarnesses.filter((h) => h !== 'antigravity');
+}
+
 function emptyBody(body: unknown): void {
   if (
     body !== undefined &&
@@ -185,6 +192,7 @@ export class RemoteAuthorizationsController {
       req.headers['x-chamber-dsh'] === '1',
       req.headers['x-chamber-claude'] === '1',
       enrollmentKey(req.headers['x-chamber-identity']),
+      req.headers['x-chamber-antigravity'] === '1',
     );
   }
 
@@ -195,15 +203,19 @@ export class RemoteAuthorizationsController {
     default: { limit: 30, ttl: 60_000 },
     actor: { limit: 10, ttl: 60_000, getTracker: actorTracker },
   })
-  preview(
+  async preview(
     @Body() body: unknown,
     @CurrentUser('userId') ownerId: string,
     @Query('recovery') recovery?: string,
+    @Headers('x-chamber-antigravity') antigravity?: string,
   ) {
     const locator = parse(authorizationPreviewSchema, body);
-    return recovery === '1'
-      ? this.authorizations.preview(locator, ownerId)
-      : this.authorizations.preview(locator);
+    const preview =
+      recovery === '1'
+        ? await this.authorizations.preview(locator, ownerId)
+        : await this.authorizations.preview(locator);
+    legacyDiscovery(preview.discovery, antigravity);
+    return preview;
   }
 
   @Post('decide')
@@ -218,6 +230,7 @@ export class RemoteAuthorizationsController {
       ownerId,
       parse(authorizationDecisionSchema, body),
       req.query.claude === '1' || req.headers['x-chamber-claude'] === '1',
+      req.headers['x-chamber-antigravity'] === '1',
     );
   }
 
@@ -261,6 +274,7 @@ export class RemoteAuthorizationsController {
 @Controller('remote')
 export class RemoteController {
   constructor(
+    private readonly devices: RemoteDeviceStatusService,
     private readonly access: RemoteAccessService,
     private readonly signals: RemoteSignals,
     private readonly sessions: RemoteSessionsService,
@@ -269,8 +283,24 @@ export class RemoteController {
 
   @Get('endpoints')
   @Header('Cache-Control', 'no-store')
-  endpoints(@CurrentUser('userId') userId: string) {
-    return this.access.endpoints(userId);
+  async endpoints(
+    @CurrentUser('userId') userId: string,
+    @Headers('x-chamber-antigravity') antigravity?: string,
+    @Headers('x-chamber-antigravity-input') input?: string,
+    @Headers('x-chamber-antigravity-creation') creation?: string,
+  ) {
+    const endpoints = await this.access.endpoints(
+      userId,
+      antigravity === '1' && input === '1' && creation === '1',
+    );
+    for (const endpoint of endpoints) legacyDiscovery(endpoint.discovery, antigravity);
+    return endpoints;
+  }
+
+  @Get('endpoints/:id/status')
+  @Header('Cache-Control', 'no-store')
+  deviceStatus(@CurrentUser('userId') ownerId: string, @Param('id', ParseUUIDPipe) id: string) {
+    return this.devices.read({ ownerId }, id.toLowerCase());
   }
 
   @Put('endpoints/:id/name')
@@ -294,6 +324,7 @@ export class RemoteController {
       id.toLowerCase(),
       parse(discoveryPolicySchema, body),
       req.query.claude === '1' || req.headers['x-chamber-claude'] === '1',
+      req.headers['x-chamber-antigravity'] === '1',
     );
   }
 
@@ -329,9 +360,16 @@ export class RemoteController {
     @CurrentUser('userId') owner: string,
     @Headers('x-chamber-offline') offline?: string,
     @Headers('x-chamber-session-tools') tools?: string,
+    @Headers('x-chamber-antigravity-input') input?: string,
     @Query('recovery') recovery?: string,
   ) {
-    return this.sessions.list(owner, offline === '1', tools === '1', recovery === '1');
+    return this.sessions.list(
+      owner,
+      offline === '1',
+      tools === '1',
+      recovery === '1',
+      input === '1',
+    );
   }
 
   @Get('sessions/:id/snapshot')
@@ -342,6 +380,7 @@ export class RemoteController {
     @Query('cursor', new ParseUUIDPipe({ optional: true })) cursor?: string,
     @Headers('x-chamber-offline') offline?: string,
     @Headers('x-chamber-session-tools') tools?: string,
+    @Headers('x-chamber-antigravity-input') input?: string,
     @Query('recovery') recovery?: string,
   ) {
     return this.sessions.snapshot(
@@ -351,6 +390,7 @@ export class RemoteController {
       offline === '1',
       tools === '1',
       recovery === '1',
+      input === '1',
     );
   }
 
@@ -372,11 +412,21 @@ export class RemoteController {
     @Body() body: unknown,
     @Headers('x-chamber-offline') offline?: string,
     @Headers('x-chamber-session-tools') tools?: string,
+    @Headers('x-chamber-antigravity-input') input?: string,
+    @Headers('x-chamber-antigravity-creation') creation?: string,
+    @Headers('x-chamber-antigravity') antigravity?: string,
   ) {
     const request = parse(commandRequestSchema, body);
     if ((request.action.kind === 'rename' || request.action.kind === 'goal') && tools !== '1')
       throw new BadRequestException('Native session tools not negotiated');
-    return this.commands.submit(owner, id.toLowerCase(), request, offline === '1');
+    return this.commands.submit(
+      owner,
+      id.toLowerCase(),
+      request,
+      offline === '1',
+      input === '1',
+      antigravity === '1' && creation === '1',
+    );
   }
 
   @Get('commands/:id')

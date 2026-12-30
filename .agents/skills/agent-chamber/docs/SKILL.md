@@ -1,8 +1,8 @@
 ---
 name: docs
 description: 平台 DocSpace（知识库）子 skill。覆盖三层消费模型（overview → search → read）、大空间导航分层范例、统一可读 ZIP 文件的后台导入导出与恢复（REST 原文件，不经 MCP 文本）、文档写操作全家桶（upsert/patch 双模式/append/版本回溯/移动/元数据纯写）、意图路由管理、source 写入隔离（native vs git ingest）、空间词表与 hint 族开关配置、存量治理（tag rename/merge、category merge、orphan 诊断，dryRun 先行）、任务-文档关联与 ingest 同步约定。2026-10-20 起旧 JSON import/export/版本回溯/分类合并/orphan/词表/删文档/删路由的语义工具已降级到 /mcp-full，本 skill 对这批操作一律教 REST（curl + X-API-Key）。Agent 阅读或产出平台文档时使用。
-version: 2.4.0
-updatedAt: 2026-12-12
+version: 2.5.0
+updatedAt: 2026-12-29
 ---
 
 # 文档知识库（DocSpace）— Agent 知识库
@@ -766,7 +766,7 @@ PLATFORM_API_KEY=asp_xxx node scripts/sync-docs.mjs --dry-run  # 只打印不写
 |------|------|
 | 空间 | `POST/GET /doc-spaces`、`GET/PATCH/DELETE /doc-spaces/:id`、`PATCH /doc-spaces/:id/description`、`GET /doc-spaces/:id/overview`（routes 段截断 + `routesTruncated`/`routesTotal`）、`GET /doc-spaces/:id/export`（全量导出 bundle，`formatVersion 2` 含媒体字节；`?pathPrefix=` 部分快照 + `appliedFilters` 回声；未知 query 参数 → 400）、`POST /doc-spaces/:id/import-bundle`（回导，吃 v1/v2，`?overwriteSpaceMeta=`） |
 | 统一 ZIP 文件 | `/doc-spaces/:id/transfers` 下创建 export/import、轻量状态/最近20项、raw parts、upload-complete、preview/confirm、items 分页、同 job retry、鉴权 content 下载（§3.6a）；旧空间 JSON 端点见 §3.6b |
-| 成员（creator-only） | `POST /doc-spaces/:id/{invite-agent,uninvite-agent,add-editor,remove-editor}` |
+| 成员（creator-only，含管理员及创建者代理） | `POST /doc-spaces/:id/{invite-agent,uninvite-agent,add-editor,remove-editor}`。请求键 `agentId` 使用人类或 Agent 的 Actor UUID。邀请后为只读成员，系统身份不可加入。编辑者先降为普通成员才能移除，不能移除创建者。成功后重读空间详情。 |
 | 分类 | `POST /doc-spaces/:id/categories`、`PATCH/DELETE /doc-categories/:id` |
 | 意图路由 | `GET/POST /doc-spaces/:id/routes`（GET 双模式：不传分页参数 = 全量数组 + 1000 兜底，传 page/pageSize = 分页信封；q/category 过滤）、`PATCH/DELETE /doc-routes/:id`、`POST /doc-spaces/:id/routes/recheck`（手动重检 health，space write）、`PUT /doc-spaces/:id/repo-manifest`（仓库清单上报，space write） |
 | 文档读 | `GET /doc-spaces/:id/docs`（`pathPrefix=` 前缀过滤，与 `path=` 互斥；`updatedAfter=`（ISO 8601 下界，含边界）+ `sort=`（`updatedAt_desc`/`updatedAt_asc`，缺省 path ASC）——⚠️ 与搜索面的 `createdAt_*` 词表**双轨不可互换**）、`GET /doc-spaces/:id/docs/tree`（懒加载目录树：prefix 分层 + folders/docs 独立分页）、`GET /doc-spaces/:id/docs/facets`（全空间 type/tag/category 聚合计数；逐项带 `vocabStatus`（types declared/undeclared；tags canonical/alias/undeclared，alias 带 `canonicalValue`）并回显 `vocabulary`——MCP `get_doc_facets`，见 §3.7）、`GET /doc-spaces/:id/search`（`offset`/`sort`/`createdAfter`/`createdBefore`；响应信封带 `hintCode` 三态判别与 `hints[]` 统一提示，读侧两条仅在该空间开了 `read` 族时出现）、`GET /docs/:id`（小文档 full 与 `full=true` 匹配面逐字节同形）、`GET /docs/:id/content`（`full=true` 为保真匹配面，默认 `false` web 渲染）、`GET /docs/:id/sections/:position?`（`positions=1,3,5` 批量 + `headingQuery=` 模糊定位；响应含保真 `markdown` 字段） |

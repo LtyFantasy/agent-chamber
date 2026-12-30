@@ -4,9 +4,10 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 私有 SSE 与单进程设备连接表。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.18、§12.31、§12.37、§12.41
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.18、§12.31、§12.37、§12.41、§12.43、§12.47
  * [关键不变量] SSE 只发刷新提示，过期、失权或背压时停止订阅，命令不能跨租约排队。
  *   新建权限仅由当前连接和原有工作区授权共同决定，列表与派发使用同一投影。
+ *   RH-64 授权范围与侧车的临时项目凭据取交集，断线、缺报或实例改变立即丢弃旧凭据。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
  *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
@@ -18,11 +19,15 @@
 import { Injectable, OnModuleDestroy, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { WebSocket } from 'ws';
 import {
   creationModes,
   type ConnectorChannel,
   type DeviceCommand,
+  type DeviceFrame,
+  type DeviceSnapshot,
   type ServerFrame,
   type RemoteObservation,
   type RemoteWorkspace,
@@ -30,20 +35,42 @@ import {
 import { RemoteStore, type Lease } from './remote.store';
 import { ConnectorReleases } from './connector-releases';
 
+type StatusReply = Extract<DeviceFrame, { type: 'deviceStatus' }>;
+type StatusReading =
+  | ({ status: 'online'; latencyMs: number } & DeviceSnapshot)
+  | { status: 'offline' | 'unsupported' | 'timeout' | 'unavailable' };
+/** Bound one short CPU sample and a network round trip, independently of lease renewal. */
+const STATUS_TIMEOUT_MS = 6_000;
+
 // Proof is connection-local. Disconnect, replacement and process restart discard it.
 export type Channel = Lease & {
   socket: WebSocket;
   /** Present only when the current socket opted into RH-32. */
   updateChannel?: ConnectorChannel;
+  deviceStatus?: boolean;
+  /** One in-flight read per socket, never retained or replayed after resolution. */
+  sampling?: {
+    id: string;
+    result: Promise<StatusReading>;
+    finish: (reply?: StatusReply | 'timeout') => void;
+  };
   observations?: RemoteObservation[];
   collaboration?: boolean;
   idleWake?: boolean;
+  /** RH-76. Older Desktop workers require a per-message confirmation. */
+  antigravityNativeInput?: boolean;
   /** Native session controls are private to this connection, never inferred from a saved snapshot. */
   sessionTools?: boolean;
   creation?: boolean;
+  /** RH-64. Only an opted-in socket owns a map. Each heartbeat replaces the whole map. */
+  antigravityProjects?: ReadonlyMap<string, string>;
   /** The catalog may contain Claude workspaces learned by a newer device on a prior lease. */
   claude?: boolean;
 };
+/** Project IDs are shared by harnesses. The native offer belongs to exactly one workspace. */
+function workspaceKey(w: Pick<RemoteWorkspace, 'installationId' | 'workspaceId'>): string {
+  return JSON.stringify([w.installationId, w.workspaceId]);
+}
 const REVOKED = 'revoked' as const;
 type Hint = {
   type: 'refresh' | 'revoked';
@@ -103,6 +130,7 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
   register(channel: Channel): void {
     const old = this.channels.get(channel.endpointId);
     this.channels.set(channel.endpointId, channel);
+    old?.sampling?.finish();
     old?.socket.close(4409, 'Replaced');
     const latest = channel.updateChannel && this.latestRelease(channel.updateChannel);
     if (latest) this.notifyRelease(channel, latest);
@@ -112,12 +140,62 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
   disconnect(channel: Channel): void {
     if (this.channels.get(channel.endpointId) !== channel) return;
     this.channels.delete(channel.endpointId);
+    channel.sampling?.finish();
     this.refresh(channel.ownerId, { endpointId: channel.endpointId });
   }
 
   online(id: string, leaseId: string | null): boolean {
     const current = this.channels.get(id);
     return !!current && current.leaseId === leaseId && current.socket.readyState === WebSocket.OPEN;
+  }
+
+  /** RH-40. Concurrent views share only the pending sample, not a cached reading. */
+  sampleDevice(endpointId: string, leaseId: string | null): Promise<StatusReading> {
+    const channel = this.channels.get(endpointId);
+    if (!channel || !this.online(endpointId, leaseId))
+      return Promise.resolve({ status: 'offline' });
+    if (!channel.deviceStatus) return Promise.resolve({ status: 'unsupported' });
+    if (channel.sampling) return channel.sampling.result;
+
+    const id = randomUUID();
+    const started = performance.now();
+    let settle!: (value: StatusReading) => void;
+    const result = new Promise<StatusReading>((resolve) => {
+      settle = resolve;
+    });
+    const finish = (reply?: StatusReply | 'timeout') => {
+      if (channel.sampling?.id !== id) return;
+      clearTimeout(timer);
+      delete channel.sampling;
+      if (!reply || !this.online(endpointId, leaseId)) return settle({ status: 'offline' });
+      if (reply === 'timeout') return settle({ status: 'timeout' });
+      const sample = reply.snapshot;
+      if (
+        !sample ||
+        sample.memory.availableBytes > sample.memory.totalBytes ||
+        (sample.disk && sample.disk.availableBytes > sample.disk.totalBytes)
+      )
+        return settle({ status: 'unavailable' });
+      // Exclude the Connector's CPU sampling window from the estimated transport RTT.
+      const latencyMs = Math.max(0, Math.round(performance.now() - started - reply.elapsedMs));
+      settle({ ...sample, status: 'online', latencyMs });
+    };
+    const timer = setTimeout(() => finish('timeout'), STATUS_TIMEOUT_MS);
+    channel.sampling = { id, result, finish };
+    try {
+      if (!writeFrame(channel.socket, { type: 'getDeviceStatus', requestId: id })) finish();
+    } catch {
+      finish();
+    }
+    return result;
+  }
+
+  receiveStatus(channel: Channel, frame: StatusReply): void {
+    if (
+      this.channels.get(channel.endpointId) === channel &&
+      channel.sampling?.id === frame.requestId
+    )
+      channel.sampling.finish(frame);
   }
 
   /** §12.14 Only the current live lease can attest the projected native state. */
@@ -130,8 +208,35 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
     return this.online(id, leaseId) && this.channels.get(id)?.idleWake === true;
   }
 
+  supportsAntigravityNativeInput(id: string, leaseId: string): boolean {
+    return this.online(id, leaseId) && this.channels.get(id)?.antigravityNativeInput === true;
+  }
+
   supportsSessionTools(id: string, leaseId: string): boolean {
     return this.online(id, leaseId) && this.channels.get(id)?.sessionTools === true;
+  }
+
+  /** A ping cannot grant access, pre-authorize a future catalog row, or refresh a replacement lease. */
+  replaceAntigravityProjects(
+    channel: Channel,
+    workspaces: RemoteWorkspace[],
+    reported: Extract<DeviceFrame, { type: 'ping' }>['antigravityProjects'],
+  ): boolean {
+    if (!channel.antigravityProjects || this.channels.get(channel.endpointId) !== channel)
+      return false;
+    const next = new Map<string, string>();
+    if (reported?.length) {
+      const allowed = new Set(
+        workspaces.filter((w) => w.harness === 'antigravity' && !w.create).map(workspaceKey),
+      );
+      for (const row of reported) {
+        const key = workspaceKey(row);
+        if (allowed.has(key)) next.set(key, row.project);
+      }
+    }
+    if (isDeepStrictEqual(channel.antigravityProjects, next)) return false;
+    channel.antigravityProjects = next;
+    return true;
   }
 
   /** §12.4 协商只补充可选择的权限，不能扩大配对时批准的工作区和新建范围。 */
@@ -139,8 +244,14 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
     id: string,
     leaseId: string | null,
     workspace: RemoteWorkspace,
+    antigravityCreation = false,
   ): RemoteWorkspace {
     const channel = this.online(id, leaseId) ? this.channels.get(id) : undefined;
+    if (workspace.harness === 'antigravity') {
+      const project =
+        antigravityCreation && channel?.antigravityProjects?.get(workspaceKey(workspace));
+      return project ? { ...workspace, antigravityProject: project } : workspace;
+    }
     if (workspace.harness === 'claude-code' && (!channel?.claude || !channel.creation))
       return { ...workspace, create: false };
     if (!workspace.create || !channel?.creation) return workspace;
@@ -195,6 +306,7 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
     const channel = this.channels.get(endpointId);
     if (channel && channel.leaseId === leaseId && channel.ownerId === ownerId) {
       this.channels.delete(endpointId);
+      channel.sampling?.finish();
       channel.socket.close(4409, 'Scope changed');
     }
     this.refresh(ownerId, { endpointId, scopeChanged: true });
@@ -204,6 +316,7 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
     for (const [id, channel] of this.channels) {
       if (channel.ownerId !== ownerId || (endpointId && id !== endpointId)) continue;
       this.channels.delete(id);
+      channel.sampling?.finish();
       writeFrame(channel.socket, { type: REVOKED });
       channel.socket.close(4401, 'Revoked');
     }
@@ -304,7 +417,10 @@ export class RemoteSignals implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy(): void {
     this.releases.stop();
-    for (const channel of this.channels.values()) channel.socket.terminate();
+    for (const channel of this.channels.values()) {
+      channel.sampling?.finish();
+      channel.socket.terminate();
+    }
     for (const streams of this.streams.values()) for (const stream of streams) stream.end();
   }
 }

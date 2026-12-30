@@ -1,4 +1,4 @@
-//! AGENT-CODE-HOOK | Remote Harness §6.1, §12.9, §12.18, §12.24.
+//! AGENT-CODE-HOOK | Remote Harness §6.1, §12.9, §12.18, §12.24, §12.46, §12.48.
 //! One owner for each WebSocket lease. ACKs and local RPC tickets never
 //! cross a lease. Only encrypted updates and completed receipts can replay.
 pub use crate::pool::{Events, Factory, Family};
@@ -128,6 +128,9 @@ impl Lease {
         if let Some(updates) = &mut self.updates {
             frame["connectorUpdate"] = updates.progress.borrow_and_update().clone();
         }
+        if self.features["antigravityCreation"] == true {
+            frame["antigravityProjects"] = json!(pool.antigravity_projects().await);
+        }
         if self.features["presence"] == true && self.sent > 0 {
             let observations = pool.presence(core);
             let s = core.lock();
@@ -211,13 +214,43 @@ impl Lease {
                     let seq = self.sent + 1;
                     let mut frame = s.journal.get(seq)?;
                     let session = &frame["update"]["session"];
-                    if s.catalog.as_ref().unwrap().find(session).is_none()
+                    let grant = s.catalog.as_ref().unwrap().find(session);
+                    // Live Desktop frames cannot pass through a history-only peer.
+                    let desktop = grant.is_some_and(|g| g.view["harness"] == "antigravity");
+                    if grant.is_none()
+                        || (desktop
+                            && session["capabilities"]["offline"].is_null()
+                            && self.features["antigravityInput"] != true)
                         || (!session["capabilities"]["offline"].is_null()
                             && self.features["offline"] != true)
                     {
                         ensure!(!self.features["discovery"].is_null(), "stale workspace");
+                        // A skipped history was journaled but never reached the cloud.
+                        // The next verified open must start a fresh projection.
+                        if let Some(native) = session["nativeId"].as_str().filter(|_| {
+                            grant.is_none()
+                                || desktop
+                                || session["capabilities"]["offline"] == "history"
+                        }) {
+                            let key = format!("antigravity.prefix.{native}");
+                            if s.journal
+                                .load(&key)?
+                                .is_some_and(|p| p["runtime"] == session["runtimeId"])
+                            {
+                                s.journal.save(&key, &Value::Null)?;
+                            }
+                        }
                         frame = json!({"type":"skip","streamId":s.journal.stream,"seq":seq});
                     } else {
+                        // A reconnect to a file-only server must preserve the original messages.
+                        if desktop && self.features["antigravityMedia"] != true {
+                            if let Some(media) =
+                                frame["update"]["session"]["capabilities"].get_mut("media")
+                            {
+                                media["images"] = json!(false);
+                                media["fetch"] = json!(false);
+                            }
+                        }
                         project(&mut frame, &self.features);
                     }
                     self.sent = seq;
@@ -411,6 +444,7 @@ impl Service {
         for key in [
             "X-Chamber-Presence",
             "X-Chamber-Collaboration",
+            "X-Chamber-Device-Status",
             "X-Chamber-Idle-Wake",
             "X-Chamber-Directory",
             "X-Chamber-Session-Tools",
@@ -419,6 +453,11 @@ impl Service {
             "X-Chamber-Discovery",
             "X-Chamber-DSH",
             "X-Chamber-Claude",
+            "X-Chamber-Antigravity",
+            "X-Chamber-Antigravity-Input",
+            "X-Chamber-Antigravity-Native-Input",
+            "X-Chamber-Antigravity-Media",
+            "X-Chamber-Antigravity-Creation",
             "X-Chamber-Offline",
         ] {
             req.headers_mut().insert(key, "1".parse()?);
@@ -486,6 +525,9 @@ impl Service {
         heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
         heartbeat.tick().await;
         let mut uploads = tokio::task::JoinSet::new();
+        // Device probes belong only to this socket. A reconnect discards any
+        // late reading and never replays it through the session journal.
+        let mut probes = tokio::task::JoinSet::new();
         *attempt = 0;
         // Re-announce the current snapshot even if the previous lease already
         // sent it. A candidate still reports verifying before its health gate.
@@ -512,6 +554,7 @@ impl Service {
                     if !lease.waiting && lease.updates.is_some() => lease.ping(core, pool).await?,
                 _ = core.notify.notified() => {},
                 Some(result) = uploads.join_next() => result??,
+                Some(Ok(frame)) = probes.join_next() => send(&mut lease.socket, frame).await?,
                 Some(r) = self.rx.recv() => lease.queue(r),
                 Some(request) = self.yield_rx.recv() => {
                     let idle = lease.can_yield(core, pool) && self.rx.is_empty()
@@ -524,6 +567,17 @@ impl Service {
                     let f = input?;
                     if f["type"] == "revoked" {
                         return Ok(Exit::Revoked)
+                    }
+                    if f["type"] == "getDeviceStatus" {
+                        // Keep the CPU sampling interval off the I/O loop. This
+                        // request is neither a heartbeat nor a user command.
+                        let id = f["requestId"].clone();
+                        if probes.is_empty() {
+                            probes.spawn_blocking(move || crate::device_status::probe(id));
+                        } else {
+                            send(&mut lease.socket, crate::device_status::unavailable(id)).await?;
+                        }
+                        continue;
                     }
                     lease.handle(f, core, pool, &self.tx)?;
                 }

@@ -4,7 +4,6 @@
 use super::*;
 use crate::common::{image_mime, media_parts, read_media, safe_name};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::path::Component;
 
 #[derive(Clone)]
 pub(super) struct Scope {
@@ -140,69 +139,6 @@ pub(super) struct Reference {
     source: Source,
 }
 
-fn link(root: &Path, raw: &str) -> Option<(PathBuf, Option<u64>)> {
-    static LINE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)(?:#L|:)([0-9]+)(?:(?:-L?|:)[0-9]+)?$").unwrap());
-    let capture = LINE.captures(raw);
-    let line = capture
-        .as_ref()
-        .and_then(|c| c[1].parse().ok())
-        .filter(|&v| v > 0 && v <= 9_007_199_254_740_991u64);
-    let raw = if let Some(c) = capture {
-        &raw[..c.get(0)?.start()]
-    } else {
-        raw
-    };
-    let mut decoded = if raw
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("file:///"))
-    {
-        url::Url::parse(raw)
-            .ok()?
-            .to_file_path()
-            .ok()?
-            .to_str()?
-            .to_owned()
-    } else {
-        percent_encoding::percent_decode_str(raw)
-            .decode_utf8()
-            .ok()?
-            .into_owned()
-    };
-    if cfg!(windows) && decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
-        decoded.remove(0);
-    }
-    if decoded.is_empty()
-        || decoded.starts_with('#')
-        || decoded.contains('?')
-        || decoded.chars().any(|c| c < ' ')
-        || ["//", "\\\\", "/\\", "\\/"]
-            .iter()
-            .any(|&v| decoded.starts_with(v))
-    {
-        return None;
-    }
-    let path = root.join(&decoded);
-    let mut clean = PathBuf::new();
-    for c in path.components() {
-        match c {
-            Component::ParentDir => {
-                clean.pop().then_some(())?;
-            }
-            Component::CurDir => {}
-            Component::Normal(s)
-                if s.eq_ignore_ascii_case(".chamber-attachments") || s.to_str()?.contains(':') =>
-            {
-                return None
-            }
-            _ => clean.push(c),
-        }
-    }
-    if clean == root || !clean.starts_with(root) {
-        return None;
-    }
-    Some((clean, line))
-}
 fn inline(v: &V) -> Option<Source> {
     let (prefix, bytes) = v.as_str()?.split_once(',')?;
     if bytes.len() > MAX_FILE.div_ceil(3) * 4
@@ -366,22 +302,11 @@ impl Media {
             out.push(part);
         }
         if matches!(text(&msg["role"]), "user" | "assistant") {
-            static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new(r"\[[^\]\r\n]{0,256}\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))\s*\)").unwrap()
-            });
             let body = text(&msg["text"]);
-            for cap in MARKDOWN.captures_iter(body) {
-                if out.len() >= 9 {
-                    break;
-                }
-                let Some((path, line)) = link(
-                    &scope.grant.cwd,
-                    cap.get(1).or_else(|| cap.get(2)).unwrap().as_str(),
-                ) else {
-                    continue;
-                };
+            for (index, path, line) in crate::common::workspace_links(&scope.grant.cwd, body)
+                .take(9usize.saturating_sub(out.len()))
+            {
                 let name = safe_name(&path.to_string_lossy());
-                let index = body[..cap.get(0).unwrap().start()].encode_utf16().count();
                 let id = scope.hash(json!(["link", mid, index, path]));
                 let mut part = json!({"id":id,"kind":"reference","name":name});
                 optional(&mut part, "line", line);

@@ -4,12 +4,18 @@ import {
   IsUUID,
   IsEnum,
   IsArray,
+  NotEquals,
   ValidateNested,
   MinLength,
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { Visibility, CreateBoardInput, BOARD_DESCRIPTION_MAX_LENGTH } from '@agent-chamber/shared';
+import {
+  Visibility,
+  CreateBoardInput,
+  BOARD_DESCRIPTION_MAX_LENGTH,
+  SYSTEM_ACTOR_ID,
+} from '@agent-chamber/shared';
 import { CreateBoardListDto } from './create-board-list.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -44,6 +50,7 @@ export class CreateBoardDto implements CreateBoardInput {
   @IsOptional()
   @IsArray()
   @IsUUID('all', { each: true })
+  @NotEquals(SYSTEM_ACTOR_ID, { each: true })
   @ApiPropertyOptional({
     description: 'Invited agent IDs',
     example: ['550e8400-e29b-41d4-a716-446655440000'],

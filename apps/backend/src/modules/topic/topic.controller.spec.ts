@@ -703,22 +703,23 @@ describe('TopicController', () => {
   // ─── add-editor / remove-editor（v1.46 TOPIC-PERM：creator/admin-only） ───
 
   describe('addEditor', () => {
-    it('creator（非 admin）可提升 editor', async () => {
+    it('creator 可提升人类成员，审计区分操作者与规范化目标', async () => {
       const topic = { id: 'topic-1', creatorId: 'creator-1' };
-      const dto = { agentId: 'agent-2' };
+      const dto = { agentId: 'ABCDEF12-0000-4000-8000-000000000002', requireExisting: true };
+      const participantId = dto.agentId.toLowerCase();
       const result = { id: 'topic-1' };
       service.findById.mockResolvedValue(topic);
       service.addEditor.mockResolvedValue(result);
 
       expect(await controller.addEditor('topic-1', dto, creatorActor)).toBe(result);
-      expect(service.addEditor).toHaveBeenCalledWith('topic-1', 'agent-2');
+      expect(service.addEditor).toHaveBeenCalledWith('topic-1', participantId, true);
       // 审计（Phase 2）：add-editor → CREATE + topic_participant（与 invite 同族）
       expect(auditService.log).toHaveBeenCalledWith({
         action: AuditAction.CREATE,
         entityType: 'topic_participant',
-        entityId: 'agent-2',
+        entityId: participantId,
         actorId: 'creator-1',
-        newData: { topicId: 'topic-1', participantId: 'agent-2' },
+        newData: { topicId: 'topic-1', participantId, role: 'editor' },
         source: 'api',
       });
     });
@@ -731,7 +732,7 @@ describe('TopicController', () => {
       service.addEditor.mockResolvedValue(result);
 
       expect(await controller.addEditor('topic-1', dto, mockActor)).toBe(result);
-      expect(service.addEditor).toHaveBeenCalledWith('topic-1', 'agent-2');
+      expect(service.addEditor).toHaveBeenCalledWith('topic-1', 'agent-2', undefined);
     });
 
     it('editor（非 creator 非 admin）→ 403（成员管理收口）', async () => {
@@ -746,10 +747,28 @@ describe('TopicController', () => {
         }),
       );
       expect(service.addEditor).not.toHaveBeenCalled();
+      expect(auditService.log).not.toHaveBeenCalled();
     });
   });
 
   describe('removeEditor', () => {
+    it('创建者 Agent 的人类 owner 代理可管理角色，审计仍归代理操作者', async () => {
+      service.findById.mockResolvedValue({ id: 'topic-1', creatorId: mockAgentActor.id });
+      ownerProxy.isOwnerProxy.mockResolvedValue(true);
+      const dto = { agentId: 'user-2' };
+      await controller.addEditor('topic-1', dto, editorActor);
+      await controller.removeEditor('topic-1', dto, editorActor);
+      expect(ownerProxy.isOwnerProxy).toHaveBeenCalledWith(mockAgentActor.id, editorActor);
+      expect(service.addEditor).toHaveBeenCalledWith('topic-1', 'user-2', undefined);
+      expect(service.removeEditor).toHaveBeenCalledWith('topic-1', 'user-2');
+      expect(auditService.log).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          actorId: editorActor.id,
+          newData: { topicId: 'topic-1', participantId: dto.agentId, role: 'member' },
+        }),
+      );
+    });
+
     it('creator（非 admin）可撤销 editor', async () => {
       const topic = { id: 'topic-1', creatorId: 'creator-1' };
       const dto = { agentId: 'agent-2' };
@@ -765,7 +784,7 @@ describe('TopicController', () => {
         entityType: 'topic_participant',
         entityId: 'agent-2',
         actorId: 'creator-1',
-        newData: { topicId: 'topic-1', participantId: 'agent-2' },
+        newData: { topicId: 'topic-1', participantId: 'agent-2', role: 'member' },
         source: 'api',
       });
     });
@@ -793,6 +812,7 @@ describe('TopicController', () => {
         }),
       );
       expect(service.removeEditor).not.toHaveBeenCalled();
+      expect(auditService.log).not.toHaveBeenCalled();
     });
   });
 });

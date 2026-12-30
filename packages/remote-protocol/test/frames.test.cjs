@@ -55,6 +55,31 @@ test('known native access is displayed as-is, missing access requires a decision
     );
 });
 
+test('Antigravity native input is an idle human send, never a confirmation or a notification', () => {
+  const { deviceCommandSchema, topicReminder } = require('../dist');
+  const notification = { topicId: randomUUID(), messageId: randomUUID() };
+  const action = {
+    kind: 'send', text: topicReminder(notification), mode: 'auto',
+    expectedTurnId: null, antigravityAccess: 'native',
+  };
+  const commandId = randomUUID();
+  const request = { commandId, sessionId: randomUUID(), expectedRuntimeId: 'r', action };
+  const frame = {
+    commandId, action, expiresAt: '2099-01-01T00:00:00Z',
+    target: { installationId: 'i', workspaceId: 'w', nativeId: 'n', runtimeId: 'r' },
+  };
+  assert.deepEqual(commandRequestSchema.parse(request), request);
+  assert.deepEqual(deviceCommandSchema.parse(frame), frame);
+  for (const patch of [
+    { confirmUnknownAccess: true }, { mode: 'steer' }, { expectedTurnId: 'turn' },
+    { antigravityAccess: 'full' },
+  ]) {
+    assert.equal(commandRequestSchema.safeParse({ ...request, action: { ...action, ...patch } }).success, false);
+  }
+  for (const patch of [{ notification }, { idleWake: true }])
+    assert.equal(deviceCommandSchema.safeParse({ ...frame, ...patch }).success, false);
+});
+
 test('terminal evidence is scoped to this session and legacy frames retain their exact payload', () => {
   const update = {
     session: {

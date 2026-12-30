@@ -4,13 +4,15 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 命令幂等、审批竞争、状态查询与原生回执对账。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§3.5–3.6、§5、§6、§12.4、§12.10、§12.18、§12.29、§12.31、§12.34
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§3.5–3.6、§5、§6、§12.4、§12.10、§12.18、§12.29、§12.31、§12.34、§12.46、§12.47
  * [关键不变量] 先持久化再派发，派发前重新校验原租约和作用域；未知结果禁止重发。
- *   发送沿用本机已知权限，只有权限未知才要求本次显式确认。停止不依赖权限快照。
+ *   发送沿用本机权限。除 RH-76 本人 Antigravity 输入外，权限未知时须逐次确认。停止不依赖权限快照。
  *   新建时两次核实工作区授权、客户端类型和当前连接协商的权限选项。
  *   新建命令查询、重放和回执都须复核原工作区，包括尚无会话 ID 的命令。
  *   RH-20 普通 open 只打开历史或附着原生实例。只有明确恢复才能启动后台。
  *   §12.31 改名和 Goal 写操作核对当前版本，回执归属原实例，不记录标题和目标正文。
+ *   RH-64 Antigravity 限本人按当前项目明确选择原生空建，受理和派发核对同一侧车凭据。
+ *   RH-76 本人沿用原生权限的输入须匹配授权工作区和当前租约，不能替旧端生成确认。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
  *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
@@ -40,6 +42,7 @@ import type {
   RemoteCapabilities,
   RemoteCommandResult,
   RemotePhase,
+  RemoteWorkspace,
 } from '@agent-chamber/remote-protocol';
 import { AuditAction } from '@agent-chamber/shared';
 import { AuditService } from '../audit/audit.service';
@@ -100,6 +103,7 @@ function publicResult(row: CommandRow, offline: boolean): RemoteCommandResult {
 export function ensureAction(
   session: Pick<TargetRow, 'phase' | 'turnId' | 'capabilities'> & { title?: string },
   action: RemoteAction,
+  harness?: RemoteWorkspace['harness'],
 ): void {
   const { phase, turnId, capabilities: c } = session;
   if ('expectedTurnId' in action && action.expectedTurnId !== turnId)
@@ -158,7 +162,9 @@ export function ensureAction(
         action.text.trim() === '/compact'
       )
         break;
-      if (needsAccessConfirmation(c.access) && action.confirmUnknownAccess !== true)
+      if (action.antigravityAccess) {
+        if (harness !== 'antigravity' || phase !== 'idle' || action.confirmUnknownAccess) break;
+      } else if (needsAccessConfirmation(c.access) && action.confirmUnknownAccess !== true)
         throw new ConflictException('Remote access confirmation required');
       if (phase === 'idle' && !turnId && action.mode === 'auto') return;
       if (
@@ -221,6 +227,7 @@ export class RemoteCommandsService {
     endpoint: LockedEndpoint,
     req: CommandRequest,
     claimed: boolean,
+    inputNegotiated: boolean,
   ): Promise<Pick<DeviceCommand, 'target' | 'action'>> {
     if (!endpoint.live || !this.signals.online(endpointId, endpoint.leaseId))
       throw new ConflictException('Remote endpoint offline');
@@ -229,8 +236,9 @@ export class RemoteCommandsService {
       if (
         !workspace ||
         !supportsCreation(
-          this.signals.projectWorkspace(endpointId, endpoint.leaseId, workspace),
+          this.signals.projectWorkspace(endpointId, endpoint.leaseId, workspace, true),
           req.action.access,
+          req.action.antigravityProject,
         )
       )
         throw new ConflictException('Workspace unavailable');
@@ -242,22 +250,40 @@ export class RemoteCommandsService {
       FROM remote_sessions WHERE endpoint_id=$1 AND id=$2 AND cleared_at IS NULL`,
       [endpointId, req.sessionId],
     );
-    if (!session || !advertised(endpoint.workspaces, session))
-      throw new NotFoundException('Remote session not found');
+    const workspace = session && advertised(endpoint.workspaces, session);
+    if (!session || !workspace) throw new NotFoundException('Remote session not found');
     if (session.runtimeId !== req.expectedRuntimeId || session.leaseId !== endpoint.leaseId)
       throw new ConflictException('Remote runtime changed');
     const { action } = req;
     const nativeWrite = action.kind === 'goal' || action.kind === 'rename';
     if (nativeWrite && !this.signals.supportsSessionTools(endpointId, session.leaseId))
       throw new ConflictException('Native session tools unavailable');
-    ensureAction(session, action);
+    ensureAction(session, action, workspace.harness);
     const resuming = action.kind === OPEN && action.resume;
-    if (resuming || nativeWrite || action.kind === 'compact' || action.kind === 'settings') {
+    const desktopInput = action.kind === 'send' && workspace.harness === 'antigravity';
+    if (desktopInput && !inputNegotiated)
+      throw new ConflictException('Desktop input not negotiated');
+    if (
+      desktopInput &&
+      action.antigravityAccess &&
+      !this.signals.supportsAntigravityNativeInput(endpointId, session.leaseId)
+    )
+      throw new ConflictException({
+        message: 'Antigravity Connector update required',
+        data: { reason: 'antigravity_connector_update_required' },
+      });
+    if (
+      resuming ||
+      nativeWrite ||
+      desktopInput ||
+      action.kind === 'compact' ||
+      action.kind === 'settings'
+    ) {
       // Serialize explicit recovery with any pending open on the same instance.
       const [busy] = await tx.rows(
         `SELECT id FROM remote_approvals WHERE session_id=$1 AND closed_at IS NULL
          UNION ALL SELECT id FROM remote_commands WHERE session_id=$1 AND endpoint_id=$2
-         AND command_id<>$3 AND kind=ANY($6::text[]) AND state IN ('pending','accepted')
+         AND command_id<>$3 AND kind=ANY($6::text[]) AND (state='pending' OR (kind<>'send' AND state='accepted'))
          AND runtime_id=$4 AND lease_id=$5 AND expires_at>clock_timestamp() LIMIT 1`,
         [
           req.sessionId,
@@ -265,9 +291,11 @@ export class RemoteCommandsService {
           req.commandId,
           session.runtimeId,
           session.leaseId,
-          resuming
-            ? [OPEN, 'rename', 'goal']
-            : ['settings', 'compact', 'rename', 'goal', ...(nativeWrite ? [OPEN] : [])],
+          desktopInput
+            ? ['send']
+            : resuming
+              ? [OPEN, 'rename', 'goal']
+              : ['settings', 'compact', 'rename', 'goal', ...(nativeWrite ? [OPEN] : [])],
         ],
       );
       if (busy) throw new ConflictException('Remote controls busy');
@@ -310,10 +338,18 @@ export class RemoteCommandsService {
     endpointId: string,
     req: CommandRequest,
     offline = true,
+    inputNegotiated = false,
+    creationNegotiated = false,
   ): Promise<RemoteCommandResult> {
     // Strict schemas normalize property order. The same command id never authorizes a second delivery.
     const digest = createHash('sha256').update(JSON.stringify(req)).digest('hex');
     const { commandId, action } = req;
+    if (
+      action.kind === 'create' &&
+      action.antigravityProject !== undefined &&
+      !(inputNegotiated && creationNegotiated)
+    )
+      throw new ConflictException('Desktop creation not negotiated');
     const saved = await this.store.transaction(async (tx) => {
       const endpoint = await tx.lockEndpoint(ownerId, endpointId);
       const prior = await this.lookup(tx, ownerId, commandId);
@@ -324,7 +360,7 @@ export class RemoteCommandsService {
         return { existing: publicResult(prior, offline) };
       }
       if (!endpoint.leaseId) throw new ConflictException('Remote endpoint offline');
-      await this.target(tx, endpointId, endpoint, req, false);
+      await this.target(tx, endpointId, endpoint, req, false, inputNegotiated);
       const sessionId = 'sessionId' in req ? req.sessionId : null;
       const [inserted] = await tx.rows<{ expires: Date }>(
         `INSERT INTO remote_commands
@@ -339,7 +375,9 @@ export class RemoteCommandsService {
           endpoint.leaseId,
           action.kind,
           digest,
-          action.kind === 'create' ? action : null,
+          // The digest pins the one-time selection. Only the durable workspace scope
+          // is needed to authorize later result lookups, not the Sidecar binding itself.
+          action.kind === 'create' ? { ...action, antigravityProject: undefined } : null,
           'sessionId' in req ? req.expectedRuntimeId : null,
         ],
       );
@@ -365,7 +403,7 @@ export class RemoteCommandsService {
       let dispatched = false;
       if (!row.expired && endpoint.leaseId === saved.leaseId) {
         try {
-          const delivery = await this.target(tx, endpointId, endpoint, req, true);
+          const delivery = await this.target(tx, endpointId, endpoint, req, true, inputNegotiated);
           const command: DeviceCommand = { commandId, ...delivery, expiresAt: saved.expiresAt };
           dispatched = this.signals.dispatch(endpointId, saved.leaseId, command);
         } catch (err) {
@@ -400,7 +438,7 @@ export class RemoteCommandsService {
     const { ownerId, endpointId } = lease;
     const { commandId, created, ...publicFields } = receipt;
     const change = await this.store.transaction(async (tx) => {
-      await tx.renew(lease);
+      const endpoint = await tx.renew(lease);
       const row = await this.lookup(tx, ownerId, commandId);
       if (
         !row ||
@@ -409,6 +447,18 @@ export class RemoteCommandsService {
         (row.kind === 'compact' && !row.sameRuntime) ||
         row.state === state.applied ||
         row.state === state.rejected
+      )
+        return;
+      // RH-64. Creation is empty. A send receipt must not bind this command to a session.
+      // Reconciliation can still arrive on a later lease after the directory ACK was lost.
+      if (
+        row.creation &&
+        advertised(endpoint.workspaces, row.creation)?.harness === 'antigravity' &&
+        (receipt.state === state.accepted ||
+          receipt.state === state.queued ||
+          receipt.delivery ||
+          receipt.turnId ||
+          (receipt.state === state.applied) !== !!created)
       )
         return;
       // A native write never queues a prompt or creates a session. A different lease has

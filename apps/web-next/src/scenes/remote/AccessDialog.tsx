@@ -25,6 +25,7 @@ import type { RemoteApi } from '../../lib/remote-api';
 import { failure, type useDirectory } from './use-remote';
 import { awaiting, type Commands } from './use-commands';
 import { Receipt } from './SessionInfo';
+import { canCreateWorkspace, groupKey, workspaceKey } from './session-directory';
 import { AccessWarning, accessLabels } from './SessionControls';
 
 export type Dialog =
@@ -34,7 +35,7 @@ export type Dialog =
   | { kind: 'collaboration'; id: string; focusedId?: string }
   | { kind: 'pair' }
   | { kind: 'authorize'; lookup: Parameters<RemoteApi['previewAuthorization']>[0] }
-  | { kind: 'create'; group?: string }
+  | { kind: 'create'; group?: string; commandId?: string }
   | { kind: 'all' }
   | { kind: 'revoke'; device: RemoteEndpoint }
   | { kind: 'clear'; session: RemoteSession };
@@ -68,6 +69,7 @@ const clients = [
   { id: 'codex,kimi-web', label: 'Codex + Kimi Code Web' },
   { id: 'deepseek-harness', label: clientNames['deepseek-harness'] },
   { id: 'claude-code', label: clientNames['claude-code'] },
+  { id: 'antigravity', label: clientNames.antigravity },
 ];
 
 interface Props {
@@ -83,27 +85,86 @@ interface Props {
   usable: boolean;
 }
 
+/** 只说明本人已授权的在线工作区。发现设置中的排除项不能用于解释或补全新建目标。 */
+function AntigravityCreationHelp({
+  devices,
+  group,
+  expanded,
+}: Pick<Props, 'devices'> & { group?: string; expanded: boolean }) {
+  const tr = useUiText();
+  const blocked = devices.flatMap((device) =>
+    device.online
+      ? device.workspaces
+          .filter(
+            (w) =>
+              w.harness === 'antigravity' &&
+              (!group || group === groupKey(device, w)) &&
+              !canCreateWorkspace(w),
+          )
+          .map((w) => ({ device, w }))
+      : [],
+  );
+  if (!blocked.length) return null;
+  // Older devices may not report a channel. Show both sets of instructions
+  // then, without treating platform information as permission to create.
+  const setup = blocked.filter(({ w }) => w.antigravityProject !== 'ambiguous');
+  return (
+    <details open={expanded} className="space-y-2 [overflow-wrap:anywhere]">
+      <summary className="cursor-pointer text-teal-d">
+        {tr('remote.antigravityCreationHelp')}
+      </summary>
+      {blocked.map(({ device, w }) => (
+        <p key={workspaceKey(device, w)}>
+          <bdi>
+            {device.name} #{device.id.slice(0, 8)} · {w.label}
+          </bdi>{' '}
+          ·{' '}
+          {w.antigravityProject === 'ambiguous'
+            ? tr('remote.antigravityAmbiguous')
+            : w.antigravityProject === 'unavailable'
+              ? tr('remote.antigravityUnavailable')
+              : tr('remote.antigravityNotEnabled')}
+        </p>
+      ))}
+      {setup.some(
+        ({ device }) => !device.connectorUpdate || device.connectorUpdate.channel === 'linux-x64',
+      ) && <p>{tr('remote.antigravityCli')}</p>}
+      {setup.some(({ device }) => device.connectorUpdate?.channel !== 'linux-x64') && (
+        <p>{tr('remote.antigravitySetup')}</p>
+      )}
+    </details>
+  );
+}
+
 // 选择属于当前目标和在线能力。切换目标、能力变化或掉线时由 key 重置，避免沿用上次的高权限。
 function CreateSession({
   target,
   commands,
   usable,
-}: Pick<Props, 'commands' | 'usable'> & { target?: Props['targets'][number] }) {
+  onSubmitted,
+}: Pick<Props, 'commands' | 'usable'> & {
+  target?: Props['targets'][number];
+  onSubmitted: (commandId: string) => void;
+}) {
   const tr = useUiText();
   const [choice, setChoice] = useState('native');
-  const modes = target?.workspace.createAccessModes;
+  const antigravity = target?.workspace.harness === 'antigravity';
+  const modes = !antigravity ? target?.workspace.createAccessModes : undefined;
   const claude = target && clientId(target.workspace.harness) === 'claude-code';
   const mode = modes?.find((item) => item === choice);
   const disabled = !target || !usable || (claude && !modes) || awaiting(commands.operations.create);
   const create = () => {
     if (!target || disabled || (choice !== 'native' && !mode)) return;
-    commands.submit(target.device.id, {
+    const commandId = commands.submit(target.device.id, {
       kind: 'create',
       installationId: target.workspace.installationId,
       workspaceId: target.workspace.workspaceId,
       // 老设备只认识裸 create。新设备显式选择原生默认，不从上次会话推测实际权限。
-      ...(modes && { access: mode ?? ('native' as const) }),
+      ...(antigravity
+        ? { access: 'native' as const, antigravityProject: target.workspace.antigravityProject }
+        : modes && { access: mode ?? ('native' as const) }),
     });
+    if (commandId) onSubmitted(commandId);
   };
   return (
     <>
@@ -113,7 +174,9 @@ function CreateSession({
           {clientName(target.workspace.harness)} · {target.workspace.label}
         </p>
       )}
-      {modes ? (
+      {antigravity ? (
+        <p>{tr('remote.antigravityCreate')}</p>
+      ) : modes ? (
         <>
           <Field label={tr('remote.initialPermissions')}>
             <Select value={choice} disabled={disabled} onChange={(e) => setChoice(e.target.value)}>
@@ -176,6 +239,33 @@ export function AccessDialog({
   const availableClients = unix
     ? clients.filter((item) => !item.id.includes('kimi-desktop'))
     : clients;
+  const clientField = (
+    <Field
+      label={tr('remote.clientToConnect')}
+      hint={
+        unix
+          ? tr('remote.kimiViaWeb', { value: installerTargets[os].shell })
+          : tr('remote.kimiChooseClient')
+      }
+    >
+      <Select
+        value={client}
+        onChange={(event) => {
+          const value = event.target.value;
+          if ((!fixed && value === 'all') || availableClients.some((c) => c.id === value))
+            setClient(value);
+          setCopyStatus(undefined);
+        }}
+      >
+        {!fixed && <option value="all">{tr('remote.discoverClients')}</option>}
+        {availableClients.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.label}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
   const editing = dialog.kind === 'discovery' ? devices.find((d) => d.id === dialog.id) : undefined;
   const [copyStatus, setCopyStatus] = useState<{ command: string; message: string }>();
   // 从分组进入时仍用实时目录中的工作区。仅首次且唯一可选时预选，绝不自动提交。
@@ -479,34 +569,7 @@ export function AccessDialog({
                           setCopyStatus(undefined);
                         }}
                       />
-                      <Field
-                        label={tr('remote.clientToConnect')}
-                        hint={
-                          unix
-                            ? tr('remote.kimiViaWeb', { value: installerTargets[os].shell })
-                            : tr('remote.kimiChooseClient')
-                        }
-                      >
-                        <Select
-                          value={client}
-                          onChange={(event) => {
-                            const value = event.target.value;
-                            if (
-                              (!fixed && value === 'all') ||
-                              availableClients.some((c) => c.id === value)
-                            )
-                              setClient(value);
-                            setCopyStatus(undefined);
-                          }}
-                        >
-                          {!fixed && <option value="all">{tr('remote.discoverClients')}</option>}
-                          {availableClients.map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.label}
-                            </option>
-                          ))}
-                        </Select>
-                      </Field>
+                      {clientField}
                     </div>
                   </details>
                   {!release && client === 'codex' && fixed && (
@@ -536,6 +599,15 @@ export function AccessDialog({
                       {tr('remote.restartDsh')}
                     </p>
                   )}
+                  {(client === 'all' || client === 'antigravity') &&
+                    (os === 'linux' ? (
+                      <p>{tr('remote.antigravityCli')}</p>
+                    ) : (
+                      <>
+                        <p>{tr('remote.antigravityDesktop')}</p>
+                        {client === 'antigravity' && <p>{tr('remote.antigravitySetup')}</p>}
+                      </>
+                    ))}
                   {!unix && (client === 'all' || client.includes('kimi-')) && (
                     <p>
                       {tr('remote.joinKimi')} <code>kimi web</code>
@@ -614,7 +686,14 @@ export function AccessDialog({
                   label={tr('remote.devicesAndWorkspaces')}
                   hint={tr('remote.availableProjectsOnly')}
                 >
-                  <Select value={target?.key ?? ''} onChange={(e) => setKey(e.target.value)}>
+                  <Select
+                    value={target?.key ?? ''}
+                    disabled={awaiting(commands.operations.create)}
+                    onChange={(e) => {
+                      setKey(e.target.value);
+                      if (dialog.commandId) setDialog({ ...dialog, commandId: undefined });
+                    }}
+                  >
                     <option value="">{tr('remote.chooseWorkspace')}</option>
                     {targets.map((t) => (
                       <option key={t.key} value={t.key}>
@@ -628,12 +707,21 @@ export function AccessDialog({
                   key={JSON.stringify([target?.key, target?.workspace.createAccessModes, usable])}
                   target={target}
                   commands={commands}
-                  usable={usable}
+                  usable={
+                    usable &&
+                    !(dialog.commandId && commands.operations.create?.result.state === 'applied')
+                  }
+                  onSubmitted={(commandId) => setDialog({ ...dialog, commandId })}
                 />
               </>
             ) : (
               <p>{tr('remote.noOnlineWorkspaces')}</p>
             )}
+            <AntigravityCreationHelp
+              devices={devices}
+              group={dialog.group}
+              expanded={!targets.length}
+            />
             <Receipt commands={commands} id="create" />
           </>
         ) : (

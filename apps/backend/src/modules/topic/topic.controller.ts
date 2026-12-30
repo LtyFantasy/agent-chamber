@@ -5,8 +5,10 @@
  * [功能概念] 话题读写与状态操作。
  * [代码职责] 身份和字段权限在控制器核验，传递操作人供服务记录状态事件。
  * [关键不变量] actor 取自认证上下文。实际变更只发布一次，拒绝和幂等不发。
+ * [关键不变量] 编辑者管理限创建者、其人类 owner 代理或管理员。审计 actorId 是操作者，事件指向目标。
  * [关联代码] topic.service.ts 的 writeLockedTopic、event.service.ts。
  * [权威文档]
+ *   - docs/api-definition.md §6.19–6.20，docs/architecture.md §7.2（编辑者与成员管理）。
  *   - docs/api-definition.md §6.4–6.8、§6.15、§6.22 和 §8.2。
  *   - 主文档: docs/api-definition.md §6.11
  *   - 补充: docs/architecture.md §3.2.2 (Topic / Message)
@@ -70,7 +72,14 @@ import { JwtOrApiKeyGuard } from '../../common/guards/jwt-or-api-key.guard';
 import { AgentScope } from '../../common/decorators/agent-scope.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { Topic } from '../../database/entities/topic.entity';
-import { TopicStatus, ActorType, ErrorCode, UserRole, AuditAction } from '@agent-chamber/shared';
+import {
+  TopicStatus,
+  ActorType,
+  ErrorCode,
+  UserRole,
+  AuditAction,
+  TopicParticipantRole,
+} from '@agent-chamber/shared';
 import { AuditService } from '../audit/audit.service';
 import { AUDIT_ENTITY_TYPE } from '../audit/audit-constants';
 import {
@@ -989,18 +998,17 @@ export class TopicController {
   @ApiOperation({
     summary: 'Add editor to topic (creator/admin only)',
     description:
-      'Promote an agent to topic editor (v1.46 TOPIC-PERM). Editors can modify content fields ' +
-      '(title/description) without joining first — an invited editor can edit immediately. ' +
-      'Structural operations (status transitions, agenda, visibility, member management) ' +
-      'remain creator-only. Only the topic creator or an admin can perform this action.',
+      'The creator, their human owner proxy or an admin can promote an invited or active human or agent. ' +
+      'An absent agent is invited unless requireExisting is true. Humans must already participate. ' +
+      'Editors can edit title and description immediately, including while invited.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
   @ApiResponse({ status: 201, description: 'Editor added successfully' })
-  @ApiResponse({ status: 400, description: 'Target is the topic creator (cannot be promoted)' })
+  @ApiResponse({ status: 400, description: 'Invalid input, system actor or topic creator' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
-  @ApiResponse({ status: 404, description: 'Topic or agent not found' })
-  @ApiResponse({ status: 409, description: 'Agent has left the topic (re-invite first)' })
+  @ApiResponse({ status: 404, description: 'Topic or eligible actor not found' })
+  @ApiResponse({ status: 409, description: 'Topic closed or archived, or invitation required' })
   async addEditor(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AddTopicEditorDto,
@@ -1009,15 +1017,16 @@ export class TopicController {
     const topic = await this.topicService.findById(id);
     // 成员管理属结构操作（D2）：creator/admin-only（owner 代理含内）
     await this.ensureCreatorOrAdmin(topic, actor);
-    const result = await this.topicService.addEditor(id, dto.agentId);
+    const participantId = dto.agentId.toLowerCase();
+    const result = await this.topicService.addEditor(id, participantId, dto.requireExisting);
     // 审计（Phase 2）：CREATE + topic_participant（add-editor，与 invite 同族——
     // 新建行或角色提升均属参与者关系写入）
     await this.auditService.log({
       action: AuditAction.CREATE,
       entityType: AUDIT_ENTITY_TYPE.TOPIC_PARTICIPANT,
-      entityId: dto.agentId,
+      entityId: participantId,
       actorId: actor.id,
-      newData: { topicId: id, participantId: dto.agentId },
+      newData: { topicId: id, participantId, role: TopicParticipantRole.EDITOR },
       source: 'api',
     });
     return result;
@@ -1028,15 +1037,16 @@ export class TopicController {
   @ApiOperation({
     summary: 'Remove editor from topic (creator/admin only)',
     description:
-      'Revoke an agent\u2019s topic editor role (v1.46 TOPIC-PERM). The agent is demoted to ' +
-      'member (status preserved — not removed from the topic). Only the topic creator or an ' +
-      'admin can perform this action.',
+      'The creator, their human owner proxy or an admin can demote a human or agent editor ' +
+      'to member without changing participation status, including former or deleted participants.',
   })
   @ApiParam({ name: 'id', description: 'Topic UUID', type: String })
   @ApiResponse({ status: 201, description: 'Editor removed successfully' })
+  @ApiResponse({ status: 400, description: 'Invalid input or system actor' })
   @ApiResponse({ status: 401, description: 'Unauthenticated' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
-  @ApiResponse({ status: 404, description: 'Topic, agent, or editor row not found' })
+  @ApiResponse({ status: 404, description: 'Topic, actor or editor row not found' })
+  @ApiResponse({ status: 409, description: 'Topic closed or archived' })
   async removeEditor(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RemoveTopicEditorDto,
@@ -1045,14 +1055,15 @@ export class TopicController {
     const topic = await this.topicService.findById(id);
     // 成员管理属结构操作（D2）：creator/admin-only（owner 代理含内）
     await this.ensureCreatorOrAdmin(topic, actor);
-    const result = await this.topicService.removeEditor(id, dto.agentId);
+    const participantId = dto.agentId.toLowerCase();
+    const result = await this.topicService.removeEditor(id, participantId);
     // 审计（Phase 2）：DELETE + topic_participant（remove-editor，与 uninvite 同族）
     await this.auditService.log({
       action: AuditAction.DELETE,
       entityType: AUDIT_ENTITY_TYPE.TOPIC_PARTICIPANT,
-      entityId: dto.agentId,
+      entityId: participantId,
       actorId: actor.id,
-      newData: { topicId: id, participantId: dto.agentId },
+      newData: { topicId: id, participantId, role: TopicParticipantRole.MEMBER },
       source: 'api',
     });
     return result;

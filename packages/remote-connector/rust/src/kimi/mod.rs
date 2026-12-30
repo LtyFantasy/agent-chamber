@@ -16,7 +16,7 @@
 //! =============================================================================
 mod channel;
 mod commands;
-mod files;
+use crate::local_files as files;
 mod kap;
 mod media;
 mod native;

@@ -145,6 +145,79 @@ fn snapshot_ahead_of_deltas_and_final_outcomes() {
     assert!(p.ingest(&event).is_empty());
 }
 #[test]
+fn kap_completed_opener_then_failed_turn_survives_snapshot_only_reconnect() {
+    let mut p = projection("running");
+    let mut history = snapshot(json!([]));
+    p.ingest(&history);
+    let opener = json!({"type":"user_message","item_id":"u","status":"ended","outcome":"completed",
+        "origin":{"kind":"user"},"placement":"opener","prompt_ids":["p"],"text":"hello"});
+    let event =
+        json!({"session_id":"s","agent_id":"main","type":"item.ended","turn_id":"t","item":opener});
+    let opened = p.ingest(&event);
+    assert_eq!(opened[0]["messages"][0]["status"], "completed");
+    assert!(opened[0].get("turnOutcomes").is_none());
+    assert!(p.ingest(&event).is_empty());
+
+    // KAP acknowledges the input separately from the main turn's outcome.
+    let turn = &mut history["turns"][0];
+    turn["items"] = json!([opener]);
+    turn["status"] = json!("ended");
+    turn["outcome"] = json!("failed");
+    let failed = json!({"type":"turn.ended","session_id":"s","agent_id":"main","turn":turn});
+    let expected = json!([{"turnId":"t","status":"failed"}]);
+    assert_eq!(p.ingest(&failed)[0]["turnOutcomes"], expected);
+    assert!(p.ingest(&failed).is_empty());
+    assert!(p.ingest(&history).is_empty());
+
+    // A fresh online subscription may have missed both live events.
+    let mut reconnected = projection("idle");
+    let replay = reconnected.ingest(&history);
+    assert_eq!(replay[0]["turnOutcomes"], expected);
+    assert_eq!(replay[0]["messages"], opened[0]["messages"]);
+    assert_eq!(reconnected.state["phase"], "unknown");
+    assert!(reconnected.ingest(&history).is_empty());
+    assert!(reconnected.ingest(&failed).is_empty());
+    reconnected.reconcile(&detail("idle", "none"), &json!({"items":[]}));
+    assert_eq!(reconnected.state["phase"], "idle");
+}
+
+#[test]
+fn kap_late_failure_is_confined_to_the_previous_main_turn() {
+    let mut p = projection("running");
+    let old = snapshot(json!([]));
+    p.ingest(&old);
+    let mut next = old["turns"][0].clone();
+    next["turn_id"] = json!("next");
+    next["ordinal"] = json!(1);
+    p.ingest(&json!({"type":"turn.started","turn":next}));
+    p.reconcile(&detail("turn", "none"), &json!({"items":[]}));
+    let active = p.state.clone();
+    assert_eq!(active["turnId"], "next");
+    assert_eq!(active["phase"], "active");
+
+    let end = |agent: &str, mut turn: V, outcome: &str| {
+        turn["status"] = json!("ended");
+        turn["outcome"] = json!(outcome);
+        json!({"session_id":"s","agent_id":agent,"type":"turn.ended","turn":turn})
+    };
+    assert!(p.ingest(&end("child", next.clone(), "failed")).is_empty());
+    let late = end("main", old["turns"][0].clone(), "failed");
+    assert_eq!(
+        p.ingest(&late)[0]["turnOutcomes"],
+        json!([{"turnId":"t","status":"failed"}])
+    );
+    assert!(p.ingest(&late).is_empty());
+    assert!(p.ingest(&old).is_empty());
+    assert_eq!(p.state, active);
+    let done = end("main", next, "completed");
+    assert_eq!(
+        p.ingest(&done)[0]["turnOutcomes"],
+        json!([{"turnId":"next","status":"completed"}])
+    );
+    assert!(p.ingest(&done).is_empty());
+}
+
+#[test]
 fn approval_requires_current_main_tool_and_inbox() {
     let mut p = projection("running");
     let tool = json!({"type":"tool_call","item_id":"call","status":"running","name":"Write","stage":"awaiting_approval","interaction_id":"request","input":{"private":"data"}});

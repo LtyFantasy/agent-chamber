@@ -27,19 +27,21 @@ interface Candidate {
     excludedProjects: string[];
     excludedHarnesses: string[];
   } | null;
+  antigravityAware: boolean;
   collaboration: string;
   online: boolean;
 }
 
 const candidates = `SELECT e.id,e.name,e.last_seen_at AS seen,e.lease_id AS lease,
     c.id AS credential,e.identity_key AS identity,e.discovery->'policy' AS policy,
+    e.discovery->>'antigravityAware'='true' AS "antigravityAware",
     e.collaboration_version AS collaboration,
     (e.lease_id IS NOT NULL AND e.last_seen_at>clock_timestamp()-interval '60 seconds'
       AND c.expires_at>clock_timestamp()) IS TRUE AS online
   FROM remote_endpoints e JOIN remote_endpoint_credentials c ON c.endpoint_id=e.id
   WHERE e.owner_user_id=$1 AND e.revoked_at IS NULL AND c.revoked_at IS NULL`;
 
-function project(r: Candidate, key: string): ReplacementTarget {
+function project(r: Candidate, key: string, includesAntigravity: boolean): ReplacementTarget {
   return {
     endpointId: r.id,
     name: r.name,
@@ -48,8 +50,9 @@ function project(r: Candidate, key: string): ReplacementTarget {
     matched: r.identity === key,
     restricted:
       r.policy?.mode !== 'all' ||
+      (includesAntigravity && !r.antigravityAware) ||
       !!r.policy.excludedProjects.length ||
-      !!r.policy.excludedHarnesses.length,
+      r.policy.excludedHarnesses.some((h) => h !== 'antigravity' || includesAntigravity),
     // Never send keys or unguessable credential row IDs to the browser.
     revision: digest(
       JSON.stringify([
@@ -60,18 +63,24 @@ function project(r: Candidate, key: string): ReplacementTarget {
         r.seen,
         r.lease,
         r.policy,
+        r.antigravityAware,
         r.collaboration,
       ]),
     ),
   };
 }
 
-export async function recoveryTargets(tx: RemoteTransaction, ownerId: string, key: string) {
+export async function recoveryTargets(
+  tx: RemoteTransaction,
+  ownerId: string,
+  key: string,
+  includesAntigravity: boolean,
+) {
   const rows = await tx.rows<Candidate>(
     candidates + ' ORDER BY e.last_seen_at DESC NULLS LAST,e.id',
     [ownerId],
   );
-  return rows.map((r) => project(r, key));
+  return rows.map((r) => project(r, key, includesAntigravity));
 }
 
 /** Check at both decision and redemption while holding the owner lock. The
@@ -84,6 +93,7 @@ export async function validateRecovery(
   name: string,
   createAnother: boolean,
   target?: { endpointId: string; revision: string; confirmScopeChange?: true },
+  includesAntigravity = false,
 ) {
   if (!key) {
     if (target || createAnother)
@@ -109,7 +119,7 @@ export async function validateRecovery(
     target.endpointId,
   ]);
   if (!row) throw new NotFoundException('Device unavailable');
-  const current = project(row, key);
+  const current = project(row, key, includesAntigravity);
   if (
     current.online ||
     current.revision !== target.revision ||

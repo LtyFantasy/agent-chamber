@@ -1,4 +1,4 @@
-//! AGENT-CODE-HOOK | Remote Harness §4, §6, §12.18.
+//! AGENT-CODE-HOOK | Remote Harness §4, §6, §12.18, §12.46, §12.48.
 //! The authority epoch follows scope, not network connectivity. Local
 //! subscriptions survive a transport outage. Lease-only operations do not.
 use crate::{
@@ -314,6 +314,21 @@ impl Host for Instance {
                 controller.discovered(ep, stop);
             }
         }
+    }
+    fn antigravity_input(&self) -> Option<CancellationToken> {
+        let s = self.core.lock();
+        (self.active()
+            && !s.lease.is_cancelled()
+            && s.catalog.as_ref()?.ready["antigravityInput"] == true)
+            .then(|| s.lease.clone())
+    }
+    fn antigravity_media(&self) -> bool {
+        let s = self.core.lock();
+        self.active()
+            && !s.lease.is_cancelled()
+            && s.catalog.as_ref().is_some_and(|c| {
+                c.ready["antigravityInput"] == true && c.ready["antigravityMedia"] == true
+            })
     }
     fn enabled(&self, h: &str) -> bool {
         self.active()

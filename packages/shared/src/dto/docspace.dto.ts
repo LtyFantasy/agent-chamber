@@ -339,7 +339,7 @@ export interface AppendDocInput {
  * 添加/移除 Space 成员输入
  */
 export interface SpaceMemberInput {
-  /** Agent ID */
+  /** 人类或 Agent 的 Actor UUID，保留原请求键以兼容旧客户端。 */
   agentId: string;
 }
 

@@ -7,10 +7,11 @@
  * [代码职责]
  *   - 约束设备上报与服务端下发的数据，隔离原生 RPC 和浏览器可见字段。
  * [权威文档]
- *   - Agent Chamber DocSpace /plans/remote-harness-sessions-prototype.md §3.5–3.6、§4.2、§6.1、§12.7、§12.9、§12.14–15、§12.18、§12.20、§12.29、§12.31、§12.34、§12.37、§12.41、§12.42
+ *   - Agent Chamber DocSpace /plans/remote-harness-sessions-prototype.md §3.5–3.6、§4.2、§6.1、§12.7、§12.9、§12.14–15、§12.18、§12.20、§12.29、§12.31、§12.34、§12.37、§12.41、§12.42、§12.43、§12.45、§12.46、§12.47、§12.48
  * [关键不变量]
  *   - 设备只提交本机事实，云端 UUID 和人类归属由服务器决定。发送选择与送达证据独立。
  *   - RH-14 Claude Code 普通打开只读或附着。恢复须显式选择且无活动，权限档位仅供新建。
+ *   - RH-64 Antigravity 只在原工作区内按当前侧车公布的项目空建，访问策略必须显式跟随原生。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
  *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
@@ -304,9 +305,14 @@ export const workspaceSchema = z.strictObject({
   label: key,
   create: z.boolean(),
 });
+/** RH-64. Opaque native project and Sidecar instance binding, never a local path or project ID. */
+const antigravityBinding = z.string().regex(/^[0-9a-f]{64}$/);
+const antigravityProject = z.union([antigravityBinding, z.enum(['ambiguous', 'unavailable'])]);
 /** Creation options are live lease metadata. They never enter the persisted approval snapshot. */
 export const endpointWorkspaceSchema = workspaceSchema.extend({
   createAccessModes: z.array(creationModeSchema).min(1).max(3).optional(),
+  /** Only a digest can be submitted. The other values explain why creation is unavailable. */
+  antigravityProject: antigravityProject.optional(),
 });
 export type RemoteWorkspace = z.infer<typeof endpointWorkspaceSchema>;
 /** RH-21. Policy is owner-only HTTP state. Neither the reader nor the device
@@ -374,13 +380,15 @@ const authorizationWorkspace = workspaceSchema.omit({ projectId: true }).extend(
 });
 
 /** §12.18 Only native clients with a tested connector adapter can advertise projects. */
-export const discoveryHarnesses = [
+/** Only these clients can originate Chamber messages or be woken by an agent. */
+export const interactiveHarnesses = [
   'codex',
   'kimi-desktop',
   'kimi-web',
   'deepseek-harness',
   'claude-code',
 ] as const;
+export const discoveryHarnesses = [...interactiveHarnesses, 'antigravity'] as const;
 export type DiscoveryHarness = (typeof discoveryHarnesses)[number];
 const discoveryHarness = z.enum(discoveryHarnesses);
 const discoveryRequest = z.strictObject({
@@ -424,8 +432,18 @@ export function creationModes(harness: string): RemoteCreationMode[] {
 export function supportsCreation(
   workspace: RemoteWorkspace,
   access?: 'native' | RemoteCreationMode,
+  project?: string,
 ) {
-  if (!workspace.create) return false;
+  // Antigravity never acquires the general create grant. A single explicit selection
+  // must echo the current native binding, not a stale project or a diagnostic value.
+  if (workspace.harness === 'antigravity')
+    return (
+      !workspace.create &&
+      access === 'native' &&
+      project === workspace.antigravityProject &&
+      antigravityBinding.safeParse(project).success
+    );
+  if (!workspace.create || project !== undefined) return false;
   if (access === undefined)
     return !['kimi-desktop', 'kimi-web', 'claude-code'].includes(workspace.harness);
   const modes = creationModes(workspace.harness);
@@ -610,6 +628,8 @@ export type RemoteSettingChange = z.infer<typeof settingChangeSchema>;
 const createAction = z.strictObject({
   kind: z.literal('create'),
   access: z.union([z.literal('native'), creationModeSchema]).optional(),
+  /** RH-64. Bind this empty creation only. Text and attachments require a later session send. */
+  antigravityProject: antigravityBinding.optional(),
   installationId: key,
   workspaceId: key,
 });
@@ -639,10 +659,18 @@ const sessionActions = [
         )
         .optional(),
       confirmUnknownAccess: z.literal(true).optional(),
+      /** RH-76. A human sending with Desktop's own settings, never an approval. */
+      antigravityAccess: z.literal('native').optional(),
       mode: z.enum(['auto', 'steer']),
       expectedTurnId: key.nullable(),
     })
-    .refine((action) => !!action.text || !!action.attachments?.length, 'Empty remote message'),
+    .refine((action) => !!action.text || !!action.attachments?.length, 'Empty remote message')
+    .refine(
+      (a) =>
+        !a.antigravityAccess ||
+        (!a.confirmUnknownAccess && a.mode === 'auto' && a.expectedTurnId === null),
+      'Invalid Antigravity input',
+    ),
   z.strictObject({ kind: z.literal('stop'), expectedTurnId: key }),
   z.strictObject({
     kind: z.literal('approve'),
@@ -758,6 +786,7 @@ export const deviceCommandSchema = z
         a.mode === 'auto' &&
         a.expectedTurnId === null &&
         !a.confirmUnknownAccess &&
+        !a.antigravityAccess &&
         !a.attachments),
     'Invalid idle wake',
   )
@@ -766,6 +795,7 @@ export const deviceCommandSchema = z
       !n ||
       (a.kind === 'send' &&
         !a.confirmUnknownAccess &&
+        !a.antigravityAccess &&
         !a.attachments &&
         a.text === topicReminder(n)),
     'Invalid notification',
@@ -840,6 +870,44 @@ export const endpointUpdateSchema = connectorReportSchema.extend({
 });
 export type EndpointUpdate = z.infer<typeof endpointUpdateSchema>;
 
+/** RH-40 · §12.43. One host sample, never a process list or a path. Keep bytes exact. */
+const capacity = z.strictObject({
+  totalBytes: z.number().int().positive(),
+  availableBytes: z.number().int().nonnegative(),
+});
+export const deviceSnapshotSchema = z.strictObject({
+  os: key.max(160),
+  arch: key.max(32),
+  cpu: z.strictObject({
+    model: key.max(160),
+    cores: z.number().int().positive(),
+    usage: z.number().min(0).max(100).optional(),
+    temperature: z.number().min(-50).max(180).optional(),
+  }),
+  memory: capacity,
+  disk: capacity.optional(),
+  uptimeSeconds: z.number().int().nonnegative(),
+  sampledAt: timestamp,
+});
+export type DeviceSnapshot = z.infer<typeof deviceSnapshotSchema>;
+const capacityReading = capacity.extend({ usage: z.number().min(0).max(100) });
+/** Identity and round-trip time are supplied by Chamber, never taken from the device. */
+const deviceIdentity = { endpointId: id, name: singleLine.max(96) };
+export const remoteDeviceStatusSchema = z.discriminatedUnion('status', [
+  deviceSnapshotSchema.extend({
+    ...deviceIdentity,
+    memory: capacityReading,
+    disk: capacityReading.optional(),
+    status: z.literal('online'),
+    latencyMs: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    ...deviceIdentity,
+    status: z.enum(['offline', 'unsupported', 'timeout', 'unavailable']),
+  }),
+]);
+export type RemoteDeviceStatus = z.infer<typeof remoteDeviceStatusSchema>;
+
 const presenceProofSchema = z.strictObject({
   streamId: id,
   through: z.number().int().positive(),
@@ -847,6 +915,12 @@ const presenceProofSchema = z.strictObject({
 });
 export type PresenceProof = z.infer<typeof presenceProofSchema>;
 export const deviceFrameSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('deviceStatus'),
+    requestId: id,
+    elapsedMs: z.number().int().min(0).max(60_000),
+    snapshot: deviceSnapshotSchema.nullable(),
+  }),
   z.strictObject({ type: z.literal('catalog'), workspaces: z.array(catalogEntry).min(1).max(128) }),
   // Preserve contiguous ACKs when the original queued update is outside the new scope.
   z.strictObject({ type: z.literal('skip'), streamId: id, seq: z.number().int().positive() }),
@@ -874,6 +948,11 @@ export const deviceFrameSchema = z.discriminatedUnion('type', [
     type: z.literal('ping'),
     presence: presenceProofSchema.optional(),
     connectorUpdate: connectorReportSchema.optional(),
+    /** RH-64. Full snapshot for this heartbeat only. Omission withdraws all previous offers. */
+    antigravityProjects: z
+      .array(z.strictObject({ installationId: key, workspaceId: key, project: antigravityProject }))
+      .max(256)
+      .optional(),
   }),
 ]);
 export type DeviceFrame = z.infer<typeof deviceFrameSchema>;
@@ -884,6 +963,13 @@ export const serverFrameSchema = z.discriminatedUnion('type', [
     discovery: discoveryPolicySchema.optional(),
     /** Only a server acknowledging X-Chamber-DSH can receive DeepSeek Harness catalog rows. */
     dsh: z.literal(true).optional(),
+    antigravity: z.literal(true).optional(),
+    /** RH-57. Separate from read-only discovery. Requires an opted-in local Sidecar. */
+    antigravityInput: z.literal(true).optional(),
+    /** RH-65. Native tool image reads and on-demand workspace references require Desktop input. */
+    antigravityMedia: z.literal(true).optional(),
+    /** RH-64. Enables per-workspace offers, never a blanket creation grant. */
+    antigravityCreation: z.literal(true).optional(),
     /** Only negotiated devices can advertise Claude Code workspaces and sessions. */
     claude: z.literal(true).optional(),
     /** Only after X-Chamber-Offline can new fields travel through a strict v1 gateway. */
@@ -899,6 +985,8 @@ export const serverFrameSchema = z.discriminatedUnion('type', [
   }),
   // A wake-up hint only. No executable paths, arbitrary origins or update commands.
   z.strictObject({ type: z.literal('connectorRelease'), version: connectorVersionSchema }),
+  // One-shot request only for sockets advertising X-Chamber-Device-Status.
+  z.strictObject({ type: z.literal('getDeviceStatus'), requestId: id }),
   z.strictObject({ type: z.literal('ack'), streamId: id, seq: z.number().int().positive() }),
   z.strictObject({ type: z.literal('command'), command: deviceCommandSchema }),
   z.strictObject({ type: z.literal('pong') }),

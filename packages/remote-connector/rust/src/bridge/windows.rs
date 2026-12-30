@@ -134,7 +134,8 @@ fn process(pid: u32, image: Option<&Path>, package: Option<&str>) -> Result<Owne
         Ok(process)
     }
 }
-pub(super) fn verify_pipe(pid: u32, expected: Option<&Path>) -> Result<()> {
+/// Shared local pipe peer check for the Desktop bridge and Antigravity (§12.46).
+pub(crate) fn verify_pipe(pid: u32, expected: Option<&Path>) -> Result<()> {
     process(pid, expected, None).map(drop)
 }
 pub(super) fn verify_socket(

@@ -2,7 +2,7 @@ import request = require('supertest');
 import { INestApplication } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createTestingApp } from './test-setup';
-import { ErrorCode } from '@agent-chamber/shared';
+import { ActorType, ErrorCode, SYSTEM_ACTOR_ID } from '@agent-chamber/shared';
 
 describe('TopicController (e2e)', () => {
   let app: INestApplication;
@@ -1335,41 +1335,79 @@ describe('TopicController (e2e)', () => {
       });
   });
 
-  it('POST /topics/:id/add-editor - creator 提升 agent → 200（editor 行落库 invited）', async () => {
+  const targetId = 'ab12cd34-0000-4000-8000-000000000003';
+  function asCreatorWithTarget(type: ActorType) {
     mockRepos.Topic.findOne.mockResolvedValue({
       ...otherCreatorTopic(),
-      creatorId: '00000000-0000-4000-8000-000000000005', // 当前用户即 creator
+      creatorId: '00000000-0000-4000-8000-000000000005',
     });
-    // resourceValidator.exists 校验 agent 存在性（走 findOne）
-    mockRepos.Agent.findOne = jest
-      .fn()
-      .mockResolvedValue({ id: '00000000-0000-4000-8000-000000000003', name: 'Bot-3' });
-    // 统一批 A2.5（R14）：写入口存在性校验收口 assertActorUsable（actor queryBuilder.getOne）
+    // 实际 ActorProfileService 通过 getMany 解析真实类型及软删状态。
     mockRepos.Actor.createQueryBuilder.mockReturnValue({
       select: jest.fn().mockReturnThis(),
       addSelect: jest.fn().mockReturnThis(),
       withDeleted: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
-      getOne: jest.fn().mockResolvedValue({
-        id: '00000000-0000-4000-8000-000000000003',
-        deletedAt: null,
-      }),
+      getMany: jest
+        .fn()
+        .mockResolvedValue([{ id: targetId, type, displayName: 'Target', deletedAt: null }]),
     });
-    // 无参与行 → 新建 editor+invited 行（inviteAgent 同款 mock 路径）
-    mockRepos.TopicParticipant.findOne.mockResolvedValue(null);
-    mockRepos.TopicParticipant.create.mockReturnValue({});
-    mockRepos.TopicParticipant.save.mockResolvedValue({});
-    mockRepos.Topic.save.mockResolvedValue(otherCreatorTopic());
+  }
 
-    return request(app.getHttpServer())
-      .post('/topics/00000000-0000-4000-8000-000000000001/add-editor')
+  const editorRequest = (action: 'add-editor' | 'remove-editor', body: object) =>
+    request(app.getHttpServer())
+      .post(`/topics/${otherCreatorTopic().id}/${action}`)
       .set('Authorization', `Bearer ${authToken}`)
-      .send({ agentId: '00000000-0000-4000-8000-000000000003' })
-      .expect(201)
-      .expect((res: any) => {
-        expect(res.body.code).toBe(200);
-        expect(res.body.data).toHaveProperty('id');
-      });
+      .send(body);
+
+  it('POST add-editor - requireExisting 防止重建已撤销邀请，省略时兼容邀请 Agent', async () => {
+    asCreatorWithTarget(ActorType.AGENT);
+    mockRepos.TopicParticipant.findOne.mockResolvedValue(null);
+    const conflict = await editorRequest('add-editor', {
+      agentId: targetId,
+      requireExisting: true,
+    }).expect(409);
+    expect(conflict.body.code).toBe(ErrorCode.RESOURCE_CONFLICT);
+    expect(mockRepos.TopicParticipant.insert).not.toHaveBeenCalled();
+    const created = await editorRequest('add-editor', { agentId: targetId }).expect(201);
+    expect(created.body.code).toBe(200);
+    expect(created.body.data.id).toBe(otherCreatorTopic().id);
+    expect(mockRepos.TopicParticipant.insert).toHaveBeenCalledWith([
+      expect.objectContaining({ participantId: targetId, role: 'editor', status: 'invited' }),
+    ]);
+  });
+
+  it('POST remove-editor - creator 通过兼容键撤销人类编辑者，不走 Agent 表校验', async () => {
+    asCreatorWithTarget(ActorType.HUMAN);
+    mockRepos.TopicParticipant.findOne.mockResolvedValue({ role: 'editor', status: 'active' });
+    await editorRequest('remove-editor', { agentId: targetId.toUpperCase() }).expect(201);
+    expect(mockRepos.TopicParticipant.update).toHaveBeenCalledWith(
+      { topicId: otherCreatorTopic().id, participantId: targetId },
+      { role: 'member' },
+    );
+  });
+
+  it('编辑者接口拒绝系统身份、伪造类型、非法 UUID 及非布尔前置条件', async () => {
+    for (const action of ['add-editor', 'remove-editor'] as const) {
+      await editorRequest(action, { agentId: SYSTEM_ACTOR_ID }).expect(400);
+      await editorRequest(action, { agentId: 'bad' }).expect(400);
+      await editorRequest(action, { agentId: targetId, participantType: 'agent' }).expect(400);
+    }
+    for (const requireExisting of [null, 'false', 0]) {
+      await editorRequest('add-editor', { agentId: targetId, requireExisting }).expect(400);
+    }
+    await editorRequest('remove-editor', { agentId: targetId, requireExisting: true }).expect(400);
+    expect(mockRepos.Topic.findOne).not.toHaveBeenCalled();
+  });
+
+  it('普通成员不能自提权或撤销他人角色，先鉴权再检查终态', async () => {
+    mockRepos.Topic.findOne.mockResolvedValue({ ...otherCreatorTopic(), status: 'closed' });
+    mockRepos.Agent.exists = jest.fn().mockResolvedValue(false);
+    await editorRequest('add-editor', { agentId: '00000000-0000-4000-8000-000000000005' }).expect(
+      403,
+    );
+    await editorRequest('remove-editor', { agentId: targetId }).expect(403);
+    expect(mockRepos.Actor.createQueryBuilder).not.toHaveBeenCalled();
+    expect(mockRepos.TopicParticipant.update).not.toHaveBeenCalled();
   });
 
   it('POST /topics/:id/add-editor - editor（非 creator）→ 403（成员管理 creator-only）', async () => {

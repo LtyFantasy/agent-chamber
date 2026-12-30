@@ -50,6 +50,43 @@ export function listReadableSpaces(page: number, token: string, signal: AbortSig
   );
 }
 
+/** A failed or malformed lookup must never present the board as unbound. */
+export async function listBoardSpaces(
+  boardId: string,
+  page: number,
+  token: string,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({
+    boardId: requireRouteId(boardId),
+    page: String(page),
+    pageSize: String(DOC_SPACE_PAGE_SIZE),
+  });
+  const result = await get<PaginatedResponse<DocSpaceSummary>>(
+    '/doc-spaces?' + params,
+    token,
+    signal,
+  );
+  if (
+    !Array.isArray(result?.items) ||
+    result.page !== page ||
+    typeof result.hasNext !== 'boolean' ||
+    !Number.isSafeInteger(result.total) ||
+    result.total < result.items.length ||
+    (page === 1 && !result.items.length && (result.total !== 0 || result.hasNext)) ||
+    result.items.some(
+      (item) =>
+        item?.boardId !== boardId ||
+        !isDocRouteId(item.id) ||
+        typeof item.name !== 'string' ||
+        !item.name,
+    )
+  ) {
+    throw new HttpError('invalid-response', uiText('docs.linkOptionsFailed'));
+  }
+  return result;
+}
+
 export async function readDocSpace(spaceId: string, token: string, signal: AbortSignal) {
   const id = requireRouteId(spaceId);
   const space = await get<DocSpaceDetail>(`/doc-spaces/${id}`, token, signal);

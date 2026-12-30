@@ -171,6 +171,7 @@ it('restores the full space action bar for writers and hides governance actions 
   install();
   const { unmount } = render(scene());
   await screen.findByRole('heading', { level: 1, name: space.name });
+  await screen.findByText('此目录没有文档。');
   for (const label of ['新建文档', '上传', '成员 3', '分类', '设置', '导出', '导入']) {
     expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
   }
@@ -188,11 +189,19 @@ it('restores the full space action bar for writers and hides governance actions 
   });
   render(scene());
   await screen.findByRole('heading', { level: 1, name: space.name });
+  await screen.findByText('此目录没有文档。');
   expect(screen.getByRole('button', { name: '成员 3' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '导出' })).toBeInTheDocument();
   for (const label of ['新建文档', '上传', '分类', '设置', '导入']) {
     expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
   }
+  fireEvent.click(screen.getByRole('button', { name: '成员 3' }));
+  const members = within(screen.getByRole('dialog', { name: '空间成员' }));
+  expect(members.getByText('只读成员')).toBeVisible();
+  expect(members.queryByRole('button', { name: /邀请|设为|移除|转让/ })).toBeNull();
+  expect(
+    readJson.mock.calls.some(([input]) => /^\/(agents\/directory|users)\?/.test(input.path)),
+  ).toBe(false);
 });
 
 it('invites an agent from the members drawer and refreshes the member count', async () => {
@@ -227,8 +236,10 @@ it('invites an agent from the members drawer and refreshes the member count', as
   await screen.findByRole('heading', { level: 1, name: space.name });
   fireEvent.click(screen.getByRole('button', { name: '成员 3' }));
   const drawer = await screen.findByRole('dialog', { name: '空间成员' });
-  const invite = await within(drawer).findByRole('button', { name: '邀请' });
-  fireEvent.click(invite);
+  fireEvent.click(within(drawer).getByRole('button', { name: '邀请成员' }));
+  const invite = within(screen.getByRole('dialog', { name: '邀请成员' }));
+  fireEvent.click(await invite.findByRole('radio', { name: '候选 Agent' }));
+  fireEvent.click(invite.getByRole('button', { name: '发送邀请' }));
   await waitFor(() =>
     expect(
       readJson.mock.calls.some(
@@ -239,6 +250,14 @@ it('invites an agent from the members drawer and refreshes the member count', as
     ).toBe(true),
   );
   expect(await screen.findByRole('button', { name: '成员 4' })).toBeInTheDocument();
+  await screen.findByText('此目录没有文档。');
+  expect(readJson).toHaveBeenCalledWith(
+    expect.objectContaining({
+      method: 'POST',
+      path: `${spacePath}/invite-agent`,
+      body: { agentId: candidateId },
+    }),
+  );
 });
 
 it('changes a member role through the documented editor endpoint', async () => {
@@ -283,6 +302,110 @@ it('saves only changed space settings fields', async () => {
     expect(call).toBeDefined();
     expect((call?.[0] as unknown as Request).body).toEqual({ name: '工程空间 · 新' });
   });
+});
+
+it('demotes an editor before removing the member and never offers removal of the creator', async () => {
+  const person = { actorId: 'human', actorName: '小纪', actorType: 'human', role: 'editor' };
+  const writes: unknown[] = [];
+  let removed = false;
+  install(({ path, method, body }) => {
+    if (path === spacePath)
+      return { ...space, members: [space.members![0], ...(removed ? [] : [person])] };
+    if (method === 'POST') {
+      writes.push([path, body]);
+      if (path.endsWith('/remove-editor')) person.role = 'member';
+      if (path.endsWith('/uninvite-agent')) removed = true;
+      return true;
+    }
+  });
+  render(scene());
+  fireEvent.click(await screen.findByRole('button', { name: '成员 2' }));
+  const drawer = within(screen.getByRole('dialog', { name: '空间成员' }));
+  expect(drawer.queryByRole('button', { name: /移除/ })).toBeNull();
+  fireEvent.click(drawer.getByRole('button', { name: '设为成员' }));
+  fireEvent.click(await drawer.findByRole('button', { name: '移除 小纪' }));
+  expect(writes).toEqual([[spacePath + '/remove-editor', { agentId: 'human' }]]);
+  fireEvent.click(
+    within(screen.getByRole('dialog', { name: '移除成员' })).getByRole('button', { name: '移除' }),
+  );
+  await screen.findByRole('button', { name: '成员 1' });
+  // The new space detail is also the tree’s read dependency. Let its last refresh settle.
+  await screen.findByText('此目录没有文档。');
+  expect(writes[1]).toEqual([spacePath + '/uninvite-agent', { agentId: 'human' }]);
+});
+
+it.each([true, false])(
+  'distinguishes space editor from creator proxy (confirmed=%s)',
+  async (ownsAgent) => {
+    const agentId = '93bced37-aa4e-4ad0-95d5-b0d7a9bae192';
+    mockAuth.user = { id: 'person', role: 'editor' };
+    install(({ path }) => {
+      if (path === spacePath)
+        return {
+          ...space,
+          creatorId: agentId,
+          members: [
+            { actorId: agentId, actorType: 'agent', role: 'editor' },
+            { actorId: 'person', actorType: 'human', role: 'editor' },
+          ],
+        };
+      if (path === '/agents/' + agentId)
+        return { id: agentId, ownerId: ownsAgent ? 'person' : 'someone-else' };
+    });
+    render(scene());
+    fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+    const dialog = within(screen.getByRole('dialog', { name: '空间设置' }));
+    await waitFor(() =>
+      expect(readJson).toHaveBeenCalledWith(
+        expect.objectContaining({ path: '/agents/' + agentId }),
+      ),
+    );
+    await screen.findByText('此目录没有文档。');
+    expect(screen.queryByText('只读')).toBeNull();
+    if (ownsAgent) await dialog.findByRole('button', { name: '删除空间' });
+    expect(!!dialog.queryByRole('combobox', { name: '可见性' })).toBe(ownsAgent);
+    expect(!!dialog.queryByRole('combobox', { name: '绑定对象' })).toBe(ownsAgent);
+    expect(!!dialog.queryByRole('button', { name: '删除空间' })).toBe(ownsAgent);
+    const input = dialog.getByRole('textbox', { name: '空间名称' });
+    fireEvent.change(input, { target: { value: '变'.repeat(101) } });
+    expect(input).toBeInvalid();
+    expect(dialog.getByRole('button', { name: '保存' })).toBeDisabled();
+    fireEvent.change(input, { target: { value: '变'.repeat(100) } });
+    expect(dialog.getByRole('button', { name: '保存' })).toBeEnabled();
+  },
+);
+
+it('rechecks deletion impact and refuses missing, negative or unconfirmed counts and receipts', async () => {
+  let reads = 0;
+  let deletes = 0;
+  install(({ path, method }) => {
+    if (path !== spacePath) return;
+    if (method === 'DELETE') return ++deletes === 1 ? true : { deleted: true };
+    ++reads;
+    if (reads < 3) return space;
+    return { ...space, docCount: 5, linkedTaskCount: reads === 3 ? -1 : 3 };
+  });
+  render(
+    <ToastProvider>
+      <DocSpaceScene spaceId={spaceId} query={parseDocBrowseQuery({ spacePage: '4' })} />
+    </ToastProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '删除空间' }));
+  for (let index = 0; index < 2; index++) {
+    const error = await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: '删除' })).toBeNull();
+    fireEvent.click(within(error).getByRole('button', { name: '重试' }));
+  }
+  const confirm = await screen.findByRole('button', { name: '删除' });
+  expect(screen.getByRole('dialog', { name: '删除空间' })).toHaveTextContent('5 篇文档');
+  expect(screen.getByRole('dialog', { name: '删除空间' })).toHaveTextContent('3 项关联任务');
+  expect(deletes).toBe(0);
+  fireEvent.click(confirm);
+  await screen.findByText(/无法确认删除结果/);
+  expect(mockReplace).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/docs?page=4'));
 });
 
 it('creates a category from the categories modal', async () => {

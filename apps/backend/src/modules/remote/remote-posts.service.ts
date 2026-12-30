@@ -1,11 +1,11 @@
-/** AGENT-CODE-HOOK | Remote Harness §3.2–4、§8.2、§12.15、§12.30、§12.39、§12.41
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md
+/** AGENT-CODE-HOOK | Remote Harness §3.2–4、§8.2、§12.15、§12.30、§12.39、§12.41、§12.45
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md、§12.46
  * [关键不变量] 提醒、回程与回执仅限同一所有者，普通 Topic 帖子及已读独立维护。
  */
 import { ConflictException, Injectable, Module, NotFoundException } from '@nestjs/common';
 import { TopicKind, type SendMessageInput } from '@agent-chamber/shared';
 import {
-  discoveryHarnesses,
+  interactiveHarnesses,
   phaseSchema,
   type RemotePhase,
   type RemoteCapabilities,
@@ -71,6 +71,8 @@ export function eligible(
   mode: NotifyMode,
   idleWake = false,
 ): string | null {
+  // RH-57. Local user input never grants a Topic or Agent permission to send.
+  if (state.harness === 'antigravity') return 'unsupported';
   if (
     state.phase === phaseSchema.enum.unloaded ||
     state.phase === phaseSchema.enum.error ||
@@ -95,7 +97,7 @@ export function eligible(
         ? caps.claude === 'catalog'
         : !caps.claude &&
           caps.resume &&
-          discoveryHarnesses.some((harness) => harness === state.harness);
+          interactiveHarnesses.some((harness) => harness === state.harness);
     return idleWake &&
       reachable &&
       state.phase === phaseSchema.enum.idle &&

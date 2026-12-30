@@ -3,7 +3,9 @@
 //! a strict steer, trust a user-supplied path or search conversation text for a proof.
 use crate::adapter::Grant;
 use anyhow::{ensure, Result};
+use regex::Regex;
 use serde_json::{json, Value};
+use std::sync::LazyLock;
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -241,6 +243,85 @@ pub fn safe_name(value: &str) -> String {
     }
 }
 
+/// Parse local Markdown destinations without touching the filesystem. UTF-16
+/// offsets keep existing reference IDs stable. Recheck the path at click time.
+pub(crate) fn workspace_links<'a>(
+    root: &'a Path,
+    body: &'a str,
+) -> impl Iterator<Item = (usize, PathBuf, Option<u64>)> + 'a {
+    static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\[[^\]\r\n]{0,256}\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))\s*\)").unwrap()
+    });
+    MARKDOWN.captures_iter(body).filter_map(move |cap| {
+        let (path, line) = workspace_link(root, cap.get(1).or_else(|| cap.get(2))?.as_str())?;
+        let index = body[..cap.get(0)?.start()].encode_utf16().count();
+        Some((index, path, line))
+    })
+}
+
+fn workspace_link(root: &Path, raw: &str) -> Option<(PathBuf, Option<u64>)> {
+    static LINE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:#L|:)([0-9]+)(?:(?:-L?|:)[0-9]+)?$").unwrap());
+    let capture = LINE.captures(raw);
+    let line = capture
+        .as_ref()
+        .and_then(|c| c[1].parse().ok())
+        .filter(|&v| v > 0 && v <= 9_007_199_254_740_991u64);
+    let raw = if let Some(c) = capture {
+        &raw[..c.get(0)?.start()]
+    } else {
+        raw
+    };
+    let mut decoded = if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file:///"))
+    {
+        url::Url::parse(raw)
+            .ok()?
+            .to_file_path()
+            .ok()?
+            .to_str()?
+            .to_owned()
+    } else {
+        percent_encoding::percent_decode_str(raw)
+            .decode_utf8()
+            .ok()?
+            .into_owned()
+    };
+    if cfg!(windows) && decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+        decoded.remove(0);
+    }
+    if decoded.is_empty()
+        || decoded.starts_with('#')
+        || decoded.contains('?')
+        || decoded.chars().any(|c| c < ' ')
+        || ["//", "\\\\", "/\\", "\\/"]
+            .iter()
+            .any(|&v| decoded.starts_with(v))
+    {
+        return None;
+    }
+    let path = root.join(&decoded);
+    let mut clean = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                clean.pop().then_some(())?;
+            }
+            Component::CurDir => {}
+            Component::Normal(s)
+                if s.eq_ignore_ascii_case(".chamber-attachments") || s.to_str()?.contains(':') =>
+            {
+                return None
+            }
+            _ => clean.push(c),
+        }
+    }
+    if clean == root || !clean.starts_with(root) {
+        return None;
+    }
+    Some((clean, line))
+}
 fn local(p: &Path) -> bool {
     #[cfg(windows)]
     {

@@ -14,13 +14,22 @@ use std::{
     path::{Path, PathBuf},
 };
 use url::Url;
-pub const HARNESSES: [&str; 5] = [
+pub const HARNESSES: [&str; 6] = [
     "codex",
     "kimi-desktop",
     "kimi-web",
     "deepseek-harness",
     "claude-code",
+    "antigravity",
 ];
+/// Keep the full wire list for saved exclusions, even on platforms without Desktop.
+pub const ANTIGRAVITY_DESKTOP: bool = cfg!(any(
+    windows,
+    all(target_os = "macos", target_arch = "aarch64")
+));
+/// Linux pairs the CLI with the same wire harness. Manifest and Sidecar stay Desktop-only.
+pub(crate) const ANTIGRAVITY: bool =
+    ANTIGRAVITY_DESKTOP || cfg!(all(target_os = "linux", target_arch = "x86_64"));
 pub const CREDENTIAL: &str = "binding.v1";
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Codex {
@@ -39,6 +48,9 @@ pub struct Device {
     pub key: [u8; 32],
     pub grants: Vec<Grant>,
     pub excluded: Vec<String>,
+    /// An old selection enumerated only the original clients, even if no exclusions were stored.
+    #[serde(default)]
+    pub antigravity_aware: bool,
     pub home: PathBuf,
     pub kimi: PathBuf,
     pub codex: PathBuf,
@@ -100,7 +112,7 @@ pub fn selection(names: &[String], fixed: bool) -> Result<Vec<&'static str>> {
     let mut set = HashSet::new();
     for s in names.iter().flat_map(|v| v.split(',')) {
         ensure!(
-            HARNESSES.contains(&s) && set.insert(s),
+            HARNESSES.contains(&s) && (ANTIGRAVITY || s != "antigravity") && set.insert(s),
             "invalid or repeated harness"
         );
     }
@@ -113,7 +125,7 @@ pub fn selection(names: &[String], fixed: bool) -> Result<Vec<&'static str>> {
     );
     Ok(HARNESSES
         .into_iter()
-        .filter(|h| set.is_empty() || set.contains(h))
+        .filter(|h| (ANTIGRAVITY || *h != "antigravity") && (set.is_empty() || set.contains(h)))
         .collect())
 }
 pub fn grant(
@@ -134,7 +146,7 @@ pub fn grant(
             && !label.chars().any(char::is_control),
         "invalid workspace label"
     );
-    let mut view = json!({"installationId":installation,"workspaceId":uid(),"label":label,"create":true,"harness":h});
+    let mut view = json!({"installationId":installation,"workspaceId":uid(),"label":label,"create":h != "antigravity","harness":h});
     if let Some(p) = project {
         view["projectId"] = json!(p);
         wire::encode(&json!({"type":"catalog","workspaces":[&view]}))?;
@@ -193,11 +205,16 @@ impl Device {
             key: rand::random(),
             grants,
             excluded,
+            antigravity_aware: true,
             kimi: profile("KIMI_CODE_HOME", home.join(".kimi-code"))?,
             codex: profile("CODEX_HOME", home.join(".codex"))?,
             home,
             transport,
         })
+    }
+    fn excludes(&self, harness: &str) -> bool {
+        (!self.antigravity_aware && harness == "antigravity")
+            || self.excluded.iter().any(|x| x == harness)
     }
     /// A retry after browser approval may repeat, but cannot widen, its
     /// original project/harness selection. Paths are pinned to file identity.
@@ -206,7 +223,7 @@ impl Device {
             let selected = selection(names, !self.grants.is_empty())?;
             if HARNESSES
                 .iter()
-                .any(|h| selected.contains(h) == self.excluded.iter().any(|x| x == h))
+                .any(|h| selected.contains(h) == self.excludes(h))
             {
                 return Ok(false);
             }
@@ -241,7 +258,7 @@ impl Device {
         }
         let harnesses: Vec<_> = HARNESSES
             .iter()
-            .filter(|h| !self.excluded.iter().any(|v| v == **h))
+            .filter(|h| !self.excludes(h))
             .map(|h| h.to_string())
             .collect();
         ensure!(
@@ -337,7 +354,15 @@ fn origin_and_grants() {
         origin("http://127.0.0.1:123/").unwrap(),
         "http://127.0.0.1:123"
     );
-    assert_eq!(selection(&[], false).unwrap().len(), 5);
+    let all = selection(&[], false).unwrap();
+    let supported = cfg!(any(
+        windows,
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ));
+    assert_eq!(all.len(), if supported { 6 } else { 5 });
+    assert_eq!(all.contains(&"antigravity"), supported);
+    assert_eq!(selection(&["antigravity".into()], true).is_ok(), supported);
     assert_eq!(selection(&[], true).unwrap(), vec!["codex"]);
     assert!(!creation("claude-code", &json!("yolo")));
     assert!(creation("deepseek-harness", &Value::Null));

@@ -105,6 +105,7 @@ async fn read_only_jsonl_and_zstd_opaque_pages() {
             "stale_target"
         );
         assert_eq!(f.run(&a, json!({"kind":"open"})).await["state"], "applied");
+        assert_eq!(f.latest()["incomplete"], false);
         assert_eq!(f.messages().as_array().unwrap().len(), 48);
         let token = f.latest()["capabilities"]["historyPage"].clone();
         assert!(token.is_string());
@@ -129,6 +130,114 @@ async fn read_only_jsonl_and_zstd_opaque_pages() {
         assert_eq!(f.latest()["phase"], "unknown");
         a.close().await;
     }
+}
+
+#[tokio::test]
+async fn fork_pages_report_a_gap_without_following_history_base() {
+    for case in ["local", "missing", "cycle", "other-project"] {
+        let fixture = Offline::new(false);
+        let f = fixture.f.clone();
+        let parent = if case == "cycle" {
+            fixture.id.clone()
+        } else {
+            uid()
+        };
+        let data = fs::read_to_string(&fixture.file).unwrap();
+        let (header, tail) = data.split_once('\n').unwrap();
+        let mut meta: V = serde_json::from_str(header).unwrap();
+        let mut offset = 34816;
+        if matches!(case, "local" | "other-project") {
+            let cwd = if case == "local" {
+                &f.grant.cwd
+            } else {
+                &f.home
+            };
+            let path = fixture
+                .file
+                .with_file_name(format!("rollout-2026-12-23T12-00-00-{parent}.jsonl"));
+            let mut other = meta.clone();
+            other["payload"]["cwd"] = json!(cwd);
+            other["payload"]["id"] = json!(parent);
+            let inherited = tail
+                .replace(&fixture.id, &parent)
+                .replace("text ", "PRIVATE ");
+            let prefix = format!("{other}\n{inherited}");
+            offset = prefix
+                .lines()
+                .take(14)
+                .map(|line| line.len() + 1)
+                .sum::<usize>();
+            fs::write(&path, prefix).unwrap();
+            fixture
+                .db
+                .execute(
+                    "INSERT INTO threads VALUES(?, 'cli',0,?,?,'parent',NULL,1700000001,NULL,NULL)",
+                    rusqlite::params![parent, cwd.to_str(), path.to_str()],
+                )
+                .unwrap();
+        }
+        meta["payload"]["history_mode"] = json!("paginated");
+        meta["payload"]["history_base"] =
+            json!({"thread_id":parent,"end_ordinal_exclusive":14,"end_byte_offset":offset});
+        fs::write(&fixture.file, format!("{meta}\n{tail}")).unwrap();
+        let a = codex::new(f.clone());
+        a.discover().await.unwrap();
+        assert_eq!(
+            a.snapshots().await.len(),
+            if case == "local" { 2 } else { 1 }
+        );
+        assert_eq!(f.latest()["nativeId"], fixture.id);
+        assert_eq!(f.run(&a, json!({"kind":"open"})).await["state"], "applied");
+        assert_eq!(f.latest()["incomplete"], true);
+        let page = f.latest()["capabilities"]["historyPage"].clone();
+        assert!(page.is_string());
+        let next = json!({"kind":"open","historyPage":page});
+        if case == "other-project" {
+            f.allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(f.run(&a, next).await["state"], "rejected");
+            assert_eq!(f.messages().as_array().unwrap().len(), 48);
+        } else {
+            assert_eq!(f.run(&a, next).await["state"], "applied");
+            assert_eq!(f.latest()["incomplete"], true);
+            assert_eq!(f.messages().as_array().unwrap().len(), 51);
+        }
+        assert!(!f.messages().to_string().contains("PRIVATE"));
+        a.close().await;
+    }
+}
+
+#[tokio::test]
+async fn revert_does_not_fall_back_to_the_discarded_rollout() {
+    let fixture = Offline::new(false);
+    let f = fixture.f.clone();
+    let a = codex::new(f.clone());
+    a.discover().await.unwrap();
+    // thread/revert keeps the old file but changes SQLite to point at a new
+    // same-thread rollout. A stale catalog must not resurrect the old tail.
+    let replacement = fixture.file.with_file_name(format!(
+        "rollout-2026-12-23T12-31-00-{}_{}.jsonl",
+        fixture.id,
+        uid()
+    ));
+    let meta = json!({"type":"session_meta","payload":{"id":fixture.id,"cwd":f.grant.cwd,"history_mode":"paginated",
+        "history_base":{"thread_id":fixture.id,"end_ordinal_exclusive":14,"end_byte_offset":34816}}});
+    fs::write(&replacement, meta.to_string()).unwrap();
+    fixture.db.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+    fixture
+        .db
+        .execute(
+            "UPDATE threads SET rollout_path=? WHERE id=?",
+            rusqlite::params![replacement.to_str(), fixture.id],
+        )
+        .unwrap();
+    assert_eq!(
+        f.run(&a, json!({"kind":"open"})).await["reason"],
+        "workspace"
+    );
+    a.discover().await.unwrap();
+    assert!(a.snapshots().await.is_empty());
+    assert!(f.messages().as_array().unwrap().is_empty());
+    a.close().await;
 }
 
 #[tokio::test]

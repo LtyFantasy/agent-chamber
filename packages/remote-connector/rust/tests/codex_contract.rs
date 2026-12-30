@@ -71,6 +71,7 @@ impl Rig {
                 let input = tokio::select! {
                     msg=rx.recv()=>{
                         let Some(event)=msg else{break};
+                        if event.is_null(){break}
                         if event["method"]=="turn/started"{status="active"}
                         if event["method"]=="turn/completed"&&event["params"]["turn"]["id"]=="now"{status="idle"}
                         if ws.send(Message::Text(event.to_string().into())).await.is_err(){break}
@@ -175,6 +176,9 @@ impl Rig {
                         json!({})
                     }
                     Some("turn/start") => json!({"turn":{"id":"new"}}),
+                    // The test controls the ACK boundary and can drop the socket instead.
+                    Some("turn/steer") => continue,
+                    Some("turn/interrupt") => json!({}),
                     Some(m) => panic!("unexpected method {m}"),
                 };
                 out.push(json!({"id":msg["id"],"result":result}));
@@ -229,6 +233,81 @@ impl Rig {
         self.f.run(&self.a, a).await
     }
 }
+
+#[tokio::test]
+async fn steer_echo_does_not_replace_an_ack_or_prove_interrupt_completion() {
+    for lose_ack in [false, true] {
+        let rig = Rig::new(false, true).await;
+        let f = &rig.f;
+        rig.event("turn/started", json!({"turn":{"id":"live"}}))
+            .await;
+        f.wait("active turn", |s| s["turnId"] == "live").await;
+        let steer = json!({"kind":"send","mode":"steer","expectedTurnId":"live","text":"same"});
+        let mut stale = f.target();
+        stale["runtimeId"] = json!(uid());
+        let old = rig.a.execute(ticket(stale, steer.clone())).await.unwrap();
+        assert_eq!(old["reason"], "stale_target");
+        assert_eq!(rig.count("turn/steer"), 0);
+        let (receipt, ()) = tokio::join!(rig.run(steer), async {
+            f.wait("native steer", |_| rig.count("turn/steer") == 1)
+                .await;
+            let request = rig.calls.lock().unwrap().last().unwrap().clone();
+            assert_eq!(request["params"]["expectedTurnId"], "live");
+            assert_eq!(request["params"]["threadId"], "thread");
+            assert!(request["params"].get("clientUserMessageId").is_none());
+            // Same text on this socket, without a trustworthy link to our command.
+            for (method, thread, turn, id) in [
+                ("item/completed", "foreign", "live", "foreign-item"),
+                ("item/completed", "thread", "old", "late-item"),
+                ("item/started", "thread", "live", "local-item"),
+                ("item/completed", "thread", "live", "local-item"),
+            ] {
+                let item =
+                    json!({"id":id,"type":"userMessage","content":[{"type":"text","text":"same"}]});
+                rig.event(method, json!({"threadId":thread,"turnId":turn,"item":item}))
+                    .await;
+            }
+            f.wait("echo before ACK", |_| {
+                f.messages()
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["messageId"] == "local-item" && m["status"] == "completed")
+            })
+            .await;
+            let reply = if lose_ack {
+                V::Null
+            } else {
+                json!({"id":request["id"],"result":{"turnId":"live"}})
+            };
+            rig.events.send(reply).await.unwrap();
+        });
+        if lose_ack {
+            assert_eq!(receipt["state"], "unknown");
+            assert!(receipt["delivery"].is_null());
+        } else {
+            assert_eq!(receipt["state"], "applied");
+            assert_eq!(receipt["delivery"], "steer");
+            assert_eq!(receipt["turnId"], "live");
+            let stop = rig
+                .run(json!({"kind":"stop","expectedTurnId":"live"}))
+                .await;
+            assert_eq!(stop["state"], "accepted");
+            assert_eq!(rig.count("turn/interrupt"), 1);
+            rig.events.send(V::Null).await.unwrap();
+        }
+        f.wait("lost connection", |s| s["phase"] == "unknown").await;
+        assert_eq!(rig.count("turn/steer"), 1);
+        assert_eq!(rig.count("turn/start"), 0);
+        assert!(!f.updates.lock().unwrap().iter().any(|u| u["turnOutcomes"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|o| o["turnId"] == "live"))));
+        let messages = f.messages().to_string();
+        assert!(!messages.contains("foreign-item") && !messages.contains("late-item"));
+        rig.a.close().await;
+    }
+}
+
 #[tokio::test]
 async fn scoped_approval_stream_history_outcomes_and_realtime_only_origin() {
     let rig = Rig::new(true, true).await;

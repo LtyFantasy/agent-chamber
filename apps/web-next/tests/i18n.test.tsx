@@ -57,6 +57,23 @@ it.each(Object.keys(LANGUAGES) as Locale[])('%s has complete, renderable ICU mes
   expect(empty).toEqual([]);
 });
 
+it.each(Object.keys(LANGUAGES) as Locale[])('%s distinguishes Antigravity setup, waiting and delivery', (locale) => {
+  const { t } = createUi(locale, catalogs[locale]);
+  for (const key of ['remote.antigravityHistory', 'remote.antigravityScope'] as const) {
+    expect(t(key)).toContain('Agent Chamber');
+    expect(t(key)).toContain('Gemini Helium');
+  }
+  expect(t('remote.antigravityReady')).toContain('Gemini Helium');
+  expect(t('remote.antigravityPermissionsHint')).toContain('Antigravity');
+  expect(t('remote.antigravityUpdateRequired')).toContain('Chamber Connector');
+  expect(t('remote.antigravityCreate')).toContain('Gemini Helium');
+  expect(t('remote.antigravitySetup')).toContain('antigravity-manifest --allow-create');
+  expect(t('remote.antigravityAmbiguous')).not.toBe(t('remote.antigravityUnavailable'));
+  expect(t('remote.antigravityCreationUnknown')).not.toBe(t('remote.sessionCreated'));
+  expect(t('remote.antigravityWaiting')).not.toBe(t('remote.antigravityReady'));
+  expect(t('remote.attachmentFailed')).not.toBe(t('remote.uploadFailed'));
+});
+
 it('uses plural rules while leaving interpolated names and punctuation untouched', () => {
   const { t } = createUi('en', en);
   expect(t('components.pendingExperiences', { value: 1 })).toBe('1 experience awaiting review');

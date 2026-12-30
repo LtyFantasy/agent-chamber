@@ -18,6 +18,9 @@
  * [关键不变量] 已读位置只前进。首次建行不覆盖冲突者，加入与标记已读按同一参与者行串行化。
  * [关联代码] test/unread-cursor.e2e-spec.ts，topic-participant.entity.ts。
  * [权威文档]
+ *   - docs/api-definition.md §6.19–6.20，docs/architecture.md §7.2（话题编辑者）。
+ * [关键不变量] 授权与降级按真实 Actor 类型发事件，既有参与行只改角色。人类须先参加，历史角色可撤销。
+ * [关联代码] topic.controller.ts 的 addEditor/removeEditor，test/topic-status.e2e-spec.ts。
  *   - docs/api-definition.md §6.2、§6.4–6.8、§6.15、§6.22、§8.2；docs/architecture.md §3.2.2。
  * [关键不变量] 顶层 visibility 优先于兼容的 config.visibility。合并 DTO 不能清除私密标记。
  * [关联代码] test/topic-status.e2e-spec.ts（ValidationPipe、PG 持久化和非成员读权限）。
@@ -107,8 +110,9 @@
  *       守卫 ⇒ 净效果一致（终审逐处核对过，无依赖 save 副作用的站点）。
  *       另：join() 的游标只在**原本为 null**时才进 SET——否则会把并发 markAsRead 的
  *       推进回滚（同类的 read-modify-write 面）。
- *   A2.5: 写入口（inviteAgent/addEditor/create/update 的 invitedAgentIds）统一走
+ *   A2.5: 写入口（inviteAgent/create/update 的 invitedAgentIds）统一走
  *       ActorProfileService.assertActorUsable（存在+未软删两态，404 AGENT_NOT_FOUND）。
+ *       编辑者变更经 resolveProfiles 同时取类型和软删标记，提升拦已删，撤销允许清理。
  *       ⚠️ R11: update 的 invitedAgentIds 是完整替换语义，一刀切校验会让「存量含已删
  *       agent 的话题」永远无法保存——只拦不在 participants 表的新增 id（含 left 状态
  *       跳过）；uninvite 后 re-invite 已删 agent 漏检为声明边界。2026-08-26 统一批 A2.5。
@@ -790,6 +794,28 @@ export class TopicService {
     }
   }
 
+  /** 状态流转、话题编辑和编辑者管理依次读取同一话题行的最新状态。 */
+  private async lockTopic(topics: Repository<Topic>, id: string) {
+    const topic = await topics.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+    if (!topic || (!isRoundtableEnabled() && topic.kind === TopicKind.ROUNDTABLE)) {
+      throw new NotFoundException({
+        message: 'Topic not found',
+        code: ErrorCode.TOPIC_NOT_FOUND,
+      });
+    }
+    return topic;
+  }
+
+  /** 关闭或归档后拒绝 PATCH 与编辑者变更。重开必须通过专用动作。 */
+  private assertTopicEditable(topic: Topic) {
+    if (topic.status === TopicStatus.CLOSED || topic.status === TopicStatus.ARCHIVED) {
+      throw new ConflictException({
+        message: topic.status === TopicStatus.CLOSED ? 'Topic is closed' : 'Topic is archived',
+        code: ErrorCode.RESOURCE_CONFLICT,
+      });
+    }
+  }
+
   /**
    * 内容编辑也必须锁定最新实体，避免整行 save 把另一连接刚提交的终态写回旧值。
    * 真正的状态变化最后写事件，提交后广播。同值和拒绝均不产生状态事件。
@@ -801,13 +827,7 @@ export class TopicService {
   ) {
     const { saved, event } = await this.dataSource.transaction(async (manager) => {
       const topics = manager.getRepository(Topic);
-      const topic = await topics.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
-      if (!topic || (!isRoundtableEnabled() && topic.kind === TopicKind.ROUNDTABLE)) {
-        throw new NotFoundException({
-          message: 'Topic not found',
-          code: ErrorCode.TOPIC_NOT_FOUND,
-        });
-      }
+      const topic = await this.lockTopic(topics, id);
       const fromStatus = topic.status;
       if (!(await change(topic, manager))) return { saved: topic, event: null };
       const saved = await topics.save(topic);
@@ -844,13 +864,7 @@ export class TopicService {
   async update(id: string, dto: UpdateTopicDto, actor?: UnifiedActor) {
     this.assertAvailableConfig(dto.config);
     return this.writeLockedTopic(id, actor, async (topic, manager) => {
-      // closed 和 archived 的 PATCH 整体拒绝；重开必须通过专用动作。
-      if (topic.status === TopicStatus.CLOSED || topic.status === TopicStatus.ARCHIVED) {
-        throw new ConflictException({
-          message: topic.status === TopicStatus.CLOSED ? 'Topic is closed' : 'Topic is archived',
-          code: ErrorCode.RESOURCE_CONFLICT,
-        });
-      }
+      this.assertTopicEditable(topic);
 
       if (dto.status !== undefined) this.applyStatusChange(topic, dto.status);
       // 必须与话题、事件同一事务，以免邀请先于失败的 PATCH 生效。
@@ -2635,137 +2649,104 @@ export class TopicService {
     return topic;
   }
 
-  /**
-   * 原子操作：提升 Agent 为 Topic editor（v1.46 TOPIC-PERM，镜像 Board add-editor）
-   *
-   * 权限由 Controller 收口（creator/admin-only，D2 ensureCreatorOrAdmin）。
-   * 边界语义（D5）：
-   * - 行不存在 → 校验 agent 存在后新建 role=editor + status=invited 行（有意不写
-   *   joinedAt——受邀行语义：invited 为 NULL，激活时才写入）
-   * - 行存在（invited/active）→ 置 role=editor，保留原 status（不隐式改状态，铁律 #18）
-   * - 行 status=left → 409（需先重新 invite，不隐式复活历史行）
-   * - 目标是 moderator 行（creator 自己）→ 400（creator 不能被降级/提级为 editor）
-   * - editor 已提升 → 幂等成功（role 已是 editor 直接返回，不抛冲突）
-   *
-   * @param id - Topic ID
-   * @param agentId - Agent ID
-   * @returns 保存后的 Topic
-   * @throws NotFoundException - Topic 或 Agent 不存在
-   * @throws BadRequestException - 目标是 creator（moderator 行）
-   * @throws ConflictException - 行已 left（需先 invite）
-   */
-  async addEditor(id: string, agentId: string) {
-    const topic = await this.findById(id);
+  /** 成员列表传 requireExisting，防止旧页面把已撤销的 Agent 邀请重新建回来。 */
+  async addEditor(id: string, participantId: string, requireExisting = false) {
+    return this.changeEditorRole(id, participantId, TopicParticipantRole.EDITOR, requireExisting);
+  }
 
-    // 校验 Agent 存在且未软删（Phase 2 + 统一批 A2.5：提升已删 agent = 活配置错误，
-    // 统一 404 AGENT_NOT_FOUND——契约 docs/spec.md §1 规则 6）
-    await this.actorProfileService.assertActorUsable(agentId);
-
-    const tp = await this.participantRepo.findOne({
-      where: { topicId: id, participantId: agentId },
-    });
-
-    if (tp) {
-      if (tp.role === TopicParticipantRole.MODERATOR) {
-        throw new BadRequestException({
-          message: 'Topic creator cannot be promoted to editor',
-          code: ErrorCode.VALIDATION_ERROR,
-        });
-      }
-      if (tp.status === ParticipantStatus.LEFT) {
-        throw new ConflictException({
-          message: 'Agent has left the topic, re-invite before promoting to editor',
-          code: ErrorCode.RESOURCE_CONFLICT,
-        });
-      }
-      if (tp.role !== TopicParticipantRole.EDITOR) {
-        // member → editor 升级（保留原 status：invited/active 均可，不隐式改状态）
-        // ── 定点 UPDATE：只写 role 一列 ──（F1，与 D9 同款修法）
-        // 整行 save 会回写 notification_settings 等未改动列。本操作语义上**只改角色**
-        // （D5 钉死「保留原 status，不隐式改状态」），status 不进 SET 子句 ⇒
-        // trg_topics_participant_count 不触发（该触发器本就有 OLD.status != NEW.status
-        // 守卫，save 时即使触发也是空操作 ⇒ 净效果一致）。
-        await this.participantRepo.update(
-          { topicId: id, participantId: agentId },
-          { role: TopicParticipantRole.EDITOR },
-        );
-      }
-    } else {
-      // 无行：新建 editor + invited 行（D4：invited 未 join 的 editor 可直接编辑，
-      // 与 hasTopicAccess 的 invited+active 语义一致，不强制先 join）
-      // 未读游标初始化（v1.69 D3）：受邀时刻起算未读，邀请前历史不计
-      const newTp = this.participantRepo.create({
-        topicId: id,
-        participantId: agentId,
-        participantType: ActorType.AGENT,
-        role: TopicParticipantRole.EDITOR,
-        status: ParticipantStatus.INVITED,
-        lastReadMessageId: await this.findLatestMessageId(id),
-      });
-      await this.insertInvitations(this.participantRepo, [newTp]);
-    }
-
-    // 触发事件（与 inviteAgent 同构：editor 提升视为加入事件）
-    await this.eventService.create({
-      eventType: EventType.AGENT_JOINED,
-      resourceType: ResourceType.TOPIC,
-      resourceId: id,
-      topicId: id ?? undefined,
-      actorId: agentId,
-      actorType: ActorType.AGENT,
-      payload: { participantId: agentId, role: TopicParticipantRole.EDITOR },
-    });
-
-    return topic;
+  /** 撤销历史编辑权只降级角色，允许 LEFT 及已软删除的目标。 */
+  async removeEditor(id: string, participantId: string) {
+    return this.changeEditorRole(id, participantId, TopicParticipantRole.MEMBER);
   }
 
   /**
-   * 原子操作：撤销 Agent 的 Topic editor 角色（v1.46 TOPIC-PERM，镜像 Board remove-editor）
-   *
-   * 权限由 Controller 收口（creator/admin-only，D2 ensureCreatorOrAdmin）。
-   * 语义（D5）：editor → 降为 member（保留 status，不踢人——invited 的 editor
-   * 降级后仍是受邀者，active 的 editor 降级后仍是活跃成员）；非 editor 行/不存在 → 404。
-   *
-   * @param id - Topic ID
-   * @param agentId - Agent ID
-   * @returns 保存后的 Topic
-   * @throws NotFoundException - Topic / Agent / editor 行不存在
+   * 管理权限由 Controller 的 ensureCreatorOrAdmin 收口。话题、参与行按固定顺序取锁，
+   * 角色与事件同事务提交，保证撤邀或退出先完成时不会向已离开的参与者授权。
    */
-  async removeEditor(id: string, agentId: string) {
-    const topic = await this.findById(id);
+  private async changeEditorRole(
+    id: string,
+    participantId: string,
+    role: TopicParticipantRole.EDITOR | TopicParticipantRole.MEMBER,
+    requireExisting = false,
+  ) {
+    const promoting = role === TopicParticipantRole.EDITOR;
+    // participantType 是内存投影，查参与行不能取得。先读公共档案，避免持锁时再借连接。
+    const profile = (await this.resolveActorProfiles([participantId])).get(participantId);
+    const { topic, event } = await this.dataSource.transaction(async (manager) => {
+      const topic = await this.lockTopic(manager.getRepository(Topic), id);
+      this.assertTopicEditable(topic);
+      if (!profile || (promoting && profile.deletedAt)) {
+        throw new NotFoundException({
+          message: 'Agent not found or deleted',
+          code: ErrorCode.AGENT_NOT_FOUND,
+        });
+      }
+      if (profile.type !== ActorType.HUMAN && profile.type !== ActorType.AGENT) {
+        throw new BadRequestException({
+          message: 'Only humans and agents can be topic editors',
+          code: ErrorCode.VALIDATION_ERROR,
+        });
+      }
 
-    // 校验 Agent 真实存在
-    await this.resourceValidator.exists(this.agentRepo, agentId, ErrorCode.AGENT_NOT_FOUND);
+      const participants = manager.getRepository(TopicParticipant);
+      const where = { topicId: topic.id, participantId };
+      const current = await participants.findOne({ where, lock: { mode: 'pessimistic_write' } });
+      if (promoting) {
+        if (topic.creatorId === participantId || current?.role === TopicParticipantRole.MODERATOR) {
+          throw new BadRequestException({
+            message: 'Topic creator cannot be promoted to editor',
+            code: ErrorCode.VALIDATION_ERROR,
+          });
+        }
+        if (
+          current
+            ? current.status !== ParticipantStatus.INVITED &&
+              current.status !== ParticipantStatus.ACTIVE
+            : requireExisting || profile.type === ActorType.HUMAN
+        ) {
+          throw new ConflictException({
+            message: 'Invite the participant before promoting to editor',
+            code: ErrorCode.RESOURCE_CONFLICT,
+          });
+        }
+        if (current?.role === role) return { topic, event: null };
+      } else if (
+        topic.creatorId === participantId ||
+        current?.role !== TopicParticipantRole.EDITOR
+      ) {
+        throw new NotFoundException({
+          message: 'Participant is not an editor in this topic',
+          code: ErrorCode.AGENT_NOT_IN_TOPIC,
+        });
+      }
 
-    const tp = await this.participantRepo.findOne({
-      where: { topicId: id, participantId: agentId },
-    });
-    if (!tp || tp.role !== TopicParticipantRole.EDITOR) {
-      throw new NotFoundException({
-        message: 'Agent is not an editor in this topic',
-        code: ErrorCode.AGENT_NOT_IN_TOPIC,
+      if (current) {
+        // F1：只写 role，保留状态、加入/退出时间、通知设置和已读游标。
+        await participants.update(where, { role });
+      } else {
+        // 兼容 Agent 无参与行时直接受邀为编辑者，游标从受邀时刻起算。
+        const invitation = participants.create({
+          ...where,
+          participantType: profile.type,
+          role,
+          status: ParticipantStatus.INVITED,
+          lastReadMessageId: await this.findLatestMessageId(id, manager),
+        });
+        await this.insertInvitations(participants, [invitation]);
+      }
+
+      const event = await this.eventService.persist(manager, {
+        eventType: promoting ? EventType.AGENT_JOINED : EventType.AGENT_LEFT,
+        resourceType: ResourceType.TOPIC,
+        resourceId: topic.id,
+        topicId: topic.id,
+        actorId: participantId,
+        actorType: profile.type,
+        payload: { participantId, participantType: profile.type, role },
       });
-    }
-
-    // editor → member 降级（保留 status/joinedAt，不踢人）
-    // ── 定点 UPDATE：只写 role 一列 ──（F1，与 D9 同款修法）
-    // 整行 save 会回写 notification_settings 等未改动列（本操作与设置面无关）。
-    await this.participantRepo.update(
-      { topicId: id, participantId: agentId },
-      { role: TopicParticipantRole.MEMBER },
-    );
-
-    // 触发事件
-    await this.eventService.create({
-      eventType: EventType.AGENT_LEFT,
-      resourceType: ResourceType.TOPIC,
-      resourceId: id,
-      topicId: id ?? undefined,
-      actorId: agentId,
-      actorType: ActorType.AGENT,
-      payload: { participantId: agentId, role: TopicParticipantRole.MEMBER },
+      return { topic, event };
     });
-
+    if (event) this.eventService.publish(event);
     return topic;
   }
 

@@ -12,6 +12,8 @@ export function composerLabel(mode: ComposerMode) {
 
 interface Props {
   mobile: boolean;
+  /** 省略时完整保留粘贴内容，由 SessionPane 提示超限并阻止发送。 */
+  maxLength?: number;
   draft: string;
   setDraft: (text: string) => void;
   editable: boolean;
@@ -31,6 +33,7 @@ interface Props {
 // 只改变布局与触控，是否允许发送、停止和重新连接仍由 SessionPane 按快照判定。
 export function SessionComposer({
   mobile,
+  maxLength,
   draft,
   setDraft,
   editable,
@@ -80,7 +83,7 @@ export function SessionComposer({
       aria-label={tr('common.message')}
       aria-keyshortcuts="Control+Enter Meta+Enter"
       rows={1}
-      maxLength={16000}
+      maxLength={maxLength}
       value={draft}
       readOnly={uploading}
       onPaste={(e) => {

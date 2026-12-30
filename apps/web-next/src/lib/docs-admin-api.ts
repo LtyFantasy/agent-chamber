@@ -225,7 +225,8 @@ export interface BindingOption {
   title: string;
 }
 
-/** Binding pickers need the full readable set; pageSize=100 is the backend maximum. */
+const bindingPaths = { topic: '/topics?pageSize=100&status=all', board: '/boards?pageSize=100' };
+
 function parseBindingPage(value: unknown, subject: string): BindingOption[] {
   const raw = requireRecord(value, subject);
   if (!Array.isArray(raw.items))
@@ -245,17 +246,24 @@ function parseBindingPage(value: unknown, subject: string): BindingOption[] {
 }
 
 export async function listTopicBindings(options: RequestOptions) {
-  return parseBindingPage(
-    await get('/topics?pageSize=100&status=all', options),
-    uiText('docs.linkableTopics'),
-  );
+  return parseBindingPage(await get(bindingPaths.topic, options), uiText('docs.linkableTopics'));
 }
 
 export async function listBoardBindings(options: RequestOptions) {
-  return parseBindingPage(
-    await get('/boards?pageSize=100', options),
-    uiText('docs.linkableBoards'),
-  );
+  return parseBindingPage(await get(bindingPaths.board, options), uiText('docs.linkableBoards'));
+}
+
+/** Creating a space reads only the selected directory and page. Settings keeps its existing picker. */
+export async function listBindingPage(
+  kind: keyof typeof bindingPaths,
+  page: number,
+  options: RequestOptions,
+) {
+  const subject = uiText(kind === 'topic' ? 'docs.linkableTopics' : 'docs.linkableBoards');
+  const raw = requireRecord(await get(`${bindingPaths[kind]}&page=${page}`, options), subject);
+  if (spaceFields.count(raw, 'page') !== page)
+    throw spaceFields.invalid(uiText('boards.pageMismatch'));
+  return { items: parseBindingPage(raw, subject), hasNext: spaceFields.boolean(raw, 'hasNext') };
 }
 
 /* ── Categories ───────────────────────────────────────────────── */
@@ -294,61 +302,6 @@ export async function deleteDocCategory(categoryId: string, options: RequestOpti
 }
 
 /* ── Members ──────────────────────────────────────────────────── */
-
-export interface MemberCandidate {
-  id: string;
-  name: string;
-}
-
-/** Agent-only directory page used by the invite picker (humans cannot be invited to DocSpaces). */
-export async function listAgentCandidates(q: string, page: number, options: RequestOptions) {
-  const params = new URLSearchParams({ page: String(page), pageSize: '12' });
-  if (q.trim()) params.set('q', q.trim());
-  const raw = requireRecord(
-    await get(`/agents/directory?${params}`, options),
-    uiText('docs.candidateAgents'),
-  );
-  if (!Array.isArray(raw.items)) throw memberFields.invalid(uiText('common.invalidItems'));
-  return {
-    hasNext: memberFields.boolean(raw, 'hasNext'),
-    items: raw.items.map((item, index) => {
-      const record = requireRecord(item, uiText('docs.candidateAgents'), `items[${index}]`);
-      return {
-        id: memberFields.string(record, 'id', `items[${index}].id`),
-        name: memberFields.string(record, 'name', `items[${index}].name`),
-      };
-    }),
-  };
-}
-
-async function memberAction(
-  spaceId: string,
-  action: string,
-  actorId: string,
-  options: RequestOptions,
-) {
-  await httpRequest({
-    method: 'POST',
-    path: `/doc-spaces/${requireSpaceId(spaceId)}/${action}`,
-    body: { agentId: actorId },
-    accessToken: options.token,
-    signal: options.signal,
-  });
-}
-
-/** Invite = create a member row; add-editor also upgrades an existing member to editor. */
-export const inviteSpaceAgent = (spaceId: string, agentId: string, options: RequestOptions) =>
-  memberAction(spaceId, 'invite-agent', agentId, options);
-
-export const removeSpaceMember = (spaceId: string, actorId: string, options: RequestOptions) =>
-  memberAction(spaceId, 'uninvite-agent', actorId, options);
-
-export const promoteSpaceEditor = (spaceId: string, agentId: string, options: RequestOptions) =>
-  memberAction(spaceId, 'add-editor', agentId, options);
-
-/** Server semantics: demote editor → member, never delete the row. */
-export const demoteSpaceEditor = (spaceId: string, actorId: string, options: RequestOptions) =>
-  memberAction(spaceId, 'remove-editor', actorId, options);
 
 export async function transferSpaceCreator(
   spaceId: string,

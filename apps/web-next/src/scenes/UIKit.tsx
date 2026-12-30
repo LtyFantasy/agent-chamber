@@ -27,7 +27,7 @@ const IDENTITIES = [
   { id: 'specimen-agent-b', name: 'Forge', kind: 'agent' },
 ] as const;
 const STATUSES = ['online', 'busy', 'idle', 'offline', 'healthy', 'degraded', 'down'] as const;
-const ICON_ACTIONS = ['search', 'settings', 'edit', 'pin', 'filter', 'history', 'terminal', 'paperclip', 'thumb-up', 'thumb-down'] as const;
+const ICON_ACTIONS = ['search', 'settings', 'edit', 'pin', 'filter', 'history', 'terminal', 'paperclip', 'thumb-up', 'thumb-down', 'circleAlert'] as const;
 
 function Block({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
   return <Panel title={title} className={className} bodyClass="p-5 sm:p-6">{children}</Panel>;

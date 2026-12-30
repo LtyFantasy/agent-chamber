@@ -14,6 +14,8 @@ import {
   AgentStatus,
   ErrorCode,
   EventType,
+  ParticipantStatus,
+  TopicParticipantRole,
   TopicStatus,
   TopicKind,
   UserRole,
@@ -38,6 +40,7 @@ describeDb('Topic status and events — real PG', () => {
   const emit = jest.fn();
   const actor = { id: randomUUID(), type: ActorType.HUMAN };
   const invitee = { id: randomUUID(), type: ActorType.AGENT };
+  const human = { id: randomUUID(), type: ActorType.HUMAN };
   const created: string[] = [];
   let id: string;
 
@@ -51,7 +54,7 @@ describeDb('Topic status and events — real PG', () => {
     });
     await ds.initialize();
     await ds.getRepository(entities.Actor).insert(
-      [actor, invitee].map((item) => ({
+      [actor, invitee, human].map((item) => ({
         ...item,
         displayName: 'status-' + item.id,
         status: AgentStatus.ACTIVE,
@@ -119,7 +122,7 @@ describeDb('Topic status and events — real PG', () => {
       await ds.getRepository(entities.TopicParticipant).delete({ topicId });
       await ds.getRepository(entities.Topic).delete(topicId);
     }
-    await ds.getRepository(entities.Actor).delete([actor.id, invitee.id]);
+    await ds.getRepository(entities.Actor).delete([actor.id, invitee.id, human.id]);
     await ds.destroy();
   }, 30000);
 
@@ -142,6 +145,154 @@ describeDb('Topic status and events — real PG', () => {
     expect(await state()).toEqual([1, 1, 1, 1]);
     expect(emit).toHaveBeenCalledTimes(1);
     await messages.delete({ topicId: id });
+  });
+
+  describe('editor role, membership and events', () => {
+    it('revokes human write access without removing membership or restoring it on re-invite', async () => {
+      const participants = ds.getRepository(entities.TopicParticipant);
+      const where = { topicId: id, participantId: human.id };
+      const current = () => participants.findOneByOrFail(where);
+      const topic = await topics.update(id, { visibility: Visibility.PRIVATE }, actor);
+      const canEdit = () => policy.can(human, topic, 'write');
+      await expect(topics.addEditor(id, human.id)).rejects.toMatchObject({ status: 409 });
+      expect(await participants.countBy(where)).toBe(0);
+
+      await topics.join(id, human.id, human.type, actor.id);
+      // Seed non-default values so a role change that resets the row is observable.
+      const seeded = await current();
+      seeded.notificationSettings = { mute: true, mentions_only: false };
+      seeded.lastReadMessageId = randomUUID();
+      await participants.save(seeded);
+      const original = await current();
+      expect(await canEdit()).toBe(false);
+      await topics.addEditor(id, human.id, true);
+      expect(await current()).toEqual({ ...original, role: TopicParticipantRole.EDITOR });
+      expect(await canEdit()).toBe(true);
+      expect(await policy.can(human, topic, 'delete')).toBe(false);
+      await topics.addEditor(id, human.id);
+      await topics.removeEditor(id, human.id);
+      expect(await current()).toEqual(original);
+      expect(await canEdit()).toBe(false);
+      expect(await topics.hasTopicAccess(id, human.id)).toBe(true);
+      await expect(topics.removeEditor(id, human.id)).rejects.toMatchObject({
+        status: 404,
+        response: { code: ErrorCode.AGENT_NOT_IN_TOPIC },
+      });
+      const history = await ds.getRepository(Event).find({
+        where: { topicId: id },
+        order: { cursor: 'ASC' },
+      });
+      expect(history.filter((row) => row.payload.role)).toMatchObject([
+        {
+          actorId: human.id,
+          eventType: EventType.AGENT_JOINED,
+          payload: {
+            participantId: human.id,
+            participantType: human.type,
+            role: TopicParticipantRole.EDITOR,
+          },
+        },
+        {
+          actorId: human.id,
+          eventType: EventType.AGENT_LEFT,
+          payload: {
+            participantId: human.id,
+            participantType: human.type,
+            role: TopicParticipantRole.MEMBER,
+          },
+        },
+      ]);
+
+      await topics.removeParticipant(id, actor.id, human.id);
+      await topics.join(id, human.id, human.type, actor.id);
+      expect(await current()).toMatchObject({
+        status: ParticipantStatus.ACTIVE,
+        role: TopicParticipantRole.MEMBER,
+      });
+      expect(await canEdit()).toBe(false);
+    });
+
+    it('can demote a former human editor even after soft deletion, without changing the LEFT row', async () => {
+      const actors = ds.getRepository(entities.Actor);
+      const participants = ds.getRepository(entities.TopicParticipant);
+      const where = { topicId: id, participantId: human.id };
+      await topics.join(id, human.id, human.type, actor.id);
+      await topics.addEditor(id, human.id);
+      await topics.removeParticipant(id, actor.id, human.id);
+      const former = await participants.findOneByOrFail(where);
+      expect(former).toMatchObject({
+        status: ParticipantStatus.LEFT,
+        role: TopicParticipantRole.EDITOR,
+      });
+      await expect(topics.addEditor(id, human.id)).rejects.toMatchObject({ status: 409 });
+      await actors.softDelete(human.id);
+      try {
+        await expect(topics.addEditor(id, human.id)).rejects.toMatchObject({
+          status: 404,
+          response: { code: ErrorCode.AGENT_NOT_FOUND },
+        });
+        await topics.removeEditor(id, human.id);
+        expect(await participants.findOneByOrFail(where)).toEqual({
+          ...former,
+          role: TopicParticipantRole.MEMBER,
+        });
+      } finally {
+        await actors.restore(human.id);
+      }
+    });
+
+    it('preserves the Agent invitation cursor and rolls back a demotion if event persistence fails', async () => {
+      const participants = ds.getRepository(entities.TopicParticipant);
+      const where = { topicId: id, participantId: invitee.id };
+      const current = () => participants.findOneByOrFail(where);
+      const topic = await topics.findById(id);
+      const message = await topics.sendMessage(id, actor.id, actor.type, {
+        content: 'before invitation',
+      });
+      try {
+        await topics.addEditor(id, invitee.id);
+        const invited = await current();
+        expect(invited).toMatchObject({
+          role: TopicParticipantRole.EDITOR,
+          status: ParticipantStatus.INVITED,
+          lastReadMessageId: message.id,
+          joinedAt: null,
+        });
+        expect(await policy.can(invitee, topic, 'write')).toBe(true);
+        const failure = jest
+          .spyOn(events, 'persist')
+          .mockRejectedValueOnce(new Error('event unavailable'));
+        emit.mockClear();
+        try {
+          await expect(topics.removeEditor(id, invitee.id)).rejects.toThrow('event unavailable');
+        } finally {
+          failure.mockRestore();
+        }
+        expect(await current()).toEqual(invited);
+        expect(emit).not.toHaveBeenCalled();
+        await topics.removeEditor(id, invitee.id);
+        expect(await current()).toEqual({ ...invited, role: TopicParticipantRole.MEMBER });
+        expect(await policy.can(invitee, topic, 'write')).toBe(false);
+        await topics.addEditor(id, invitee.id, true);
+        expect(await current()).toEqual(invited);
+        expect(emit).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            actorId: invitee.id,
+            type: EventType.AGENT_JOINED,
+            payload: {
+              participantId: invitee.id,
+              participantType: invitee.type,
+              role: TopicParticipantRole.EDITOR,
+            },
+          }),
+        );
+        await participants.delete(where);
+        await expect(topics.addEditor(id, invitee.id, true)).rejects.toMatchObject({ status: 409 });
+        expect(await participants.countBy(where)).toBe(0);
+      } finally {
+        await ds.getRepository(entities.Message).delete({ topicId: id });
+      }
+    });
   });
 
   // Passing object literals directly to the service misses own undefined fields

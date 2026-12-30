@@ -14,6 +14,7 @@ import {
   AgentStatus,
   DocSpaceMemberRole,
   ErrorCode,
+  SYSTEM_ACTOR_ID,
   UserRole,
   Visibility,
   DOC_SPACE_DESCRIPTION_MAX_LENGTH,
@@ -208,6 +209,128 @@ describeDb('DocSpace description HTTP + PG', () => {
     } finally {
       await app?.close();
     }
+  });
+
+  it('人类普通成员不能管理空间，撤销编辑权后仍可读，移除后失去私密访问', async () => {
+    const actor = await addActor(ActorType.HUMAN);
+    const human = await db.getRepository(User).save({
+      id: actor.id,
+      username: actor.id,
+      email: actor.id + '@example.com',
+      passwordHash: 'x',
+      authProvider: 'local',
+      role: UserRole.EDITOR,
+      preferences: {},
+    });
+    const jwt = app.get(JwtService).sign({ sub: human.id, email: human.email, role: human.role });
+    const reader = request.agent(app.getHttpServer()).set('Authorization', 'Bearer ' + jwt);
+    const manager = request.agent(app.getHttpServer()).set('X-API-Key', creator.key);
+    const target = { agentId: human.id };
+    const membership = () =>
+      db.getRepository(DocSpaceMember).findOneBy({ spaceId: space.id, actorId: human.id });
+
+    await reader.get(endpoint()).expect(404);
+    await reader.patch(endpoint()).send({ name: 'denied' }).expect(403);
+    await manager
+      .post(endpoint() + '/invite-agent')
+      .send(target)
+      .expect(201);
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entityId: human.id,
+        actorId: creator.id,
+        newData: { spaceId: space.id, actorId: human.id },
+      }),
+    );
+    const detail = await reader.get(endpoint()).expect(200);
+    expect(detail.body.data.members).toContainEqual(
+      expect.objectContaining({
+        actorId: human.id,
+        actorType: ActorType.HUMAN,
+        role: DocSpaceMemberRole.MEMBER,
+      }),
+    );
+    audit.mockClear();
+    await reader.patch(endpoint()).send({ name: 'denied' }).expect(403);
+    await reader.patch(endpoint()).send({ visibility: Visibility.OPEN }).expect(403);
+    await reader.delete(endpoint()).expect(403);
+    for (const action of ['invite-agent', 'uninvite-agent', 'add-editor', 'remove-editor']) {
+      await reader
+        .post(endpoint() + '/' + action)
+        .send(target)
+        .expect(403);
+    }
+    expect(audit).not.toHaveBeenCalled();
+    expect((await membership())?.role).toBe(DocSpaceMemberRole.MEMBER);
+    const unchanged = await reader.get(endpoint()).expect(200);
+    expect(unchanged.body.data).toMatchObject({ name: space.name, visibility: Visibility.PRIVATE });
+
+    await manager
+      .post(endpoint() + '/add-editor')
+      .send(target)
+      .expect(201);
+    await reader.patch(endpoint()).send({ name: 'edited' }).expect(200);
+    await reader.patch(endpoint()).send({ visibility: Visibility.OPEN }).expect(403);
+    await reader
+      .post(endpoint() + '/add-editor')
+      .send({ agentId: member.id })
+      .expect(403);
+    await reader.delete(endpoint()).expect(403);
+    await manager
+      .post(endpoint() + '/remove-editor')
+      .send(target)
+      .expect(201);
+    expect((await membership())?.role).toBe(DocSpaceMemberRole.MEMBER);
+    await reader.get(endpoint()).expect(200);
+    await reader.patch(endpoint()).send({ name: 'denied' }).expect(403);
+    await manager
+      .post(endpoint() + '/uninvite-agent')
+      .send(target)
+      .expect(201);
+    expect(await membership()).toBeNull();
+    await reader.get(endpoint()).expect(404);
+  }, 30000);
+
+  it('软删的人类可降级、移除，不可重新授权', async () => {
+    const human = await addActor(ActorType.HUMAN);
+    const manager = request.agent(app.getHttpServer()).set('X-API-Key', creator.key);
+    const target = { agentId: human.id };
+    await manager
+      .post(endpoint() + '/add-editor')
+      .send(target)
+      .expect(201);
+    await db.getRepository(Actor).softDelete(human.id);
+    await manager
+      .post(endpoint() + '/remove-editor')
+      .send(target)
+      .expect(201);
+    await manager
+      .post(endpoint() + '/add-editor')
+      .send(target)
+      .expect(404);
+    await manager
+      .post(endpoint() + '/uninvite-agent')
+      .send(target)
+      .expect(201);
+    await manager
+      .post(endpoint() + '/invite-agent')
+      .send(target)
+      .expect(404);
+  });
+
+  it('拒绝向系统身份授予空间成员或编辑权限', async () => {
+    const manager = request.agent(app.getHttpServer()).set('X-API-Key', creator.key);
+    await manager
+      .post(API_PREFIX + '/doc-spaces')
+      .send({ name: 'invalid', invitedAgentIds: [SYSTEM_ACTOR_ID] })
+      .expect(400);
+    for (const action of ['invite-agent', 'add-editor']) {
+      await manager
+        .post(endpoint() + '/' + action)
+        .send({ agentId: SYSTEM_ACTOR_ID })
+        .expect(400);
+    }
+    expect(audit).not.toHaveBeenCalled();
   });
 
   it('returns the same hash across projections, supports clear and owner-proxy JWT writes', async () => {

@@ -1,4 +1,4 @@
-//! AGENT-CODE-HOOK | Remote Harness §12.22, §12.24, §12.27.
+//! AGENT-CODE-HOOK | Remote Harness §12.22, §12.24, §12.27, §12.45.
 //! This process owns one device lease. Native sessions, Desktop Bridge and
 //! installed manager have independent lifetimes. Never kill a native client.
 use crate::{
@@ -48,6 +48,14 @@ fn clients(ctx: Context) -> Vec<crate::cloud::Family> {
     }
     if ctx.enabled("deepseek-harness") {
         list.push(crate::dsh::new(ctx.clone()))
+    }
+    #[cfg(any(
+        windows,
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
+    if ctx.enabled("antigravity") {
+        list.push(crate::antigravity::new(ctx.clone()))
     }
     if ctx.enabled("claude-code") {
         list.push(crate::claude::new(ctx))

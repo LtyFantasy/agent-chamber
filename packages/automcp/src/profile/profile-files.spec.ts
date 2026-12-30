@@ -60,6 +60,7 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
     '^get_agent_presence$',
     '^list_agent_sessions$',
     '^list_remote_sessions$',
+    '^get_device_status$',
     '^get_agent_activity$',
     '^get_session_activity$',
     '^get_session_messages$',
@@ -245,7 +246,7 @@ describe('mcp-profiles (agent.json / full.json 防回归)', () => {
     it('should keep the fixed include count for this distribution', async () => {
       const include = await loadInclude('agent');
 
-      expect(include).toHaveLength(memoryFeatureEnabled ? 44 : 25);
+      expect(include).toHaveLength(memoryFeatureEnabled ? 45 : 26);
     });
 
     it('should match the fixed include snapshot for this distribution (逐字防回归)', async () => {

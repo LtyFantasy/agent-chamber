@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 设备连续事件、会话投影、历史翻页和清除。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§3.5–3.6、§5、§6、§12.4、§12.18、§12.29、§12.31、§12.34、§12.38
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§3.5–3.6、§5、§6、§12.4、§12.18、§12.29、§12.31、§12.34、§12.38、§12.45、§12.46、§12.48
  * [关键不变量] 锁定端点后在同一事务更新水位与投影；不得把重复或迟到事件写回清除墓碑。
  *   原生终态按会话、实例、轮次独立保存；空闲、命令回执或消息状态均不推断终态。
  *   §12.31 Goal 只在当前连接的单会话详情内可见，列表和旧客户端不携带目标内容。
@@ -48,6 +48,8 @@ function sessionSelect(detail: boolean, recovery = false) {
  s.runtime_id AS "runtimeId", s.title, s.phase, s.turn_id AS "turnId", ${capabilities} AS capabilities,
  s.lease_id AS "leaseId", s.incomplete, s.updated_at AS "updatedAt",
  s.archived_workspace AS "archivedWorkspace",
+ EXISTS (SELECT FROM jsonb_array_elements(e.workspaces) w WHERE w->>'harness'='antigravity'
+   AND w->>'installationId'=s.installation_id AND w->>'workspaceId'=s.workspace_id) AS antigravity,
  (s.lease_id=e.lease_id AND e.last_seen_at>clock_timestamp()-interval '60 seconds') IS TRUE AS current,
  COALESCE((SELECT jsonb_agg(a.request ORDER BY a.id) FROM remote_approvals a
    WHERE a.session_id=s.id AND a.closed_at IS NULL AND a.command_id IS NULL), '[]'::jsonb) AS approvals
@@ -64,16 +66,18 @@ const DIRECTORY_WITH_HISTORY = sessionSelect(false, true);
 type SessionRow = Omit<RemoteSession, 'updatedAt'> & {
   updatedAt: Date;
   current: boolean;
+  antigravity: boolean;
   leaseId: string;
 };
 
 /** Keep history available across restarts. Only the worker that observed the
  * current native process can advertise an inbox, resume or permission prompt. */
 function visibleSession(
-  { current, updatedAt, leaseId, archivedWorkspace, ...row }: SessionRow,
+  { current, updatedAt, leaseId, archivedWorkspace, antigravity, ...row }: SessionRow,
   offline: boolean,
   sessionTools: boolean,
   signals: RemoteSignals,
+  desktopInput: boolean,
 ): RemoteSession {
   // Archived rows are visible only to the human. Never expose old approvals,
   // live controls, attachment fetches or a native history continuation.
@@ -98,6 +102,19 @@ function visibleSession(
     row.capabilities = { ...row.capabilities };
     delete row.capabilities.native;
   }
+  // A cached RH-62 browser knows about this project but only understands history.
+  if (current && antigravity && !desktopInput && !row.capabilities.offline) {
+    row.phase = 'unloaded';
+    row.capabilities = {
+      offline: 'history',
+      send: false,
+      busySend: 'none',
+      stop: false,
+      approve: false,
+      resume: false,
+      historyPage: row.capabilities.historyPage,
+    };
+  }
   const view = { ...row, updatedAt: updatedAt.toISOString() };
   if (current) {
     if (offline || !row.capabilities.offline) return view;
@@ -111,7 +128,7 @@ function visibleSession(
     }
     return { ...view, capabilities };
   }
-  if (!row.capabilities.claude && !row.capabilities.offline) return view;
+  if (!antigravity && !row.capabilities.claude && !row.capabilities.offline) return view;
   return {
     ...view,
     phase: 'unknown',
@@ -136,6 +153,31 @@ const COMPACTION_RESULT = { completed: 'applied', failed: 'rejected', unknown: '
 // Match the predicate of idx_remote_turns_outcomes for the bounded tail lookup.
 const TERMINAL = "phase IN ('completed','failed','interrupted')";
 
+// Remote Harness §12.46, §12.48. An opened Desktop history has no exposed native turn.
+// Keep older leases read-only. Even an opted-in device cannot advertise approvals or tools.
+function desktopProjection(lease: Lease, { session: s, turnOutcomes }: SessionUpdate) {
+  const c = s.capabilities;
+  if (!lease.antigravity || c.resume) return false;
+  if (c.offline) return true;
+  return (
+    !!lease.antigravityInput &&
+    s.turnId === null &&
+    !s.approvals.length &&
+    !s.activity &&
+    !turnOutcomes?.length &&
+    !s.incomplete &&
+    ((s.phase === 'idle' && c.send) || (s.phase === 'unknown' && !c.send)) &&
+    c.busySend === 'none' &&
+    !c.stop &&
+    !c.approve &&
+    !c.access &&
+    !c.native &&
+    !c.controls &&
+    c.media?.files === true &&
+    (lease.antigravityMedia === true || (!c.media.images && !c.media.fetch))
+  );
+}
+
 export function advertised(
   workspaces: RemoteWorkspace[],
   target: { installationId: string; workspaceId: string },
@@ -159,12 +201,15 @@ export class RemoteSessionsService {
     offline = true,
     sessionTools = false,
     recovery = false,
+    desktopInput = false,
   ): Promise<RemoteSession[]> {
     const directory = recovery ? DIRECTORY_WITH_HISTORY : DIRECTORY_SELECT;
     const rows = await this.store.transaction((tx) =>
       tx.rows<SessionRow>(directory + ' ORDER BY s.updated_at DESC,s.id DESC', [ownerId]),
     );
-    return rows.map((row) => visibleSession(row, offline, sessionTools, this.signals));
+    return rows.map((row) =>
+      visibleSession(row, offline, sessionTools, this.signals, desktopInput),
+    );
   }
 
   async snapshot(
@@ -174,6 +219,7 @@ export class RemoteSessionsService {
     offline = true,
     sessionTools = false,
     recovery = false,
+    desktopInput = false,
   ): Promise<RemoteSnapshot> {
     return this.store.transaction(async (tx) => {
       // Keep messages and the visible projection at one committed point, including concurrent clear/revoke.
@@ -218,7 +264,7 @@ export class RemoteSessionsService {
           cursor ? 0 : PAGE_SIZE,
         ],
       );
-      const view = visibleSession(session, offline, sessionTools, this.signals);
+      const view = visibleSession(session, offline, sessionTools, this.signals, desktopInput);
       return {
         session: view,
         nextCursor: page.length > PAGE_SIZE ? page[PAGE_SIZE - 1].id : null,
@@ -266,12 +312,23 @@ export class RemoteSessionsService {
         (workspace.harness === 'claude-code') !== !!update?.session.capabilities.claude
       )
         throw new ConflictException('Session client changed');
+      if (workspace?.harness === 'antigravity' && (!update || !desktopProjection(lease, update)))
+        throw new ConflictException('Unsupported Antigravity capabilities');
       const nativeBlocks =
         !!workspace && ['deepseek-harness', 'kimi-desktop', 'kimi-web'].includes(workspace.harness);
       if (workspace && !nativeBlocks && update?.messages.some((m) => m.reasoningRanges))
         throw new ConflictException('Unexpected native reasoning');
       const id =
-        update && workspace ? await this.project(tx, lease, update, seq, nativeBlocks) : undefined;
+        update && workspace
+          ? await this.project(
+              tx,
+              lease,
+              update,
+              seq,
+              nativeBlocks,
+              workspace.harness === 'antigravity',
+            )
+          : undefined;
       const compaction = update?.session.capabilities.controls?.compaction;
       let result;
       if (id && update && compaction && compaction.status !== 'running') {
@@ -333,6 +390,7 @@ export class RemoteSessionsService {
     update: SessionUpdate,
     seq: number,
     nativeBlocks: boolean,
+    antigravity: boolean,
   ): Promise<string | undefined> {
     const { session: s, messages } = update;
     // The endpoint lock serializes updates and clear. Read the old owner of the active
@@ -363,6 +421,8 @@ export class RemoteSessionsService {
         lease.leaseId,
       ],
     );
+    // Ignore stale targets (including cleared rows) without stalling unrelated frames on the same device.
+    if (antigravity && prior && prior.workspaceId !== s.workspaceId) return;
     // A delayed active snapshot cannot reopen a finished turn, including its approvals.
     if (prior?.stale) return;
     // Keep the browser projection scoped as tightly as the receipt. An old running frame
@@ -412,6 +472,15 @@ export class RemoteSessionsService {
     );
     if (!row) return;
     const id = row.id;
+    // RH-62. A verified replacement history starts a new read-only projection.
+    // A catalog alone cannot evict the last readable copy while the device is away.
+    if (
+      antigravity &&
+      prior &&
+      s.capabilities.offline === 'history' &&
+      prior.runtimeId !== s.runtimeId
+    )
+      await tx.rows('DELETE FROM remote_messages WHERE session_id=$1', [id]);
     if (prior && prior.workspaceId !== s.workspaceId)
       await tx.rows('DELETE FROM remote_session_bindings WHERE session_id=$1', [id]);
     // A session state transition closes the previous active turn without inferring native success.

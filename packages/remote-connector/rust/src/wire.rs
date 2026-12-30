@@ -122,6 +122,7 @@ pub(crate) fn idle_wake_action(a: &Value) -> bool {
         && a["mode"] == "auto"
         && a.get("expectedTurnId").is_some_and(Value::is_null)
         && a.get("confirmUnknownAccess").is_none()
+        && a.get("antigravityAccess").is_none()
         && a.get("attachments").is_none()
 }
 
@@ -130,6 +131,11 @@ fn command(c: &Value) -> bool {
     if (a["kind"] == "create") != c["target"].is_null()
         || (!a["historyPage"].is_null() && a["resume"] == true)
         || (c["idleWake"] == true && !idle_wake_action(a))
+        || (a.get("antigravityAccess").is_some()
+            && (a.get("confirmUnknownAccess").is_some()
+                || a["mode"] != "auto"
+                || !a["expectedTurnId"].is_null()
+                || c.get("notification").is_some()))
     {
         return false;
     }

@@ -3,7 +3,7 @@
  * AGENT-CODE-HOOK | 修改本文件前必读
  * =============================================================================
  * [功能概念] Web Next 看板工作区。
- * [代码职责] 读取服务端看板配置、里程碑、物理列中的任务及全板筛选结果。
+ * [代码职责] 读取服务端看板配置、创建者和成员角色、里程碑、物理列中的任务及全板筛选结果。
  * [权威文档] DocSpace Agent Chamber / docs/frontend/frontend-architecture.md — Web Next Boards：看板目录与任务阅读。
  * [关键不变量] Board 先通过读取权限。物理列与任务状态独立，搜索覆盖看板内尚未加载的任务。
  * [关联代码] scenes/boards/BoardScene.tsx、BoardTaskFeed.tsx。
@@ -16,6 +16,8 @@
  */
 import { uiText } from '../i18n/format';
 import {
+  BoardMemberRole,
+  Visibility,
   TaskStatus,
   type BoardDetail,
   type BoardListSummary,
@@ -33,10 +35,17 @@ type BoardColumn = Pick<
 >;
 type WorkspaceMember = Pick<BoardMember, 'id' | 'name' | 'avatarUrl' | 'deletedAt'> & {
   type: string;
+  /** Missing or unrecognized roles never confer write permission. */
+  role?: BoardMemberRole;
 };
 
 /** Board detail supplies the configured lists, completion totals, labels and identities in one read. */
-export type BoardWorkspace = Pick<BoardDetail, 'id' | 'name' | 'description' | 'taskLabels'> & {
+export type BoardWorkspace = Pick<
+  BoardDetail,
+  'id' | 'name' | 'description' | 'taskLabels' | 'creatorId' | 'creatorType' | 'visibility'
+> & {
+  /** Older responses without the optimistic lock remain readable but cannot replace the description. */
+  descriptionHash?: string;
   taskCount: number;
   completedTaskCount: number;
   lists: BoardColumn[];
@@ -130,13 +139,15 @@ function parseBoard(value: unknown, boardId: string): BoardWorkspace {
 
   const memberValues = raw.members ?? [];
   if (!Array.isArray(memberValues)) throw boardFields.invalid(uiText('boards.invalidMembers'));
-  const members = memberValues.map((value, index) => {
+  const members = memberValues.map((value, index): WorkspaceMember => {
     const path = `members[${index}]`;
     const member = requireRecord(value, uiText('common.board'), path);
+    const role = boardFields.nullableString(member, 'role', `${path}.role`);
     return {
       id: boardFields.string(member, 'id', `${path}.id`),
       name: boardFields.string(member, 'name', `${path}.name`),
       type: boardFields.string(member, 'type', `${path}.type`),
+      role: role === BoardMemberRole.EDITOR || role === BoardMemberRole.MEMBER ? role : undefined,
       avatarUrl: resolveApiAssetUrl(
         boardFields.nullableString(member, 'avatarUrl', `${path}.avatarUrl`),
       ),
@@ -146,8 +157,18 @@ function parseBoard(value: unknown, boardId: string): BoardWorkspace {
 
   return {
     id: boardId,
+    creatorId: boardFields.nullableString(raw, 'creatorId') ?? undefined,
+    creatorType:
+      raw.creatorType === 'human' || raw.creatorType === 'agent' || raw.creatorType === 'system'
+        ? raw.creatorType
+        : undefined,
     name: boardFields.string(raw, 'name'),
     description: boardFields.nullableString(raw, 'description'),
+    descriptionHash: boardFields.nullableString(raw, 'descriptionHash') ?? undefined,
+    visibility:
+      raw.visibility === Visibility.OPEN || raw.visibility === Visibility.PRIVATE
+        ? raw.visibility
+        : undefined,
     taskLabels: parseLabels(raw.taskLabels, boardFields, 'taskLabels'),
     taskCount,
     completedTaskCount,

@@ -7,8 +7,7 @@ import { basename } from 'node:path';
 import {
   deviceFrameSchema,
   discoveryAllows,
-  discoveryHarnesses,
-  type DiscoveryHarness,
+  interactiveHarnesses as discoveryHarnesses,
   type DiscoveryPolicy,
   type RemoteWorkspace,
 } from '@agent-chamber/remote-protocol';
@@ -16,6 +15,8 @@ import type { Journal } from './journal';
 import { allows, directory, kimiProfile, type WorkspaceGrant } from './pairing';
 
 export type Scope = Pick<RemoteWorkspace, 'installationId' | 'workspaceId'>;
+// 旧版 Node 对照实现只注册五种可交互客户端。Antigravity 只由 Rust 适配。
+type DiscoveryHarness = (typeof discoveryHarnesses)[number];
 type Kimi = Extract<DiscoveryHarness, 'kimi-desktop' | 'kimi-web'>;
 export type ResolveProject = (path: unknown) => WorkspaceGrant | undefined;
 

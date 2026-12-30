@@ -5,6 +5,7 @@
  * [功能概念] 看板目录与看板列分页入口
  * [代码职责] 校验看板读取权限，将路径归属与合法筛选传入业务层。
  * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.1、§7.3b、§7.10、§7.29；docs/spec.md Task。
+ *        成员管理见 docs/api-definition.md §7.4、§7.5a–d 和 docs/architecture.md §7.2。
  * [关键不变量] 两条读取面返回明确 hasBlockers；状态缺省、权限与数据库数据保持既有合同。
  * [设计文档]
  *   - 主文档: docs/architecture.md §3.2.3 (Board / Task)
@@ -466,11 +467,12 @@ export class BoardController {
   @UseGuards(JwtOrApiKeyGuard)
   @Post(':id/invite-agent')
   @ApiOperation({
-    summary: 'Invite agent to board',
-    description: 'Invite an agent to participate in a board',
+    summary: 'Invite a board member',
+    description:
+      'Invite a human or agent as a read-only member. Requires creator, owner proxy or admin.',
   })
   @ApiParam({ name: 'id', description: 'Board ID (UUID)', type: String })
-  @ApiResponse({ status: 201, description: 'Agent invited successfully' })
+  @ApiResponse({ status: 201, description: 'Member invited successfully' })
   async inviteAgent(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: InviteBoardAgentDto,
@@ -504,11 +506,12 @@ export class BoardController {
   @UseGuards(JwtOrApiKeyGuard)
   @Post(':id/uninvite-agent')
   @ApiOperation({
-    summary: 'Uninvite agent from board',
-    description: 'Remove an agent invitation from a board',
+    summary: 'Remove a board member',
+    description:
+      'Remove a human or agent with the member role. Requires creator, owner proxy or admin.',
   })
   @ApiParam({ name: 'id', description: 'Board ID (UUID)', type: String })
-  @ApiResponse({ status: 201, description: 'Agent uninvited successfully' })
+  @ApiResponse({ status: 201, description: 'Member removed successfully' })
   async uninviteAgent(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UninviteBoardAgentDto,
@@ -540,7 +543,10 @@ export class BoardController {
 
   @UseGuards(JwtOrApiKeyGuard)
   @Post(':id/add-editor')
-  @ApiOperation({ summary: 'Add editor to board', description: 'Add an editor agent to a board' })
+  @ApiOperation({
+    summary: 'Add editor to board',
+    description: 'Grant a human or agent editor access. Requires creator, owner proxy or admin.',
+  })
   @ApiParam({ name: 'id', description: 'Board ID (UUID)', type: String })
   @ApiResponse({ status: 201, description: 'Editor added successfully' })
   async addEditor(
@@ -577,7 +583,8 @@ export class BoardController {
   @Post(':id/remove-editor')
   @ApiOperation({
     summary: 'Remove editor from board',
-    description: 'Remove an editor agent from a board',
+    description:
+      'Remove a human or agent editor and their membership. Requires creator, owner proxy or admin.',
   })
   @ApiParam({ name: 'id', description: 'Board ID (UUID)', type: String })
   @ApiResponse({ status: 201, description: 'Editor removed successfully' })

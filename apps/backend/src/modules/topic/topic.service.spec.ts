@@ -30,6 +30,7 @@ import { Attachment } from '../../database/entities/attachment.entity';
 import {
   TopicStatus,
   ActorType,
+  EventType,
   MessageType,
   UserRole,
   ErrorCode,
@@ -4545,7 +4546,104 @@ describe('TopicService', () => {
 
   // ─── addEditor / removeEditor（v1.46 TOPIC-PERM：D5 边界语义） ───
 
+  describe('编辑者身份与状态边界', () => {
+    it.each([ParticipantStatus.INVITED, ParticipantStatus.ACTIVE])(
+      '人类 %s 可提升与撤销：忽略参与行的内存类型，按 Actor 档案记录目标',
+      async (status) => {
+        mockTopicRepo.findOne.mockResolvedValue(createMockTopic());
+        const participantId = 'user-2';
+        const row = createMockParticipant({
+          participantId,
+          status,
+          participantType: ActorType.AGENT,
+        });
+        mockParticipantRepo.findOne.mockResolvedValue(row);
+
+        await service.addEditor('topic-1', participantId, true);
+        row.role = TopicParticipantRole.EDITOR;
+        await service.removeEditor('topic-1', participantId);
+        expect(events.persist.mock.calls.map(([, dto]) => dto)).toEqual([
+          expect.objectContaining({
+            eventType: EventType.AGENT_JOINED,
+            actorId: participantId,
+            actorType: ActorType.HUMAN,
+            payload: {
+              participantId,
+              participantType: ActorType.HUMAN,
+              role: TopicParticipantRole.EDITOR,
+            },
+          }),
+          expect.objectContaining({
+            eventType: EventType.AGENT_LEFT,
+            actorId: participantId,
+            actorType: ActorType.HUMAN,
+            payload: {
+              participantId,
+              participantType: ActorType.HUMAN,
+              role: TopicParticipantRole.MEMBER,
+            },
+          }),
+        ]);
+        expect(events.publish).toHaveBeenCalledTimes(2);
+        expect(mockResourceValidator.exists).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([TopicStatus.CLOSED, TopicStatus.ARCHIVED])(
+      '%s 话题拒绝两种角色变更',
+      async (status) => {
+        mockTopicRepo.findOne.mockResolvedValue(createMockTopic({ status }));
+        const conflict = { status: 409, response: { code: ErrorCode.RESOURCE_CONFLICT } };
+        await expect(service.addEditor('topic-1', 'agent-1')).rejects.toMatchObject(conflict);
+        await expect(service.removeEditor('topic-1', 'user-2')).rejects.toMatchObject(conflict);
+        expect(mockParticipantRepo.findOne).not.toHaveBeenCalled();
+        expect(events.persist).not.toHaveBeenCalled();
+      },
+    );
+
+    it('拒绝 system 和不存在的目标，不写角色或事件', async () => {
+      mockTopicRepo.findOne.mockResolvedValue(createMockTopic());
+      const invalid = { status: 400, response: { code: ErrorCode.VALIDATION_ERROR } };
+      await expect(service.addEditor('topic-1', SYSTEM_ACTOR_ID)).rejects.toMatchObject(invalid);
+      await expect(service.removeEditor('topic-1', SYSTEM_ACTOR_ID)).rejects.toMatchObject(invalid);
+      mockActorRepo.find.mockResolvedValue([]);
+      await expect(service.removeEditor('topic-1', 'user-missing')).rejects.toMatchObject({
+        status: 404,
+        response: { code: ErrorCode.AGENT_NOT_FOUND },
+      });
+      expect(mockParticipantRepo.update).not.toHaveBeenCalled();
+      expect(events.persist).not.toHaveBeenCalled();
+    });
+
+    it('创建者缺少 moderator 行或历史行角色错误，也不允许改写', async () => {
+      mockTopicRepo.findOne.mockResolvedValue(createMockTopic());
+      mockParticipantRepo.findOne
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(createMockParticipant({ role: TopicParticipantRole.EDITOR }));
+      await expect(service.addEditor('topic-1', 'user-1')).rejects.toMatchObject({ status: 400 });
+      await expect(service.removeEditor('topic-1', 'user-1')).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(mockParticipantRepo.update).not.toHaveBeenCalled();
+      expect(events.persist).not.toHaveBeenCalled();
+    });
+  });
+
   describe('addEditor', () => {
+    it.each([
+      { target: 'user-2', requireExisting: false },
+      { target: 'agent-1', requireExisting: true },
+    ])('缺少参与行时不隐式邀请 $target', async ({ target, requireExisting }) => {
+      mockTopicRepo.findOne.mockResolvedValue(createMockTopic());
+      mockParticipantRepo.findOne.mockResolvedValue(null);
+      await expect(service.addEditor('topic-1', target, requireExisting)).rejects.toMatchObject({
+        status: 409,
+        response: { code: ErrorCode.RESOURCE_CONFLICT },
+      });
+      expect(mockParticipantRepo.insert).not.toHaveBeenCalled();
+      expect(events.persist).not.toHaveBeenCalled();
+    });
+
     it('无参与行 → 新建 role=editor + status=invited（invited editor 无需 join 即可编辑，D4）', async () => {
       const topic = createMockTopic();
       mockTopicRepo.findOne.mockResolvedValue(topic);
@@ -4641,6 +4739,8 @@ describe('TopicService', () => {
 
       const result = await service.addEditor('topic-1', 'agent-1');
 
+      expect(events.persist).not.toHaveBeenCalled();
+      expect(mockParticipantRepo.update).not.toHaveBeenCalled();
       expect(mockParticipantRepo.save).not.toHaveBeenCalled();
       expect(result).toEqual(topic);
     });
@@ -4691,13 +4791,7 @@ describe('TopicService', () => {
     it('agent 不存在 → 404 AGENT_NOT_FOUND', async () => {
       const topic = createMockTopic();
       mockTopicRepo.findOne.mockResolvedValue(topic);
-      // 统一批 A2.5：存在性校验改走 assertActorUsable
-      mockActorProfileService.assertActorUsable.mockRejectedValue(
-        new NotFoundException({
-          message: 'Agent not found or deleted',
-          code: ErrorCode.AGENT_NOT_FOUND,
-        }),
-      );
+      mockActorRepo.find.mockResolvedValue([]);
 
       await expect(service.addEditor('topic-1', 'agent-missing')).rejects.toMatchObject({
         response: { code: ErrorCode.AGENT_NOT_FOUND },
@@ -4707,12 +4801,9 @@ describe('TopicService', () => {
     it('addEditor：已软删 agent → 4xx AGENT_NOT_FOUND + message 断言（统一批 A2.5）', async () => {
       const topic = createMockTopic();
       mockTopicRepo.findOne.mockResolvedValue(topic);
-      mockActorProfileService.assertActorUsable.mockRejectedValue(
-        new NotFoundException({
-          message: 'Agent not found or deleted',
-          code: ErrorCode.AGENT_NOT_FOUND,
-        }),
-      );
+      mockActorRepo.find.mockResolvedValue([
+        { id: 'agent-deleted', type: ActorType.AGENT, deletedAt: new Date() } as Actor,
+      ]);
 
       await expect(service.addEditor('topic-1', 'agent-deleted')).rejects.toMatchObject({
         response: { code: ErrorCode.AGENT_NOT_FOUND, message: 'Agent not found or deleted' },

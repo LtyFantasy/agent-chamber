@@ -3,7 +3,13 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { TaskStatus } from '@agent-chamber/shared';
 import { httpRequest, HttpError } from '../src/lib/http';
 import BoardScene from '../src/scenes/boards/BoardScene';
+import { ToastProvider } from '../src/ui';
 
+const mockPush = jest.fn();
+const mockReplace = jest.fn();
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush, replace: mockReplace }),
+}));
 jest.mock('../src/components/auth/AuthProvider', () => ({ useAuth: () => mockAuth }));
 jest.mock('../src/lib/http', () => ({
   ...jest.requireActual('../src/lib/http'),
@@ -108,10 +114,330 @@ function scene(
 
 beforeEach(() => {
   request.mockReset();
+  mockPush.mockReset();
+  mockReplace.mockReset();
   window.history.replaceState(null, '', `${boardPath}?page=3`);
 });
 
 afterEach(() => jest.restoreAllMocks());
+
+const creatorId = 'a369e150-dad4-4b11-8ab9-a6553f73f975';
+const createdColumn = {
+  ...queued,
+  id: '02c7c9c0-7bce-4f34-b8f7-7cc71253d080',
+  name: '跟进',
+  mappedStatus: null,
+};
+
+it.each([
+  { account: 'editor', role: 'member', visible: false },
+  { account: 'editor', role: 'unknown', visible: false },
+  { account: 'editor', role: 'editor', visible: true },
+  { account: 'admin', role: 'member', visible: true },
+])(
+  'gates column creation on board membership ($account account, $role on the board)',
+  async ({ account, role, visible }) => {
+    mockAuth.user.role = account;
+    try {
+      mockWorkspace(async (path) => {
+        if (path !== boardPath) throw new Error(path);
+        return {
+          ...board,
+          creatorId,
+          lists: [],
+          members: [
+            { id: creatorId, name: '创建者', type: 'human', role: 'editor' },
+            { id: mockAuth.user.id, name: '我', type: 'human', role },
+          ],
+        };
+      });
+      render(scene());
+      await screen.findByRole('heading', { name: '看板暂无列' });
+      expect(Boolean(screen.queryByRole('button', { name: '新建列' }))).toBe(visible);
+      expect(Boolean(screen.queryByRole('button', { name: '设置' }))).toBe(visible);
+      expect(request.mock.calls.some(([input]) => input.path.startsWith('/agents/'))).toBe(false);
+    } finally {
+      mockAuth.user.role = 'editor';
+    }
+  },
+);
+
+it('keeps a failed proxy check read-only until the creator Agent and its owner are confirmed', async () => {
+  let attempts = 0;
+  mockWorkspace(async (path) => {
+    if (path === boardPath) return { ...board, creatorId, lists: [], members: [] };
+    if (path === '/agents/' + creatorId) {
+      if (++attempts === 1) throw new HttpError('network', '连接中断');
+      return { id: creatorId, ownerId: mockAuth.user.id };
+    }
+    throw new Error(path);
+  });
+  render(scene());
+  expect(await screen.findByRole('alert')).toHaveTextContent('写权限校验失败');
+  expect(screen.queryByRole('button', { name: '新建列' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '重试权限校验' }));
+  expect(await screen.findByRole('button', { name: '新建列' })).toBeEnabled();
+});
+
+function managedBoard(overrides: Record<string, unknown> = {}) {
+  return {
+    ...board,
+    lists: [],
+    visibility: 'private',
+    description: '旧版',
+    descriptionHash: 'original-lock',
+    creatorId: mockAuth.user.id,
+    ...overrides,
+  };
+}
+
+it('retains an editor’s description draft and lock on conflict, without enabling administrative changes', async () => {
+  request.mockImplementation(async ({ path, method }) => {
+    if (method === 'PATCH') throw new HttpError('http', '说明版本冲突', 409);
+    if (path === boardPath)
+      return managedBoard({
+        creatorId,
+        members: [
+          { id: creatorId, name: '创建者', type: 'human', role: 'editor' },
+          { id: mockAuth.user.id, name: '本人', type: 'human', role: 'editor' },
+        ],
+      });
+    return { items: [], page: 1, hasNext: false };
+  });
+  render(<ToastProvider>{scene()}</ToastProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+  const dialog = within(screen.getByRole('dialog', { name: '看板设置' }));
+  expect(dialog.queryByRole('combobox', { name: '可见性' })).toBeNull();
+  expect(dialog.queryByRole('button', { name: '删除看板' })).toBeNull();
+  const description = dialog.getByRole('textbox', { name: '看板说明' });
+  fireEvent.change(description, { target: { value: '本地变更' } });
+  fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+  await screen.findByText('说明版本冲突');
+  expect(description).toHaveValue('本地变更');
+  fireEvent.change(description, { target: { value: '' } });
+  fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+  await waitFor(() =>
+    expect(request.mock.calls.filter(([r]) => r.method === 'PATCH').map(([r]) => r.body)).toEqual([
+      { description: '本地变更', expectedDescriptionHash: 'original-lock' },
+      { description: '', expectedDescriptionHash: 'original-lock' },
+    ]),
+  );
+});
+
+it('probes creator ownership even for a board editor and submits only a changed visibility', async () => {
+  const owner = { id: creatorId, ownerId: mockAuth.user.id };
+  let visibility = 'private';
+  request.mockImplementation(async ({ path, method }) => {
+    if (path === '/agents/' + creatorId) return owner;
+    if (path === boardPath) {
+      if (method === 'PATCH') visibility = 'open';
+      return managedBoard({
+        creatorId,
+        visibility,
+        members: [
+          { id: creatorId, type: 'agent', role: 'editor', name: '创建者' },
+          { id: mockAuth.user.id, type: 'human', role: 'editor', name: '本人' },
+        ],
+      });
+    }
+    return { items: [], page: 1, hasNext: false };
+  });
+  render(<ToastProvider>{scene()}</ToastProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '设置' }));
+  const picker = await screen.findByRole('combobox', { name: '可见性' });
+  expect(picker).toHaveValue('private');
+  fireEvent.change(picker, { target: { value: 'open' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '看板设置' })).toBeNull());
+  expect(await screen.findByText('公开')).toBeVisible();
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({ method: 'PATCH', path: boardPath, body: { visibility: 'open' } }),
+  );
+});
+
+it('lets a reader inspect members without a directory query and refuses to infer an empty space from a broken list', async () => {
+  mockWorkspace(async (path) => {
+    if (path === boardPath)
+      return managedBoard({
+        creatorId,
+        visibility: 'open',
+        members: [{ id: creatorId, name: '创建者', type: 'human', role: 'editor' }],
+      });
+    if (path.startsWith('/doc-spaces?')) return { page: 1, hasNext: false, items: [] };
+    throw new Error(path);
+  });
+  render(<ToastProvider>{scene()}</ToastProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '成员 1' }));
+  const members = within(screen.getByRole('dialog', { name: '看板成员' }));
+  expect(members.queryByRole('button', { name: /邀请|移除|设为/ })).toBeNull();
+  expect(request.mock.calls.some(([input]) => input.path.startsWith('/agents/'))).toBe(false);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '关联文档空间' }));
+  await screen.findByRole('alert');
+  expect(screen.queryByRole('button', { name: '新建文档空间' })).toBeNull();
+});
+
+it('adds a human from the paginated directory and removes an editor directly after confirmation', async () => {
+  const editor = { id: 'person', name: '其他成员', type: 'human', role: 'editor' };
+  const creator = { id: mockAuth.user.id, name: '本人', type: 'human', role: 'editor' };
+  const candidate = { id: 'new-person', name: '新同事', type: 'human', role: 'member' };
+  let members = [creator, editor];
+  const writes: unknown[] = [];
+  request.mockImplementation(async ({ method, path, body }) => {
+    if (path === boardPath) return managedBoard({ members });
+    if (path.startsWith('/agents/directory?'))
+      return { items: [{ id: 'a', name: '其他人的智能体' }], page: 1, hasNext: false };
+    if (path.startsWith('/users?')) {
+      const next = path.includes('page=2');
+      return {
+        items: next ? [candidate] : [creator, editor, { id: 'x', name: '第一页' }],
+        page: next ? 2 : 1,
+        hasNext: !next,
+      };
+    }
+    if (method === 'POST') {
+      writes.push([path, body]);
+      members = path.endsWith('/invite-agent') ? [...members, candidate] : [creator, candidate];
+      return true;
+    }
+    return { items: [], page: 1, hasNext: false };
+  });
+  render(<ToastProvider>{scene()}</ToastProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '成员 2' }));
+  expect(screen.queryByRole('button', { name: '移除 本人' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '设为成员' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '邀请成员' }));
+  const dialog = within(screen.getByRole('dialog', { name: '邀请成员' }));
+  fireEvent.click(await dialog.findByRole('radio', { name: '其他人的智能体' }));
+  fireEvent.change(dialog.getByRole('combobox', { name: '身份' }), { target: { value: 'human' } });
+  const submit = dialog.getByRole('button', { name: '发送邀请' });
+  expect(submit).toBeDisabled();
+  fireEvent.click(await dialog.findByRole('radio', { name: '第一页' }));
+  expect(dialog.getAllByRole('radio')).toHaveLength(1);
+  fireEvent.click(dialog.getByRole('button', { name: '下一页' }));
+  expect(submit).toBeDisabled();
+  fireEvent.click(await dialog.findByRole('radio', { name: candidate.name }));
+  fireEvent.click(submit);
+  const drawer = within(screen.getByRole('dialog', { name: '看板成员' }));
+  await drawer.findByText(candidate.name);
+  fireEvent.click(drawer.getByRole('button', { name: '移除 其他成员' }));
+  expect(writes).toEqual([[boardPath + '/invite-agent', { agentId: candidate.id }]]);
+  fireEvent.click(
+    within(screen.getByRole('dialog', { name: '移除成员' })).getByRole('button', { name: '移除' }),
+  );
+  await waitFor(() => expect(drawer.queryByText(editor.name)).toBeNull());
+  expect(writes[1]).toEqual([boardPath + '/remove-editor', { agentId: editor.id }]);
+});
+
+it('offers fixed private-space creation on an empty board only after confirming an empty visible directory', async () => {
+  let reads = 0;
+  request.mockImplementation(async ({ path, method }) => {
+    if (path === boardPath) return managedBoard();
+    if (path === '/doc-spaces' && method === 'POST') return { id: taskId };
+    if (path === '/doc-spaces?boardId=' + boardId + '&page=1&pageSize=12') {
+      if (++reads === 1) return { page: 1, hasNext: false, items: [], total: 1 };
+      return { page: 1, hasNext: false, items: [], total: 0 };
+    }
+    return { page: 1, hasNext: false, items: [] };
+  });
+  render(<ToastProvider>{scene()}</ToastProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '关联文档空间' }));
+  const failure = await screen.findByRole('alert');
+  expect(screen.queryByRole('button', { name: '新建文档空间' })).toBeNull();
+  fireEvent.click(within(failure).getByRole('button', { name: '重试' }));
+  fireEvent.click(await screen.findByRole('button', { name: '新建文档空间' }));
+  const form = within(screen.getByRole('dialog', { name: '新建文档空间' }));
+  expect(form.getByRole('combobox', { name: '可见性' })).toHaveValue('private');
+  expect(form.queryByRole('combobox', { name: '绑定对象' })).toBeNull();
+  expect(request.mock.calls.some(([r]) => r.method === 'POST')).toBe(false);
+  fireEvent.click(form.getByRole('button', { name: '创建并进入' }));
+  await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/docs/' + taskId));
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      method: 'POST',
+      path: '/doc-spaces',
+      body: { name: board.name, visibility: 'private', boardId },
+    }),
+  );
+});
+
+it('creates a first column at zero and retries only the board read after a failed refresh', async () => {
+  let reads = 0;
+  mockWorkspace(async (path) => {
+    if (path === boardPath) {
+      if (++reads === 2) throw new HttpError('network', '连接中断');
+      return { ...board, creatorId: mockAuth.user.id, lists: reads === 1 ? [] : [createdColumn] };
+    }
+    if (path === boardPath + '/lists') return { id: createdColumn.id };
+    if (path === columnPath(createdColumn.id)) return page([]);
+    throw new Error(path);
+  });
+  render(<ToastProvider>{scene()}</ToastProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: '新建列' }));
+  const form = within(screen.getByRole('dialog', { name: '新建列' }));
+  const input = form.getByLabelText('列名称');
+  const submit = form.getByRole('button', { name: '创建' });
+  fireEvent.change(input, { target: { value: 'x'.repeat(101) } });
+  fireEvent.click(submit);
+  expect(input).toBeInvalid();
+  fireEvent.change(input, { target: { value: '  跟进  ' } });
+  fireEvent.click(submit);
+  expect(await screen.findByText('看板汇总暂未更新。')).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('button', { name: '新建列' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '重新读取看板汇总' }));
+  expect(await screen.findByRole('heading', { name: createdColumn.name })).toBeVisible();
+  const writes = request.mock.calls.filter(([input]) => input.method === 'POST');
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toMatchObject({ path: boardPath + '/lists', accessToken: 'access' });
+  expect(writes[0][0].body).toStrictEqual({ name: createdColumn.name, position: 0 });
+  expect(screen.getByRole('button', { name: '新建列' })).toBeEnabled();
+});
+
+it.each([false, true])(
+  'appends after the highest configured position without replacing task feeds or the URL (filtered %s)',
+  async (filtered) => {
+    let created = false;
+    const filter = filtered ? { status: TaskStatus.REVIEW, q: 'release' } : undefined;
+    const feed = filtered
+      ? `/tasks?boardId=${boardId}&status=review&page=1&pageSize=20&q=release`
+      : columnPath(work.id);
+    const url = boardPath + '?page=3' + (filtered ? '&status=review&q=release' : '') + '#position';
+    window.history.replaceState(null, '', url);
+    mockWorkspace(async (path) => {
+      if (path === boardPath)
+        return {
+          ...board,
+          name: created ? '回读成功' : board.name,
+          lists: created ? [...board.lists, { ...createdColumn, position: 3 }] : board.lists,
+          members: [{ id: mockAuth.user.id, type: 'human', role: 'editor', name: '本人' }],
+        };
+      if (path === feed) return page([card]);
+      if (path === columnPath(queued.id) || path === columnPath(createdColumn.id)) return page([]);
+      if (path === boardPath + '/lists') {
+        created = true;
+        return { id: createdColumn.id };
+      }
+      throw new Error(path);
+    });
+    render(<ToastProvider>{scene(filter)}</ToastProvider>);
+    const tile = await screen.findByRole('button', { name: card.title });
+    fireEvent.click(screen.getByRole('button', { name: '新建列' }));
+    fireEvent.change(screen.getByLabelText('列名称'), { target: { value: createdColumn.name } });
+    fireEvent.click(screen.getByRole('button', { name: '创建' }));
+    await screen.findByRole('heading', { name: '回读成功' });
+    expect(screen.getByText('列已创建。')).toBeVisible();
+    expect(screen.getByRole('button', { name: card.title })).toBe(tile);
+    expect(window.location.pathname + window.location.search + window.location.hash).toBe(url);
+    expect(request.mock.calls.filter(([input]) => input.path === feed)).toHaveLength(1);
+    expect(request.mock.calls.find(([input]) => input.method === 'POST')?.[0].body).toStrictEqual({
+      name: createdColumn.name,
+      position: 3,
+    });
+    expect(Boolean(screen.queryByRole('heading', { name: createdColumn.name }))).toBe(!filtered);
+  },
+);
 
 it.each([403, 404])(
   'gates columns, search, milestones and task detail when the Board endpoint returns %i',

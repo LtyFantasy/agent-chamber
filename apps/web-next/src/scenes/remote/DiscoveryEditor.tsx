@@ -1,5 +1,5 @@
 /**
- * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.18
+ * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.18、§12.45
  * 编辑人类账号的设备发现范围。目录只提供可排除的项目，不授予会话操作或 Agent 权限。
  * 与 remote-api、use-remote 和 tests/remote.test.tsx 同步维护。
  */
@@ -21,6 +21,7 @@ export const clientNames: Record<DiscoveryHarness, string> = {
   'kimi-web': 'Kimi Code Web',
   'deepseek-harness': 'DeepSeek Harness',
   'claude-code': 'Claude Code',
+  antigravity: 'Antigravity',
 };
 
 /** Fixed grants can carry a legacy display name instead of a discovery protocol ID. */
@@ -240,6 +241,9 @@ export function DiscoveryEditor({
     >
       <SettingsSummary title={all ? tr('remote.autoDiscovery') : tr('remote.originalFoldersOnly')}>
         {all ? tr('remote.allProjectsHint') : tr('remote.fixedDiscoveryHint')}
+        {all && !clients.includes('antigravity') && (
+          <span className="block">{tr('remote.antigravityScope')}</span>
+        )}
       </SettingsSummary>
       {discovery.hasSelection && (
         <label className="flex min-h-11 items-center justify-between gap-3 text-ink">

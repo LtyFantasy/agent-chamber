@@ -99,6 +99,17 @@ impl Fixture {
     fn ctx(self: &Arc<Self>) -> Context {
         self.clone()
     }
+    fn core(self: &Arc<Self>) -> Arc<Core> {
+        Arc::new(Core {
+            ctx: self.ctx(),
+            home: self.directory(),
+            stop: CancellationToken::new(),
+            state: Mutex::new(State::default()),
+            publish: AsyncMutex::new(()),
+            scanning: AsyncMutex::new(()),
+            sdk: bundle::Bundle::default(),
+        })
+    }
     fn directory(&self) -> PathBuf {
         self.home.join(".claude")
     }
@@ -291,6 +302,77 @@ fn receipts_are_new_complete_lines_on_same_file() -> Result<()> {
     fs::rename(&f.path, f.home.join("old"))?;
     f.append(&row);
     assert!(read.next(&f.sid, &f.grant.cwd).is_err());
+    let mut truncated = history::Receipts::at_end(&f.path, None)?;
+    fs::File::create(&f.path)?;
+    assert!(truncated.next(&f.sid, &f.grant.cwd).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_inbox_write_cannot_claim_a_concurrent_enqueue() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    let f = Fixture::new();
+    let (tx, mut rx) = tokio::io::duplex(256);
+    let result = native::write_inbox(tx, &f.token, "same", || anyhow::bail!("expired")).await;
+    assert!(result.is_err());
+    assert_eq!(rx.read(&mut [0; 1]).await?, 0);
+
+    let (tx, mut rx) = tokio::io::duplex(8);
+    let sender = native::write_inbox(tx, &f.token, "same", || {
+        history::Receipts::at_end(&f.path, None)
+    });
+    let peer = async {
+        let mut prefix = [0; 8];
+        rx.read_exact(&mut prefix).await?;
+        f.append(
+            &json!({"type":"queue-operation","sessionId":f.sid,"operation":"enqueue",
+                         "content":"same","timestamp":now()}),
+        );
+        drop(rx);
+        Ok::<_, anyhow::Error>(())
+    };
+    let (read, ()) = tokio::try_join!(sender, peer)?;
+    assert!(read.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_inbox_text_needs_one_fresh_enqueue_per_send() -> Result<()> {
+    let f = Fixture::new();
+    let row = json!({"type":"queue-operation","sessionId":f.sid,"operation":"enqueue",
+                     "content":"公开测试","timestamp":now()});
+    f.append(&row);
+    for matches in [1, 1, 2] {
+        let ticket = Ticket {
+            cancel: CancellationToken::new(),
+            command: json!({"commandId":uid(),"action":{"kind":"send","text":row["content"]}}),
+        };
+        let mut read = native::write_inbox(tokio::io::sink(), &f.token, "公开测试", || {
+            history::Receipts::at_end(&f.path, None)
+        })
+        .await?
+        .unwrap();
+        // Neither a local user row with the same text nor an old enqueue
+        // acknowledges this send. A delayed enqueue is checked on the next read.
+        f.append(&f.user());
+        let next = |read: &mut history::Receipts| -> Result<Option<Value>> {
+            Ok(commands::enqueue_receipt(
+                &ticket,
+                &read.next(&f.sid, &f.grant.cwd)?,
+            ))
+        };
+        assert!(next(&mut read)?.is_none());
+        for _ in 0..matches {
+            f.append(&row);
+        }
+        let expected = if matches == 1 {
+            json!({"commandId":ticket.id(),"state":"accepted","delivery":"native"})
+        } else {
+            ticket.receipt("unknown")
+        };
+        assert_eq!(next(&mut read)?, Some(expected));
+        assert!(next(&mut read)?.is_none());
+    }
     Ok(())
 }
 
@@ -606,15 +688,7 @@ fn persisted_binding_is_limited_to_same_process_and_workspace() -> Result<()> {
 #[tokio::test]
 async fn local_peer_rejects_replaced_secret_and_never_answers_non_approval() -> Result<()> {
     let f = Fixture::new();
-    let core = Arc::new(Core {
-        ctx: f.ctx(),
-        home: f.directory(),
-        stop: CancellationToken::new(),
-        state: Mutex::new(State::default()),
-        publish: AsyncMutex::new(()),
-        scanning: AsyncMutex::new(()),
-        sdk: bundle::Bundle::default(),
-    });
+    let core = f.core();
     let connection = wire::Connection::new();
     wire::listen(&core, connection.clone(), core.stop.child_token())?;
     let event = json!({"name":"SessionEnd","sid":f.sid});
@@ -625,6 +699,60 @@ async fn local_peer_rejects_replaced_secret_and_never_answers_non_approval() -> 
         .is_err());
     assert!(wire::exchange(&connection, &event).await?.is_none());
     core.stop.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_stop_is_unsupported_even_with_a_valid_target() -> Result<()> {
+    let f = Fixture::new();
+    let core = f.core();
+    let target = {
+        let mut state = core.state();
+        state.bin = Some(f.home.join("unused"));
+        let e = core.register(&mut state, &f.sid, &f.grant.cwd, clock(), None)?;
+        f.grant.target(&f.sid, &e.runtime)
+    };
+    let stop = Ticket {
+        cancel: CancellationToken::new(),
+        command: json!({"commandId":uid(),"target":target,"expiresAt":iso(clock()+30000),
+                        "action":{"kind":"stop","expectedTurnId":f.prompt}}),
+    };
+    assert_eq!(
+        Claude(core).execute(stop.clone()).await?,
+        stop.reject("unsupported")
+    );
+    let live = f.live().state();
+    assert_eq!(live["capabilities"]["stop"], false);
+    let mut action = json!({"mode":"auto","expectedTurnId":live["turnId"]});
+    assert_eq!(common::plan_send(&live, &action), Ok("native"));
+    action["mode"] = json!("steer");
+    assert_eq!(common::plan_send(&live, &action), Err("unsupported"));
+    Ok(())
+}
+
+#[test]
+fn pending_hook_cannot_be_answered_after_a_new_prompt_or_process() -> Result<()> {
+    for restart in [false, true] {
+        let f = Fixture::new();
+        let mut e = f.live();
+        let tool = json!({"tool":"Read","toolId":"r","input":{"file_path":"sample"}});
+        f.event(&mut e, "PreToolUse", tool.clone());
+        let (request, mut rx) = f.event(&mut e, "PermissionRequest", tool);
+        let request = request.unwrap();
+        if restart {
+            let mut next = e.instance.active().unwrap().clone();
+            next.identity = uid();
+            e.observe(&f.ctx(), Occupant::Process(next), true)?;
+            assert!(e.token.is_none());
+        } else {
+            f.event(&mut e, "UserPromptSubmit", json!({"prompt":uid()}));
+        }
+        assert!(e
+            .decide(&json!({"requestId":request,"expectedTurnId":f.prompt,"decision":"accept"}))
+            .is_none());
+        assert_eq!(rx.try_recv(), Err(oneshot::error::TryRecvError::Closed));
+        assert_eq!(e.state()["approvals"], json!([]));
+    }
     Ok(())
 }
 

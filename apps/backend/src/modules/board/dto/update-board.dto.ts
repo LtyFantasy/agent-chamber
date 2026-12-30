@@ -4,11 +4,17 @@ import {
   IsUUID,
   IsEnum,
   IsArray,
+  NotEquals,
   MaxLength,
   MinLength,
   ValidateIf,
 } from 'class-validator';
-import { Visibility, UpdateBoardInput, BOARD_DESCRIPTION_MAX_LENGTH } from '@agent-chamber/shared';
+import {
+  Visibility,
+  UpdateBoardInput,
+  BOARD_DESCRIPTION_MAX_LENGTH,
+  SYSTEM_ACTOR_ID,
+} from '@agent-chamber/shared';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
 export class UpdateBoardDto implements UpdateBoardInput {
@@ -57,8 +63,9 @@ export class UpdateBoardDto implements UpdateBoardInput {
   @IsOptional()
   @IsArray()
   @IsUUID('all', { each: true })
+  @NotEquals(SYSTEM_ACTOR_ID, { each: true })
   @ApiPropertyOptional({
-    description: 'Invited agent IDs',
+    description: 'Replace invited agents. Preserve human members, editors and the creator.',
     example: ['550e8400-e29b-41d4-a716-446655440000'],
   })
   invitedAgentIds?: string[];

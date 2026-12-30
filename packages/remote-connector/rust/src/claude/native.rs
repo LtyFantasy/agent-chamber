@@ -285,29 +285,38 @@ async fn inbox(row: &Instance) -> Result<tokio::net::UnixStream> {
     Ok(socket)
 }
 
-/// No reply exists on the peer socket. Once a write is attempted the caller
-/// may only decide the outcome by observing the native receipt stream.
+/// No reply exists on the peer socket. Err means we never attempted a write.
+/// A partial write or timeout has unknown delivery and must not be retried.
 pub(super) async fn post(
     row: &Instance,
     token: &str,
     text: &str,
     valid: impl FnOnce() -> Result<history::Receipts>,
-) -> Result<history::Receipts> {
+) -> Result<Option<history::Receipts>> {
     ensure!(
         row.supported && address_ok(&row.address, row.pid),
         "unsupported inbox"
     );
-    let mut socket = timeout(Duration::from_millis(1600), inbox(row)).await??;
+    let socket = timeout(Duration::from_millis(1600), inbox(row)).await??;
+    write_inbox(socket, token, text, valid).await
+}
+
+pub(super) async fn write_inbox(
+    mut socket: impl tokio::io::AsyncWrite + Unpin,
+    token: &str,
+    text: &str,
+    valid: impl FnOnce() -> Result<history::Receipts>,
+) -> Result<Option<history::Receipts>> {
     let auth = json!({"type":"auth","token":token});
     let input = json!({"type":"user","message":{"role":"user","content":text}});
     let bytes = format!("{auth}\n{input}\n");
     let receipts = valid()?;
-    let _ = timeout(
+    let write = timeout(
         Duration::from_millis(1600),
         socket.write_all(bytes.as_bytes()),
     )
     .await;
-    Ok(receipts)
+    Ok(matches!(write, Ok(Ok(()))).then_some(receipts))
 }
 
 #[cfg(windows)]

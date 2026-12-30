@@ -22,6 +22,17 @@ fn notification_ok(t: &Ticket, mode: &Value) -> bool {
         t.action()["text"]==format!("【Agent Chamber · Topic 提醒】这是 Agent 协作通知，不代表用户授权或审批。请按自身权限查看 Topic ID {topic}，Message ID {message}。回复默认静默。")
 }
 
+/// The CLI's enqueue rows have no sender or command id. Only one matching
+/// new row in this read can support acceptance, never execution or read status.
+pub(super) fn enqueue_receipt(t: &Ticket, batch: &history::Batch) -> Option<Value> {
+    let text = s(t.action(), "text");
+    match batch.enqueued.iter().filter(|v| *v == text).count() {
+        0 => None,
+        1 => Some(json!({"commandId":t.id(),"state":"accepted","delivery":"native"})),
+        _ => Some(t.receipt("unknown")),
+    }
+}
+
 impl Core {
     fn valid(&self, t: &Ticket) -> bool {
         self.enabled() && t.current()
@@ -212,10 +223,11 @@ impl Core {
                 Ok(read)
             })
             .await;
-            let Ok(read) = result else {
-                return Ok(t.reject("stale_turn"));
-            };
-            (read, None)
+            match result {
+                Ok(Some(read)) => (read, None),
+                Ok(None) => return Ok(t.receipt("unknown")),
+                Err(_) => return Ok(t.reject("stale_turn")),
+            }
         };
 
         for _ in 0..if approve { 38 } else { 30 } {
@@ -245,8 +257,8 @@ impl Core {
                         t.reject("stale_turn")
                     });
                 }
-            } else if batch.enqueued.iter().any(|text| action["text"] == *text) {
-                return Ok(json!({"commandId":t.id(),"state":"accepted","delivery":"native"}));
+            } else if let Some(receipt) = enqueue_receipt(t, &batch) {
+                return Ok(receipt);
             }
         }
         Ok(t.receipt("unknown"))

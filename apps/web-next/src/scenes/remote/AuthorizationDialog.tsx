@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] 远程设备授权
  * [代码职责] 登录后的链接和六位码预览、人工决定、终端确认与领取后的可选协作入口。
- * [权威文档] DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.9、§12.18、RH-25、§12.40、§12.42
+ * [权威文档] DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.9、§12.18、RH-25、§12.40、§12.42、§12.45
  * [关键不变量] 打开链接只预览。决定绑定预览请求和原始入口，不从短码补造链接。
  * 身份匹配仅可恢复原设备，同名需本人明确选择。只恢复本人复核的离线目标与版本。
  * 协作选择随审批提交，领取后才生效。管理入口只认领取回执及随后刷新的本人设备目录。
@@ -303,7 +303,13 @@ export function AuthorizationDialog({
           </p>
         </div>
         {summary}
-        <p>{tr('remote.grantScopeNotice', { value: clients && tr('remote.exclusionHint') })}</p>
+        <p>
+          {(clients?.includes('antigravity') ??
+            preview.workspaces.some((w) => w.harness === 'antigravity')) && (
+            <span className="block">{tr('remote.antigravityScope')}</span>
+          )}
+          {tr('remote.grantScopeNotice', { value: clients && tr('remote.exclusionHint') })}
+        </p>
         {claude && <p>{tr('remote.claudeHookNotice')}</p>}
         <p className="border-l-2 border-amber pl-3">{tr('remote.verifyOwnRequest')}</p>
         {recoveryError && <p role="alert">{tr('remote.unverifiedAccount')}</p>}

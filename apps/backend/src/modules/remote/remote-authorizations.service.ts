@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 浏览器与跨设备授权
  * [代码职责] 签发五分钟申请、预览、决定、本人查询领取状态、设备轮询与幂等领取。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §12.4、§12.9、§12.18、§12.34、§12.40、§12.42
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §12.4、§12.9、§12.18、§12.34、§12.40、§12.42、§12.45
  * [关键不变量] 预览不占用申请，短码不能替代链接，领取须设备秘密与批准标识。锁顺序为账号、申请、设备。
  *   恢复申请批准时已有目标设备，只有领取后才向本人返回设备 ID。
  * [修改检查]
@@ -54,13 +54,33 @@ const decisionStatus = authorizationDecisionResultSchema.shape.status.enum;
 // A pending request can outlive a server upgrade. Preview and claim must agree on its scope.
 function requestedDiscovery(
   request?:
-    | (NonNullable<AuthorizationPreview['discovery']> & { dshAware?: true; claudeAware?: true })
+    | (NonNullable<AuthorizationPreview['discovery']> & {
+        dshAware?: true;
+        claudeAware?: true;
+        antigravityAware?: true;
+      })
     | null,
 ) {
   if (request)
     return {
-      excludedHarnesses: discoveryExclusions(request, request.dshAware, request.claudeAware),
+      excludedHarnesses: discoveryExclusions(
+        request,
+        request.dshAware,
+        request.claudeAware,
+        request.antigravityAware,
+      ),
     };
+}
+
+// Recovery must compare the requested client set. An old five-client request
+// restoring the same five-client grant does not expand the device scope.
+function includesAntigravity(
+  discovery: AuthorizationPreview['discovery'],
+  workspaces: RemoteWorkspace[],
+) {
+  return discovery
+    ? !discovery.excludedHarnesses.includes('antigravity')
+    : workspaces.some((w) => w.harness === 'antigravity');
 }
 
 /** This label reaches terminals. Keep the unique account unambiguous even for legacy profiles. */
@@ -85,7 +105,10 @@ export class RemoteAuthorizationsService {
     dshAware = false,
     claudeAware = false,
     identity?: string,
+    antigravityAware = false,
   ): Promise<AuthorizationStart> {
+    if (workspaces.some((w) => w.harness === 'antigravity' && (!antigravityAware || w.create)))
+      throw new BadRequestException('Antigravity requires read-only discovery');
     if (!claudeAware && workspaces.some((w) => w.harness === 'claude-code'))
       throw new BadRequestException('Claude Code not negotiated');
     const deviceCode = randomBytes(32).toString('base64url');
@@ -108,7 +131,12 @@ export class RemoteAuthorizationsService {
             name,
             JSON.stringify(workspaces),
             discovery
-              ? { ...discovery, ...(dshAware && { dshAware }), ...(claudeAware && { claudeAware }) }
+              ? {
+                  ...discovery,
+                  ...(dshAware && { dshAware }),
+                  ...(claudeAware && { claudeAware }),
+                  ...(antigravityAware && { antigravityAware }),
+                }
               : null,
             identity ?? null,
           ],
@@ -145,7 +173,14 @@ export class RemoteAuthorizationsService {
       const discovery = requestedDiscovery(request);
       const recovery =
         identity && recoveryOwner
-          ? { targets: await recoveryTargets(tx, recoveryOwner, identity) }
+          ? {
+              targets: await recoveryTargets(
+                tx,
+                recoveryOwner,
+                identity,
+                includesAntigravity(discovery, preview.workspaces),
+              ),
+            }
           : undefined;
       return {
         ...preview,
@@ -168,6 +203,7 @@ export class RemoteAuthorizationsService {
       enableCollaboration,
     }: ReturnType<typeof authorizationDecisionSchema.parse>,
     claudeAware = false,
+    antigravityAware = false,
   ): Promise<AuthorizationDecision> {
     const status = decision === 'approve' ? decisionStatus.approved : decisionStatus.denied;
     const confirmOnDevice = status === decisionStatus.approved && !linkId;
@@ -202,6 +238,7 @@ export class RemoteAuthorizationsService {
           decided.name,
           !!createAnother,
           replace,
+          includesAntigravity(requestedDiscovery(decided.discovery), decided.workspaces),
         );
         if (target && replace) {
           // Persist intent, not a credential. Nothing is revoked until the approved device claims.
@@ -216,6 +253,12 @@ export class RemoteAuthorizationsService {
           ]);
         }
       }
+      if (
+        !antigravityAware &&
+        decision === 'approve' &&
+        includesAntigravity(requestedDiscovery(decided.discovery), decided.workspaces)
+      )
+        throw new ConflictException('请刷新网页后核对 Antigravity 授权范围。');
       // Older pages cannot display a Claude selection or its one-time user
       // hook setup. Roll back the decision, leaving this request pending.
       if (
@@ -352,6 +395,7 @@ export class RemoteAuthorizationsService {
       }
       // The matching scope was explicitly approved at decision time. Recheck
       // the credential generation, visibility and policy after any intervening changes.
+      const discovery = requestedDiscovery(row.discovery);
       const target = await validateRecovery(
         tx,
         owner.id,
@@ -361,8 +405,8 @@ export class RemoteAuthorizationsService {
         row.revision && row.endpointId
           ? { endpointId: row.endpointId, revision: row.revision, confirmScopeChange: true }
           : undefined,
+        includesAntigravity(discovery, row.workspaces),
       );
-      const discovery = requestedDiscovery(row.discovery);
       // Older approvals omit the choice. Only new devices get the default in that case.
       const enabled = row.enableCollaboration ?? !target;
       const endpointId =

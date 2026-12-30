@@ -7,6 +7,7 @@ import { hasBroadcastMention } from '../src/scenes/topics/topic-mentions';
 import { ToastProvider } from '../src/ui';
 
 const mockReplace = jest.fn();
+let mockUserRole = 'editor';
 jest.mock('next/navigation', () => ({ useRouter: () => ({ replace: mockReplace }) }));
 jest.mock('react-markdown', () => ({
   __esModule: true,
@@ -19,7 +20,7 @@ jest.mock('../src/components/auth/AuthProvider', () => {
   return {
     useAuth: () => ({
       status: 'authenticated',
-      user: { id: 'human', role: 'editor' },
+      user: { id: 'human', role: mockUserRole },
       getAccessToken,
       refreshAccessToken,
     }),
@@ -85,6 +86,28 @@ function room() {
   );
 }
 
+async function openMembers() {
+  render(room());
+  fireEvent.click(await screen.findByRole('button', { name: '查看成员' }));
+  return within(screen.getByRole('dialog', { name: '频道成员' }));
+}
+
+function managedRoom(...others: (typeof member)[]) {
+  return {
+    id: topicId,
+    title,
+    status: 'active',
+    creatorId: member.participantId,
+    participants: [member, ...others],
+  };
+}
+
+function postedActions() {
+  return call.mock.calls.flatMap(([{ method, path, body }]) =>
+    method === 'POST' ? [{ path, body }] : [],
+  );
+}
+
 const anchorId = '19c7a10d-a4b9-4037-badc-bfbedd842524';
 const nextAnchorId = 'a1b2c3d4-0000-4000-8000-0000000000ab';
 const anchoredMessage = { ...published, id: anchorId, content: '搜索定位消息' };
@@ -108,6 +131,7 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  mockUserRole = 'editor';
   participants = [member, agent];
   mockReplace.mockReset();
   call.mockImplementation(async ({ method, path, body }) => {
@@ -489,7 +513,11 @@ it('requires roundtable broadcast confirmation only for a routable independent @
 it.each(['active', 'invited'])(
   'allows an %s topic editor to edit metadata without management rights',
   async (status) => {
-    participants = [{ ...member, role: 'editor', status }, agent];
+    participants = [
+      { ...member, role: 'editor', status },
+      agent,
+      { ...member, participantId: 'another' },
+    ];
     const read = call.getMockImplementation()!;
     call.mockImplementation((params) => {
       if (params.path === route && params.method === 'GET') {
@@ -513,10 +541,12 @@ it.each(['active', 'invited'])(
     expect(await screen.findByRole('button', { name: '话题管理' })).toBeVisible();
     expect(screen.queryByRole('button', { name: '允许本次' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '邀请成员' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^设为(编辑者|成员)/ })).toBeNull();
     expect(screen.queryByRole('button', { name: '创建座位' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '话题管理' }));
     const dialog = screen.getByRole('dialog', { name: '话题管理' });
     expect(within(dialog).queryByRole('button', { name: '暂停话题' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('combobox', { name: '可见性' })).toBeNull();
     fireEvent.change(within(dialog).getByLabelText('话题标题'), { target: { value: '更新内容' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
     await waitFor(() =>
@@ -524,12 +554,362 @@ it.each(['active', 'invited'])(
         expect.objectContaining({
           method: 'PATCH',
           path: route,
-          body: { title: '更新内容', description: '' },
+          body: { title: '更新内容' },
         }),
       ),
     );
   },
 );
+
+it.each([
+  ['open', 'private'],
+  ['private', 'open'],
+])('retries a %s to %s visibility change without touching text', async (from, to) => {
+  const read = call.getMockImplementation()!;
+  let visibility = from;
+  const writes: unknown[] = [];
+  call.mockImplementation(async (params) => {
+    if (params.path !== route) return read(params);
+    if (params.method === 'PATCH') {
+      writes.push(params.body);
+      if (writes.length === 1) throw new HttpError('http', '暂无修改权限', 403);
+      visibility = to;
+    }
+    return {
+      id: topicId,
+      title,
+      description: '保留原文  ',
+      visibility,
+      creatorId: member.participantId,
+      status: 'active',
+      participants,
+    };
+  });
+  render(room());
+  fireEvent.click(await screen.findByRole('button', { name: '查看成员' }));
+  fireEvent.click(screen.getByRole('button', { name: '话题管理' }));
+  const dialog = within(screen.getByRole('dialog', { name: '话题管理' }));
+  const select = dialog.getByRole('combobox', { name: '可见性' });
+  expect(select).toHaveValue(from);
+  fireEvent.change(select, { target: { value: to } });
+  fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+  expect(await dialog.findByRole('alert')).toHaveTextContent('暂无修改权限');
+  expect(select).toHaveValue(to);
+  fireEvent.click(dialog.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '话题管理' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: '话题管理' }));
+  expect(screen.getByRole('combobox', { name: '可见性' })).toHaveValue(to);
+  expect(writes).toEqual([{ visibility: to }, { visibility: to }]);
+});
+
+it.each(['closed', 'archived'])(
+  'prevents invitations and metadata changes for a %s topic while preserving available status actions',
+  async (status) => {
+    call.mockResolvedValueOnce({
+      ...managedRoom(agent, {
+        ...agent,
+        participantId: 'invited',
+        status: 'invited',
+        role: 'editor',
+      }),
+      status,
+    });
+    render(room());
+    fireEvent.click(await screen.findByRole('button', { name: '查看成员' }));
+    expect(screen.queryByRole('button', { name: '邀请成员' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^设为(编辑者|成员)/ })).toBeNull();
+    if (status === 'closed') {
+      fireEvent.click(screen.getByRole('button', { name: '话题管理' }));
+      expect(screen.getByRole('button', { name: '重开话题' })).toBeVisible();
+      expect(screen.queryByRole('textbox', { name: '话题标题' })).toBeNull();
+      expect(screen.queryByRole('combobox', { name: '可见性' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+    } else {
+      expect(screen.queryByRole('button', { name: '话题管理' })).toBeNull();
+    }
+  },
+);
+
+it.each([
+  ['human', 'active'],
+  ['human', 'invited'],
+  ['agent', 'active'],
+  ['agent', 'invited'],
+])(
+  'changes a %s role in both directions without changing its %s membership',
+  async (participantType, status) => {
+    const target = { ...member, name: '晴岚', participantId: 'target', participantType, status };
+    const read = call.getMockImplementation()!;
+    const roles = ['member', 'editor', 'member'];
+    call.mockImplementation(async (params) => {
+      if (params.path === route) return managedRoom({ ...target, role: roles.shift()! });
+      if (params.path === route + '/add-editor' || params.path === route + '/remove-editor')
+        return {};
+      return read(params);
+    });
+    const drawer = await openMembers();
+    const group = within(
+      drawer.getByRole('region', { name: status === 'active' ? '活跃成员' : '待接受邀请' }),
+    );
+    expect(!!drawer.queryByText(/无需接受邀请即可修改话题标题和描述/)).toBe(status === 'invited');
+    fireEvent.click(group.getByRole('button', { name: '设为编辑者 晴岚' }));
+    const demote = await group.findByRole('button', { name: '设为成员 晴岚' });
+    expect(group.getByText(/ · 编辑/)).toBeVisible();
+    fireEvent.click(demote);
+    expect(await group.findByRole('button', { name: '设为编辑者 晴岚' })).toBeEnabled();
+    expect(group.queryByText(/ · 编辑/)).toBeNull();
+    expect(roles).toHaveLength(0);
+    expect(postedActions()).toEqual([
+      { path: route + '/add-editor', body: { agentId: 'target', requireExisting: true } },
+      { path: route + '/remove-editor', body: { agentId: 'target' } },
+    ]);
+  },
+);
+
+it('allows an admin to clean up deleted editors but never grant to deleted or protected members', async () => {
+  mockUserRole = 'admin';
+  const deletedAt = '2026-12-20T00:00:00.000Z';
+  const former = { ...member, name: '旧用户', participantId: 'former', deletedAt };
+  const read = call.getMockImplementation()!;
+  let role = 'editor';
+  call.mockImplementation(async (params) => {
+    if (params.path === route)
+      return {
+        id: topicId,
+        title,
+        status: 'active',
+        creatorId: 'creator',
+        participants: [
+          member,
+          { ...member, participantId: 'creator' },
+          { ...agent, participantId: 'host', role: 'moderator' },
+          { ...agent, participantId: 'unknown', role: 'custom' },
+          { ...agent, participantId: 'deleted', deletedAt },
+          { ...agent, participantId: 'left', status: 'left' },
+          { ...former, role },
+        ],
+      };
+    if (params.path === route + '/remove-editor') {
+      role = 'member';
+      return {};
+    }
+    return read(params);
+  });
+  const drawer = await openMembers();
+  const actions = () => drawer.queryAllByRole('button', { name: /^设为(编辑者|成员)/ });
+  expect(actions()).toHaveLength(1);
+  fireEvent.click(drawer.getByRole('button', { name: '设为成员 旧用户' }));
+  await waitFor(() => expect(actions()).toHaveLength(0));
+  expect(drawer.getByText('旧用户')).toBeVisible();
+  expect(postedActions()).toEqual([
+    { path: route + '/remove-editor', body: { agentId: 'former' } },
+  ]);
+});
+
+it('requires verified ownership of the creator agent before showing role actions', async () => {
+  const owner = deferred<{ id: string; ownerId: string }>();
+  const read = call.getMockImplementation()!;
+  call.mockImplementation(async (params) => {
+    if (params.path === route)
+      return {
+        ...managedRoom(agent, { ...member, participantId: 'other', name: '同事' }),
+        creatorId: agent.participantId,
+      };
+    if (params.path === '/agents/' + agent.participantId) return owner.promise;
+    return read(params);
+  });
+  const drawer = await openMembers();
+  expect(drawer.queryByRole('button', { name: /^设为编辑者/ })).toBeNull();
+  owner.resolve({ id: agent.participantId, ownerId: member.participantId });
+  expect(await drawer.findByRole('button', { name: '设为编辑者 同事' })).toBeEnabled();
+  expect(drawer.getAllByRole('button', { name: /^设为编辑者/ })).toHaveLength(1);
+});
+
+it('shows a denied demotion in the normal room drawer and keeps the server role', async () => {
+  const read = call.getMockImplementation()!;
+  call.mockImplementation(async (params) => {
+    if (params.path === route) return managedRoom({ ...agent, role: 'editor' });
+    if (params.path === route + '/remove-editor') throw new HttpError('http', '没有管理权限', 403);
+    return read(params);
+  });
+  const drawer = await openMembers();
+  fireEvent.click(drawer.getByRole('button', { name: '设为成员 ' + agent.name }));
+  expect(await drawer.findByRole('alert')).toHaveTextContent('没有管理权限');
+  await waitFor(() =>
+    expect(drawer.getByRole('button', { name: '设为成员 ' + agent.name })).toBeEnabled(),
+  );
+  expect(drawer.queryByRole('button', { name: /^设为编辑者/ })).toBeNull();
+  expect(postedActions()).toEqual([
+    { path: route + '/remove-editor', body: { agentId: agent.participantId } },
+  ]);
+});
+
+it('refreshes after a revoked invitation conflicts with a grant and never recreates the invitation', async () => {
+  const read = call.getMockImplementation()!;
+  let revoked = false;
+  call.mockImplementation(async (params) => {
+    if (params.path === route)
+      return revoked ? managedRoom() : managedRoom({ ...agent, status: 'invited' });
+    if (params.path === route + '/add-editor') {
+      revoked = true;
+      throw new HttpError('http', 'Invite the participant before promoting to editor', 409);
+    }
+    return read(params);
+  });
+  const drawer = await openMembers();
+  fireEvent.click(drawer.getByRole('button', { name: '设为编辑者 ' + agent.name }));
+  expect(await drawer.findByRole('alert')).toHaveTextContent('话题或成员状态已变更');
+  await waitFor(() => expect(drawer.queryByText(agent.name)).toBeNull());
+  expect(drawer.queryByRole('button', { name: /^撤销邀请/ })).toBeNull();
+  expect(postedActions()).toEqual([
+    { path: route + '/add-editor', body: { agentId: agent.participantId, requireExisting: true } },
+  ]);
+});
+
+it('disables stale actions during a grant and retries only the failed detail read', async () => {
+  const read = call.getMockImplementation()!;
+  const grant = deferred<boolean>();
+  let reads = 0;
+  call.mockImplementation(async (params) => {
+    if (params.path === route) {
+      reads += 1;
+      if (reads === 2) throw new HttpError('network', '连接中断');
+      return managedRoom({ ...agent, role: reads === 1 ? 'member' : 'editor' });
+    }
+    if (params.path === route + '/add-editor') return grant.promise;
+    return read(params);
+  });
+  const drawer = await openMembers();
+  const promote = drawer.getByRole('button', { name: '设为编辑者 ' + agent.name });
+  const remove = drawer.getByRole('button', { name: '移除成员 ' + agent.name });
+  fireEvent.click(promote);
+  expect(promote).toBeDisabled();
+  expect(remove).toBeDisabled();
+  grant.resolve(true);
+  const retry = await drawer.findByRole('button', { name: '刷新话题资料' });
+  expect(promote).toBeDisabled();
+  expect(remove).toBeDisabled();
+  fireEvent.click(retry);
+  expect(await drawer.findByRole('button', { name: '设为成员 ' + agent.name })).toBeEnabled();
+  expect(retry).not.toBeInTheDocument();
+  expect(reads).toBe(3);
+  expect(postedActions()).toEqual([
+    { path: route + '/add-editor', body: { agentId: agent.participantId, requireExisting: true } },
+  ]);
+});
+
+it.each([
+  ['human', 'active', 'editor', true, 'uninvite-user', { userId: 'target' }],
+  ['human', 'invited', 'editor', true, 'uninvite-user', { userId: 'target' }],
+  ['agent', 'active', 'editor', true, 'remove-participant', { participantId: 'target' }],
+  ['agent', 'invited', 'editor', false, 'uninvite-agent', { agentId: 'target' }],
+  ['human', 'active', 'member', false, 'uninvite-user', { userId: 'target' }],
+] as const)(
+  'warns about retained rights only when removing a %s %s %s keeps them',
+  async (participantType, status, role, warn, endpoint, body) => {
+    const target = {
+      ...member,
+      name: '晴岚',
+      participantId: 'target',
+      participantType,
+      status,
+      role,
+    };
+    const read = call.getMockImplementation()!;
+    call.mockImplementation(async (params) => {
+      if (params.path === route) return managedRoom(target);
+      if (params.path === route + '/' + endpoint) return {};
+      return read(params);
+    });
+    const drawer = await openMembers();
+    const name = status === 'invited' ? '撤销邀请 晴岚' : '移除成员 晴岚';
+    fireEvent.click(drawer.getByRole('button', { name }));
+    const dialog = within(screen.getByRole('dialog', { name }));
+    expect(!!dialog.queryByText(/重新邀请后，对方仍是编辑者.*请先设为成员/)).toBe(warn);
+    fireEvent.click(dialog.getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name })).toBeNull());
+    expect(postedActions()).toEqual([{ path: route + '/' + endpoint, body }]);
+  },
+);
+
+it.each(['agent', 'human'])(
+  'searches the shared %s directory and uses the topic-specific invitation body',
+  async (kind) => {
+    const read = call.getMockImplementation()!;
+    const invited = { ...agent, participantId: 'invited', name: '已邀请', status: 'invited' };
+    const path = kind === 'agent' ? '/agents/directory?' : '/users?';
+    const invite = route + (kind === 'agent' ? '/invite-agent' : '/invite-user');
+    call.mockImplementation(async (params) => {
+      if (params.path === route)
+        return {
+          id: topicId,
+          title,
+          status: 'active',
+          creatorId: member.participantId,
+          participants: [...participants, invited],
+        };
+      if (params.path === invite) return true;
+      if (params.path.startsWith('/agents/directory?') || params.path.startsWith('/users?')) {
+        return {
+          items: [
+            { id: 'human', name: '本人' },
+            { id: agent.participantId, name: '已加入' },
+            { id: invited.participantId, name: '已邀请' },
+            { id: 'new', name: params.path.includes('&q=demo') ? 'Demo' : '候选' },
+          ],
+          hasNext: false,
+          page: 1,
+        };
+      }
+      return read(params);
+    });
+    render(room());
+    fireEvent.click(await screen.findByRole('button', { name: '查看成员' }));
+    fireEvent.click(screen.getByRole('button', { name: '邀请成员' }));
+    const dialog = within(screen.getByRole('dialog', { name: '邀请成员' }));
+    if (kind === 'human')
+      fireEvent.change(dialog.getByRole('combobox', { name: '身份' }), { target: { value: kind } });
+    fireEvent.click(await dialog.findByRole('radio', { name: '候选' }));
+    expect(dialog.getAllByRole('radio')).toHaveLength(1);
+    const search = dialog.getByRole('textbox', { name: '搜索成员' });
+    fireEvent.change(search, { target: { value: 'demo' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    const send = dialog.getByRole('button', { name: '发送邀请' });
+    expect(send).toBeDisabled();
+    fireEvent.click(await dialog.findByRole('radio', { name: 'Demo' }));
+    expect(call).toHaveBeenCalledWith(
+      expect.objectContaining({ path: path + 'page=1&pageSize=25&q=demo' }),
+    );
+    fireEvent.click(send);
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '邀请成员' })).toBeNull());
+    expect(call).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        path: invite,
+        body: kind === 'agent' ? { agentId: 'new' } : { userId: 'new' },
+      }),
+    );
+  },
+);
+
+it('keeps a public topic reader out of management and invitation flows', async () => {
+  call.mockResolvedValueOnce({
+    id: topicId,
+    title,
+    status: 'active',
+    visibility: 'open',
+    creatorId: 'other',
+    participants: [member, agent, { ...member, participantId: 'other' }],
+  });
+  render(room());
+  fireEvent.click(await screen.findByRole('button', { name: '查看成员' }));
+  expect(screen.queryByRole('button', { name: '话题管理' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '邀请成员' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^设为(编辑者|成员)/ })).toBeNull();
+  expect(call.mock.calls.some(([input]) => /^\/(agents\/directory|users)\?/.test(input.path))).toBe(
+    false,
+  );
+});
 
 it('rejects a legacy roundtable response before loading messages, seats or approvals', async () => {
   call.mockResolvedValueOnce({

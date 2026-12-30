@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 设备显示名、设备凭据、连接租约和强制撤权。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.20、§12.34、§12.37
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.20、§12.34、§12.37、§12.45、§12.47
  * [关键不变量] 只接受已授权设备凭据，公开渠道与审计均不写凭据、路径或对话。
  *   工作区的可选新建权限随当前租约返回，不写入配对授权或 hello 快照。
  * [修改检查]
@@ -201,11 +201,17 @@ export class RemoteAccessService {
     endpointId: string,
     request: DiscoveryPolicy,
     claudeAware = false,
+    antigravityAware = false,
   ): Promise<{ revision: number }> {
     const { policy, leaseId } = await this.store.transaction(async (tx) => {
       await tx.lockOwner(ownerId);
       const { leaseId } = await tx.lockEndpoint(ownerId, endpointId);
-      const state = changePolicy(await this.discovery(tx, endpointId), request, claudeAware);
+      const state = changePolicy(
+        await this.discovery(tx, endpointId),
+        request,
+        claudeAware,
+        antigravityAware,
+      );
       await this.project(tx, endpointId, state);
       await this.withdraw(tx, endpointId);
       await tx.rows('UPDATE remote_endpoints SET lease_id=NULL WHERE id=$1', [endpointId]);
@@ -227,7 +233,7 @@ export class RemoteAccessService {
     return { revision: policy.revision };
   }
 
-  async endpoints(ownerId: string): Promise<RemoteEndpoint[]> {
+  async endpoints(ownerId: string, antigravityCreation = false): Promise<RemoteEndpoint[]> {
     const rows = await this.store.transaction((tx) =>
       tx.rows<
         Omit<RemoteEndpoint, 'online' | 'lastSeenAt' | 'discovery' | 'connectorUpdate'> & {
@@ -263,7 +269,7 @@ export class RemoteAccessService {
         },
       }),
       workspaces: endpoint.workspaces.map((workspace) =>
-        this.signals.projectWorkspace(endpoint.id, leaseId, workspace),
+        this.signals.projectWorkspace(endpoint.id, leaseId, workspace, antigravityCreation),
       ),
       online: this.signals.online(endpoint.id, leaseId),
       lastSeenAt: lastSeenAt?.toISOString() ?? null,

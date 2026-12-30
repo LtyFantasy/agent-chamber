@@ -20,9 +20,9 @@ import {
   parseRoomAgenda,
   readTopicCreatorOwnership,
   removeTopicMember,
+  setTopicEditor,
   submitTopicVerdict,
   updateTopicText,
-  type CandidateKind,
   type SeatInput,
   type TopicSeat,
   type TopicStatusAction,
@@ -31,12 +31,8 @@ import { HttpError, resolveApiAssetUrl } from '../../lib/http';
 import type { RoomDetail } from '../../lib/topic-room-api';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
 import { Avatar, Button, Drawer, Loading, Tag, useToast, type ButtonProps } from '../../ui';
-import {
-  CreateSeatDialog,
-  InviteTopicDialog,
-  TopicConfirmation,
-  TopicManagementDialog,
-} from './TopicContextDialogs';
+import { InviteMemberDialog } from '../../components/InviteMemberDialog';
+import { CreateSeatDialog, TopicConfirmation, TopicManagementDialog } from './TopicContextDialogs';
 import type { useRoundtableContext } from './use-roundtable-context';
 import { roomError, type RoomRequest } from './use-room-request';
 
@@ -146,11 +142,11 @@ function ContextButton(props: ButtonProps) {
 function MemberList({
   members,
   empty,
-  onRemove,
+  renderActions,
 }: {
   members: TopicParticipant[];
   empty: string;
-  onRemove: (participant: TopicParticipant) => ReactNode;
+  renderActions: (participant: TopicParticipant) => ReactNode;
 }) {
   const tr = useUiText();
   if (!members.length) return <p className="text-body-small text-mute">{empty}</p>;
@@ -167,18 +163,18 @@ function MemberList({
               avatarUrl: resolveApiAssetUrl(participant.avatarUrl),
             }}
           />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-20 flex-1">
             <p title={participant.name} className="truncate text-step-12-5 text-ink">
               {participant.name}
             </p>
-            <p className="truncate text-caption text-mute">
+            <p className="text-caption text-mute-strong">
               {participant.participantType === 'agent' ? tr('common.agent') : tr('common.human')}
               {participant.role === TopicParticipantRole.MODERATOR && tr('topics.hostSuffix')}
               {participant.role === TopicParticipantRole.EDITOR && tr('topics.editorSuffix')}
               {participant.deletedAt && tr('common.deletedMarker')}
             </p>
           </div>
-          {onRemove(participant)}
+          {renderActions(participant)}
         </li>
       ))}
     </ul>
@@ -309,6 +305,7 @@ interface TopicContextProps {
  * [权威文档] DocSpace / docs/frontend/frontend-architecture.md
  *           「Web Next Topics：频道目录与聊天室」→「上下文与治理」。
  * [关键不变量] 内容编辑可授予话题编辑者。成员、状态操作收口到治理资格。
+ *           设置编辑者只改现有参与者角色。移除和撤邀是独立操作。
  *           写入由服务端重新授权，所有回执和刷新都在当前话题会话内。
  * [关联代码] src/lib/topic-governance-api.ts、TopicRoom.tsx、TopicContextDialogs.tsx。
  * [修改检查]
@@ -345,19 +342,25 @@ export function TopicContext({
     [room.creatorId, user.id],
   );
   const ownership = useAuthenticatedRead(
-    !directManager && room.creatorId && creator?.participantType !== 'human' ? readOwner : null,
+    !directManager && room.creatorId && !creator?.deletedAt && creator?.participantType !== 'human'
+      ? readOwner
+      : null,
   );
   const canManage = directManager || (ownership.state.status === 'ready' && ownership.state.data);
+  const editable = room.status !== TopicStatus.CLOSED && room.status !== TopicStatus.ARCHIVED;
   const canEdit =
-    canManage ||
-    room.participants.some(
-      (participant) =>
-        participant.participantId === user.id &&
-        participant.role === TopicParticipantRole.EDITOR &&
-        !participant.deletedAt &&
-        (participant.status === ParticipantStatus.INVITED ||
-          participant.status === ParticipantStatus.ACTIVE),
-    );
+    editable &&
+    (canManage ||
+      room.participants.some(
+        (participant) =>
+          participant.participantId === user.id &&
+          participant.participantType === 'human' &&
+          participant.role === TopicParticipantRole.EDITOR &&
+          !participant.deletedAt &&
+          (participant.status === ParticipantStatus.INVITED ||
+            participant.status === ParticipantStatus.ACTIVE),
+      ));
+  const hasManagement = canEdit || (canManage && statusActions[room.status].length > 0);
   const active = room.participants.filter(
     (participant) => participant.status === ParticipantStatus.ACTIVE,
   );
@@ -389,6 +392,7 @@ export function TopicContext({
       updateRoom?: boolean;
       updateSeats?: boolean;
       updateApprovals?: boolean;
+      roleChange?: boolean;
       receipt?: (value: T) => string;
     },
   ) {
@@ -409,8 +413,11 @@ export function TopicContext({
       if (settings.updateRoom) await reconcileRoom();
     } catch (cause) {
       const failure = roomError(cause, tr('topics.operationFailed'));
-      if (failure) setError(failure);
-      if (cause instanceof HttpError && cause.status === 409) {
+      if (!failure) return;
+      const conflict = cause instanceof HttpError && cause.status === 409;
+      setError(settings.roleChange && conflict ? tr('topics.editorConflict') : failure);
+      // 撤邀、他人降级或写回执丢失时只重读，绝不按旧角色重发操作。
+      if (conflict || settings.roleChange) {
         if (settings.updateApprovals) void roundtable?.approvals.refresh();
         if (settings.updateSeats) void roundtable?.seats.refresh();
         if (settings.updateRoom) await reconcileRoom();
@@ -440,49 +447,83 @@ export function TopicContext({
     }
   }
 
-  function memberAction(participant: TopicParticipant) {
+  function memberActions(participant: TopicParticipant) {
     if (
+      !editable ||
       !canManage ||
       participant.participantId === user.id ||
       participant.participantId === room.creatorId
     )
       return null;
+    const editor = participant.role === TopicParticipantRole.EDITOR;
+    const canChangeRole =
+      editor || (participant.role === TopicParticipantRole.MEMBER && !participant.deletedAt);
+    const roleLabel = tr(editor ? 'docs.makeMember' : 'docs.makeEditor');
     const revoke = participant.status === ParticipantStatus.INVITED;
     const title =
       (revoke ? tr('topics.revokeInvitationPrefix') : tr('topics.removeMemberPrefix')) +
       participant.name;
+    const prompt = revoke ? tr('topics.revokeInvitationPrompt') : tr('topics.removeMemberPrompt');
+    // 只有撤销待接受的 Agent 邀请会删除参与行，其余移除会保留原角色。
+    const keepsEditor = editor && (!revoke || participant.participantType === 'human');
+    const disabled = pending || refreshFailed;
     return (
-      <ContextButton
-        aria-label={title}
-        variant="ghost"
-        disabled={pending}
-        onClick={() =>
-          openDialog({
-            title,
-            detail: revoke ? tr('topics.revokeInvitationPrompt') : tr('topics.removeMemberPrompt'),
-            confirm: () =>
+      <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+        {canChangeRole && (
+          <ContextButton
+            aria-label={`${roleLabel} ${participant.name}`}
+            variant="ghost"
+            disabled={disabled}
+            onClick={() =>
               void run(
                 (token, signal) =>
-                  removeTopicMember(
-                    room.id,
-                    participant.participantType,
-                    participant.participantId,
-                    revoke,
-                    token,
-                    signal,
-                  ),
+                  setTopicEditor(room.id, participant.participantId, !editor, token, signal),
                 {
-                  next: null,
                   updateRoom: true,
+                  roleChange: true,
                   receipt: () =>
-                    revoke ? tr('topics.invitationRevoked') : tr('topics.memberRemoved'),
+                    tr(editor ? 'docs.editorDemoted' : 'docs.editorAssigned', {
+                      value: participant.name,
+                    }),
                 },
-              ),
-          })
-        }
-      >
-        {revoke ? tr('common.revoke') : tr('common.remove')}
-      </ContextButton>
+              )
+            }
+          >
+            {roleLabel}
+          </ContextButton>
+        )}
+        <ContextButton
+          aria-label={title}
+          variant="ghost"
+          disabled={disabled}
+          onClick={() =>
+            openDialog({
+              title,
+              detail: keepsEditor ? `${prompt} ${tr('topics.editorReinviteHint')}` : prompt,
+              confirm: () =>
+                void run(
+                  (token, signal) =>
+                    removeTopicMember(
+                      room.id,
+                      participant.participantType,
+                      participant.participantId,
+                      revoke,
+                      token,
+                      signal,
+                    ),
+                  {
+                    next: null,
+                    updateRoom: true,
+                    receipt: () =>
+                      revoke ? tr('topics.invitationRevoked') : tr('topics.memberRemoved'),
+                  },
+                ),
+            })
+          }
+        >
+          {revoke ? tr('common.revoke') : tr('common.remove')}
+        </ContextButton>
+      </div>
     );
   }
 
@@ -575,12 +616,12 @@ export function TopicContext({
               </ContextButton>
             </nav>
           )}
-          {!dialog && error && (
-            <p className="break-words text-body-small text-rose" role="alert">
-              {error}
-            </p>
-          )}
         </ContextSection>
+      )}
+      {!dialog && error && (
+        <p className="break-words text-body-small text-rose" role="alert">
+          {error}
+        </p>
       )}
       {refreshFailed && (
         <div className="space-y-1 text-body-small" role="status">
@@ -593,20 +634,16 @@ export function TopicContext({
       {ownership.state.status === 'error' && (
         <ContextButton onClick={ownership.retry}>{tr('topics.retryPermissions')}</ContextButton>
       )}
-      {(canEdit || canManage) && (
+      {hasManagement && (
         <div className="flex flex-wrap gap-1.5">
-          {canEdit && (
-            <ContextButton disabled={pending} onClick={() => openDialog('manage')}>
-              {tr('topics.manageTopic')}
+          <ContextButton disabled={pending} onClick={() => openDialog('manage')}>
+            {tr('topics.manageTopic')}
+          </ContextButton>
+          {canManage && editable && (
+            <ContextButton disabled={pending} onClick={() => openDialog('invite')}>
+              {tr('common.inviteMember')}
             </ContextButton>
           )}
-          {canManage &&
-            room.status !== TopicStatus.CLOSED &&
-            room.status !== TopicStatus.ARCHIVED && (
-              <ContextButton disabled={pending} onClick={() => openDialog('invite')}>
-                {tr('common.inviteMember')}
-              </ContextButton>
-            )}
         </div>
       )}
       {roundtable && (
@@ -672,13 +709,20 @@ export function TopicContext({
         </ContextSection>
       )}
       <ContextSection title={tr('topics.activeMembers')} count={active.length}>
-        <MemberList members={active} empty={tr('topics.noActiveMembers')} onRemove={memberAction} />
+        <MemberList
+          members={active}
+          empty={tr('topics.noActiveMembers')}
+          renderActions={memberActions}
+        />
       </ContextSection>
       <ContextSection title={tr('topics.pendingInvitations')} count={invited.length}>
+        {canManage && editable && invited.length > 0 && (
+          <p className="text-caption text-mute-strong">{tr('topics.invitedEditorHint')}</p>
+        )}
         <MemberList
           members={invited}
           empty={tr('topics.noPendingInvitations')}
-          onRemove={memberAction}
+          renderActions={memberActions}
         />
       </ContextSection>
       <TopicReferences room={room} />
@@ -697,31 +741,35 @@ export function TopicContext({
       <Drawer open={drawerOpen} onClose={closeDrawer} title={tr('topics.channelMembers')}>
         {content}
       </Drawer>
-      {dialog === 'manage' && canEdit && (
+      {dialog === 'manage' && hasManagement && (
         <TopicManagementDialog
           {...action}
           room={room}
+          editable={editable}
           canManage={canManage}
           statusActions={manageButtons}
-          save={(title, description) =>
-            void run(
-              (token, signal) => updateTopicText(room.id, title, description, token, signal),
-              { next: null, updateRoom: true, receipt: () => tr('topics.topicSaved') },
-            )
+          save={(patch) =>
+            void run((token, signal) => updateTopicText(room.id, patch, token, signal), {
+              next: null,
+              updateRoom: true,
+              receipt: () => tr('topics.topicSaved'),
+            })
           }
         />
       )}
-      {dialog === 'invite' && canManage && (
-        <InviteTopicDialog
+      {dialog === 'invite' && canManage && editable && (
+        <InviteMemberDialog
+          topic
           {...action}
           excluded={
             new Set([
               user.id,
+              room.creatorId ?? '',
               ...active.map((p) => p.participantId),
               ...invited.map((p) => p.participantId),
             ])
           }
-          invite={(kind: CandidateKind, id: string) =>
+          invite={(kind, id) =>
             void run((token, signal) => inviteTopicMember(room.id, kind, id, token, signal), {
               next: null,
               updateRoom: true,

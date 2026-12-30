@@ -1,5 +1,5 @@
 /**
- * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.19
+ * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.19、§12.43
  * 单设备从实时目录按 ID 读取。列表不拉取逐台协作策略，摘要不参与权限决策。
  * 与 AccessDialog、CollaborationDialog 和 tests/remote.test.tsx 同步维护。
  */
@@ -14,6 +14,7 @@ import type { RemoteApi } from '../../lib/remote-api';
 import { Icon, IconButton, Modal, StatusDot, type IconName } from '../../ui';
 import type { Dialog } from './AccessDialog';
 import { ConnectorStatus } from './ConnectorStatus';
+import { DeviceRuntime } from './DeviceRuntime';
 import { clientName } from './DiscoveryEditor';
 import { installerTargets } from './connector-install';
 import { time } from './SessionInfo';
@@ -356,7 +357,9 @@ export function DeviceDetails({ device, notice, api, usable, pending, close, nav
               </div>
             </div>
             <div className="px-4 sm:px-6 pb-3">
-              {/* 运行状态可作为独立区段插在设备摘要与设置列表之间。 */}
+              {usable && device.online && (
+                <DeviceRuntime key={device.id} api={api} id={device.id} />
+              )}
               {notice && (
                 <p role="status" className="pb-3 text-teal-d">
                   {notice}

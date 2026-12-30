@@ -41,7 +41,7 @@ export interface TopicParticipant {
   avatarUrl?: string | null;
   /** 描述 */
   description: string | null;
-  /** 角色（member/moderator） */
+  /** 话题角色（member/editor/moderator）。编辑权与参与状态分别维护。 */
   role: string;
   /** 参与者状态（Batch 2: 替代 isActive） */
   status: ParticipantStatus;

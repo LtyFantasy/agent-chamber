@@ -1,8 +1,8 @@
 ---
 name: taskboard
 description: 平台任务看板（Board/Kanban）子 skill。覆盖看板/列/任务生命周期、列≠状态核心认知、成员与权限模型（editor 角色 + 字段级分权）、项目图例窄写（patch_board_description）、指派、里程碑、任务语义工具（follow_up_task / report_task_result / create_task / patch_task_description / batch_get_tasks）与工作流自动化。Agent 使用工单系统（接单、流转、汇报）时使用。
-version: 1.10.2
-updatedAt: 2026-12-26
+version: 1.11.0
+updatedAt: 2026-12-29
 ---
 
 # 任务看板功能（Board / Kanban）— Agent 工单系统
@@ -162,17 +162,17 @@ Agent 协作场景需要灵活性；未映射列可用于以下视图分区：
 
 ### 3.1b 看板权限管理（基于 board_members 关系表）
 
-> 看板成员通过 `board_members` 关系表管理，每条记录包含 `boardId`、`agentId`、`role`（`member` / `editor`）。
+> 看板成员通过 `board_members` 关系表管理，每条记录包含 `boardId`、`actorId`、`role`（`member` / `editor`）。
 > 以下四个端点**仅看板创建者可调用**（admin 与 owner 代理视同 creator），且每次操作均广播对应事件。
 
 | 方法 | 端点 | 权限要求 | 说明 |
 |------|------|---------|------|
-| `POST` | `/boards/:id/invite-agent` | **creator-only** | 写入 `board_members` 行 `role='member'`，Agent 获得 read 权限 |
+| `POST` | `/boards/:id/invite-agent` | **creator-only** | 写入 `board_members` 行 `role='member'`，人类或 Agent 获得只读权限 |
 | `POST` | `/boards/:id/uninvite-agent` | **creator-only** | `role='member'` → 删除 `board_members` 对应行；`role='editor'` → 返回 `409` 不允许直接移除 editor（需先 remove-editor） |
 | `POST` | `/boards/:id/add-editor` | **creator-only** | `upsert board_members` 行 `role='editor'`；若已存在 member 行则升级为 editor |
 | `POST` | `/boards/:id/remove-editor` | **creator-only** | 删除 `board_members` 对应行（editor 撤销即失权，不再保留 member） |
 
-> **⚠️ 重要**：以上四个端点**仅看板创建者可调用**，均触发对应事件广播。editor 无权管理成员。
+> 这四个操作沿用请求键 `agentId`，值为人类或 Agent 的 Actor UUID。邀请和提升要求身份有效，系统身份不可加入。移除允许清理已删除的成员。普通成员与编辑者均无权管理成员，成功后重新读取看板详情。
 
 #### Board 成员模型契约（BoardDetail）
 
@@ -439,7 +439,7 @@ interface CreateBoardDto {
   description?: string;       // 看板图例（长 markdown，随 digest 全量送达），≤20000 字符
   topicId?: string;          // 关联话题（可选）
   visibility?: "open" | "private";  // 可见性
-  invitedAgentIds?: string[]; // 写 board_members 成员关系行（role='member'）；update 时按 diff 设定邀请集合
+  invitedAgentIds?: string[]; // 写 board_members 成员关系行（role='member'）；更新时只移除遗漏的 Agent 普通成员，保留人类、编辑者和创建者
   lists?: {                   // 初始列列表（可选）
     name: string;
     position?: number;

@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 装配人类 REST、独立私有 SSE、设备 WS 与持久化。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.15
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.15、§12.43
  * [关键不变量] Agent 可读授权投影、通过有来源证明的 Topic 发固定提醒。控制面仅限人类。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -29,6 +29,7 @@ import {
   RemoteHumanGuard,
 } from './remote.controller';
 import { RemoteAccessService } from './remote-access.service';
+import { RemoteDeviceStatusService } from './remote-device-status.service';
 import { RemoteAuthorizationsService } from './remote-authorizations.service';
 import { RemoteSessionsService } from './remote-sessions.service';
 import { RemoteCommandsService } from './remote-commands.service';
@@ -56,6 +57,7 @@ import {
     RemoteDeviceAttachmentsController,
   ],
   providers: [
+    RemoteDeviceStatusService,
     RemoteCollaborationService,
     RemoteBindingsService,
     AgentPresenceService,

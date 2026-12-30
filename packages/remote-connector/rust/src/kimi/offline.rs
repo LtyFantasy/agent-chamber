@@ -2,49 +2,19 @@
 //! A live WAL can carry revocations. An immutable read is safe only without it.
 use super::*;
 use files::Stamp;
-use rusqlite::{Connection, OpenFlags};
 use sha1::{Digest, Sha1};
 use std::io::{BufRead, BufReader, Read};
 
-#[derive(Clone, PartialEq)]
-struct IndexVersion {
-    profile: String,
-    main: Stamp,
-    wal: Option<Stamp>,
-}
-fn version(home: &Path) -> Result<(IndexVersion, url::Url)> {
+fn version(home: &Path) -> Result<(files::SqliteVersion, url::Url)> {
     let profile = files::direct(home)?;
-    let dir = home.join("database");
-    let db = dir.join("session-index-v5.sqlite");
-    let main = files::identity(&db)?;
-    let side = |suffix: &str| -> Result<Option<Stamp>> {
-        let p = dir.join(format!("session-index-v5.sqlite-{suffix}"));
-        match p.symlink_metadata() {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            _ => Ok(Some(files::identity(&p)?)),
-        }
-    };
-    let wal = side("wal")?;
-    let live = wal.as_ref().is_some_and(|s| s.len > 0);
-    let shm = side("shm")?;
-    ensure!(
-        main.len > 0
-            && (!live || shm.is_some_and(|s| s.len > 0))
-            && side("journal")?.is_none_or(|s| s.len == 0),
-        "unsettled Kimi DB"
-    );
-    let mut url = url::Url::from_file_path(db).map_err(|_| anyhow!("invalid db path"))?;
-    url.set_query(Some(if live {
-        "mode=ro"
-    } else {
-        "mode=ro&immutable=1"
-    }));
-    Ok((IndexVersion { profile, main, wal }, url))
+    let (mut stamp, url) = files::sqlite_version(&home.join("database/session-index-v5.sqlite"))?;
+    stamp.profile = profile;
+    Ok((stamp, url))
 }
 
 #[derive(Default)]
 pub(super) struct Index {
-    stamp: Option<IndexVersion>,
+    stamp: Option<files::SqliteVersion>,
     rows: HashMap<String, (V, i64)>,
 }
 impl Index {
@@ -57,13 +27,7 @@ impl Index {
             "Kimi home changed"
         );
         if Some(&stamp) != self.stamp.as_ref() {
-            let db = Connection::open_with_flags(
-                url.as_str(),
-                OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | OpenFlags::SQLITE_OPEN_URI
-                    | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+            let db = files::sqlite_open(&url)?;
             ensure!(
                 db.query_row(
                     "SELECT type FROM sqlite_schema WHERE name='session_summary'",

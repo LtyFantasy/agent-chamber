@@ -27,8 +27,6 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  DocSpaceMemberRole,
-  UserRole,
   type DocDetail,
   type DocSpaceDetail,
   type DocTreeDoc,
@@ -39,7 +37,8 @@ import {
   SHELL_SEARCH_NAVIGATE_EVENT,
   type ShellSearchNavigateDetail,
 } from '../../components/shell-search-context';
-import { readCreatorOwnerProxy, readDocSpace, readSpaceDocument } from '../../lib/docs-api';
+import { spaceResource, useResourceAccess } from '../../lib/use-resource-access';
+import { readDocSpace, readSpaceDocument } from '../../lib/docs-api';
 import { docDirectoryHref, docSpaceHref, type DocBrowseQuery } from '../../lib/docs-routes';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
 import { useMediaQuery } from '../../lib/use-media-query';
@@ -158,7 +157,7 @@ function SpaceWorkspace({
 }: Omit<SceneProps, 'spaceId'> & { space: DocSpaceDetail }) {
   const tr = useUiText();
   const router = useRouter();
-  const { user, getAccessToken, refreshAccessToken } = useAuth();
+  const { getAccessToken, refreshAccessToken } = useAuth();
   const { toast } = useToast();
   // The space stays mounted while member/settings writes refresh it in place; a parent
   // revision bump would unmount the open panel and lose its focus.
@@ -201,30 +200,11 @@ function SpaceWorkspace({
   const [pendingExit, setPendingExit] = useState<PendingExit | null>(null);
   editingRef.current = editing;
 
-  const directWrite = Boolean(
-    user &&
-    (user.role === UserRole.ADMIN ||
-      space.creatorId === user.id ||
-      space.members?.some(
-        (member) => member.actorId === user.id && member.role === DocSpaceMemberRole.EDITOR,
-      )),
-  );
-  const needsOwnerProxy = Boolean(user && space.creatorId && !directWrite);
-  const readOwner = useCallback(
-    (token: string, signal: AbortSignal) =>
-      readCreatorOwnerProxy(space.creatorId ?? '', user?.id ?? '', token, signal),
-    [space.creatorId, user?.id],
-  );
-  const ownerRead = useAuthenticatedRead(needsOwnerProxy ? readOwner : null);
-  const canWrite = directWrite || (ownerRead.state.status === 'ready' && ownerRead.state.data);
-  // Structural and member actions are creator-equivalent (admin / creator / owner proxy);
-  // editors can manage content but must not see controls the API would reject with 403.
-  const isOwnerLike = Boolean(
-    user &&
-    (user.role === UserRole.ADMIN ||
-      space.creatorId === user.id ||
-      (ownerRead.state.status === 'ready' && ownerRead.state.data)),
-  );
+  const {
+    canWrite,
+    canManage: isOwnerLike,
+    owner: ownerRead,
+  } = useResourceAccess(spaceResource(space));
   const reloadSpace = useCallback(async () => {
     try {
       const next = await withAuthRetry({ getAccessToken, refreshAccessToken }, (token) =>
@@ -552,7 +532,11 @@ function SpaceWorkspace({
           role="alert"
           className="flex flex-wrap items-center gap-2 border border-amber p-3 text-body-small text-ink2"
         >
-          <span>{tr('docs.writeCheckFailed', { value: ownerRead.state.message })}</span>
+          <span>
+            {tr(canWrite ? 'common.managementCheckFailed' : 'docs.writeCheckFailed', {
+              value: ownerRead.state.message,
+            })}
+          </span>
           <Button size="sm" onClick={ownerRead.retry}>
             {tr('common.checkPermission')}
           </Button>
@@ -663,6 +647,7 @@ function SpaceWorkspace({
         space={space}
         canWrite={canWrite}
         isOwnerLike={isOwnerLike}
+        onDeleted={editing ? undefined : () => router.replace(docDirectoryHref(query.spacePage))}
         onSpaceChanged={() => void reloadSpace()}
         onDocsChanged={() => setRevision((value) => value + 1)}
       />

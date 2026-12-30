@@ -226,6 +226,7 @@ async fn connect(l: &TcpListener, issued: &Issued, excluded: Vec<Value>) -> Resu
             "Session-Tools",
             "Directory",
             "Collaboration",
+            "Device-Status",
             "Idle-Wake",
             "Presence",
             "Creation",
@@ -380,6 +381,18 @@ async fn run() -> Result<()> {
         "receipt leaked"
     );
     ensure!(core.allowed(&t).is_none() && core.commit(update(&t)).is_err());
+    // No authorized project or running harness is needed to read the host itself.
+    let id = uid();
+    send(&mut ws, &json!({"type":"getDeviceStatus","requestId":id})).await?;
+    let reading = read(&mut ws).await?;
+    ensure!(reading["type"] == "deviceStatus" && reading["requestId"] == id);
+    ensure!(
+        reading["snapshot"]["memory"]["totalBytes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    ensure!(reading["snapshot"]["cpu"]["cores"].as_u64().unwrap_or(0) > 0);
     send(&mut ws, &json!({"type":"revoked"})).await?;
     assert_eq!(task.await??, Exit::Revoked);
     ensure!(Device::read(&parent).is_err());

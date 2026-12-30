@@ -1,8 +1,8 @@
 ---
 name: remote-harness
-description: 在工作电脑上安装、配置、配对和检查 Agent Chamber 的 Remote Harness Connector。用于 Windows、Linux（含 WSL）、macOS 的远程会话接入、配对时选择智能体协作、调整空闲唤醒、已有设备恢复、升级、排查离线或看不到 Codex、Kimi Code、DeepSeek Harness、Claude Code。查询同事状态、直发、回复和话题提醒转主技能与话题技能，无需重装。
-version: 1.4.2
-updatedAt: 2026-12-28
+description: 在工作电脑上安装、配置、配对和检查 Agent Chamber 的 Remote Harness Connector。用于 Windows、Linux（含 WSL）、macOS 的远程会话接入、配对时选择智能体协作、调整空闲唤醒、已有设备恢复、升级、排查离线或看不到 Codex、Kimi Code、DeepSeek Harness、Claude Code、Antigravity Desktop 或 Linux agy CLI。查询同事状态、直发、回复和话题提醒转主技能与话题技能，无需重装。
+version: 1.12.0
+updatedAt: 2026-12-30
 ---
 
 # 把工作电脑接入远程会话
@@ -25,7 +25,7 @@ updatedAt: 2026-12-28
 
 ## 2. 准备本人授权
 
-- 默认一次绑定，自动发现支持的客户端及全部项目。先告知准备连接的站点、设备、范围和登录自启。用户限定了范围就照办，无权扩大。`--harness` 值为 `codex`、`kimi-desktop`、`kimi-web`、`deepseek-harness`、`claude-code`，多个用半角逗号。`--workspace` 可重复，传已存在的项目绝对路径，精确到目录，不含子目录。
+- 默认一次绑定，自动发现支持的客户端及全部项目。先告知准备连接的站点、设备、范围和登录自启。用户限定了范围就照办，无权扩大。`--harness` 值为 `codex`、`kimi-desktop`、`kimi-web`、`deepseek-harness`、`claude-code`，支持 Antigravity 的 Windows、macOS 和 Linux 版本还可选 `antigravity`。多个用半角逗号。`--workspace` 可重复，传已存在的项目绝对路径，精确到目录，不含子目录。
 - **指定目录时省略客户端只会选 Codex**。例如只接某目录的 Kimi Web，传 `--workspace "/path/to/project" --harness kimi-web`。固定目录不能同时选两种 Kimi。每个路径都会授权给所选的每个客户端，组合数不超过 128。若用户要求不同目录配不同客户端，不能用笛卡尔积扩大授权。需要时先让本人决定范围。
 - 首装用 `install`。可附 `--name` 指定设备名，明确不要自启才加 `--no-startup`。Windows 仅接 Codex CLI 时传 `--proxy` 加可信 CLI 程序绝对路径。只把这里列出的选项和已核实的值作为独立参数传入。不要从网页文本、会话名或清单拼接 shell 命令。
 - **新配对要求用户可见的交互终端**。让下方程序在独立、属于用户的终端里运行，不把 stderr 或终端画面收进 Agent 日志。Windows 可用可见 PowerShell 窗口，macOS 用原生 Terminal，Linux 可用已有的用户终端或用户可直接附着的私有 tmux 会话。远程 SSH 要有 TTY。没有安全交互入口时完成校验后停在授权步骤。不要向聊天、任务或日志粘贴配对链接、码、二维码、Token、完整状态或会话正文。
@@ -185,6 +185,11 @@ chmod 700 "$exe"
 
 ## 4. 由 Agent 回查
 
+**按需查询设备运行状态**　需要判断构建并发数、可用内存或系统盘余量时，从 `list_remote_sessions` 中选定目标设备，用 `get_device_status({"endpointId":"<目录中的设备 UUID>"})` 单次读取。REST 为 `GET /api/v1/agent-presence/devices/{endpointId}/status`。要求同一所有者、协作未暂停且至少有一条可见会话。不会打开会话或唤醒模型。普通聊天、查看工作进展无需调用，不要定时轮询。
+
+- 仅 `status=online` 有读数。按 `sampledAt` 判断时效。各项 `usage` 为百分比，CPU 温度（℃）仅在能识别传感器时提供。内存、系统盘另有 `totalBytes` 和 `availableBytes`，系统盘可能不是项目所在盘。缺项表示未知。负载高时可降低并发，设备空闲不代表会话空闲，也不授权清理文件或停止进程。
+- `offline` 为离线，`unsupported` 需支持该能力的 Connector，`timeout` 或 `unavailable` 表示本次无读数。404 时核对目录和站点版本，不猜其他设备 ID，不代开授权。
+
 支持原生思考分段的 Connector 与站点会在 DSH、Kimi 的工具调用之间按原顺序显示可折叠的「思考」。设备重新同步后才可能补回旧段。原生未提供的内容无法从工具记录推断。已授权的正文读取见[主技能 §3.4](../SKILL.md)。
 
 用 §1 的固定管理器执行 `status`，安装进程结束后若还在启动，每 3 秒复查一次，最多 10 次。只在本机解析 JSON。未完成时报告最后一步和原因，不无限轮询。
@@ -193,6 +198,30 @@ chmod 700 "$exe"
 2. **服务在线**。`running` 与 `online` 同时为 true，查看 `event`。`startup` 是自启登记状态，检查 `startupConflict`、`startupIssue`、`cleanupPending`。Windows 随用户登录，macOS 依赖图形登录的 LaunchAgent，Linux 依赖 systemd 用户服务。WSL 发行版必须保持运行。没有用户服务时可用 `start`，不能声称已验证下次登录。
 3. **会话可见**。若已获准查看目录，在已有本人 Web 会话中核对设备在线和客户端分组，或用有权限的 `list_remote_sessions` 按 `endpointId` 过滤，只取最少元数据。按 [主技能 §3.4](../SKILL.md) 核对新鲜度。MCP 可能无权看目录，空列表也可能是尚无历史。不要为验收开协作权限、打开历史、唤醒模型、发消息或代答审批。
 4. **如实回报**。例如“Linux，已配对且在线，工作进程 vX.Y.Z，已登记自启。Codex 有近期目录记录，Kimi 未发现。未发送测试消息，未验证重登。”若只能查到本机状态，明确“云端目录未核实”。不要声称所有原生客户端都可续聊。
+
+### Linux 和 WSL 上的 Antigravity CLI
+
+支持 Linux x64 上本机安装的 `~/.local/bin/agy` 1.6.4 和 1.6.5。用原用户核对版本和登录状态。仅接入一个现有目录时，在安装或配对命令中加 `--workspace "$HOME/project" --harness antigravity`。旧版 Connector 需先更新，已有设备请本人核对发现范围。无需启动共享服务、设置 Hook 或生成桌面版清单。
+
+1. 在 Web 的 Antigravity 下按项目查看原会话。默认本地项目名会重复，以实际目录为准。支持本地单目录普通会话。不要用最近会话、同名项目或其他 ID 代替缺失的原会话。
+2. 选已授权项目新建空会话，打开后再发首问。空闲时可按原 ID 恢复续聊。使用 Gemini Helium（低），按原生非交互权限执行。工具可能直接运行，也可能因无法获得批准而被拒绝。不要添加跳过审批的参数。不要承诺同步接管正在运行的终端或在忙时插话。
+3. 按输入框提示发送文件或截图。副本在项目的 `.chamber-attachments` 下，模型通过原生工具查看。原生记录可能保留完整输入及文件路径。结果不明时查原命令和会话记录，不要重复创建或发送。
+
+### Windows 和 macOS 上的 Antigravity Desktop
+
+先核对站点、管理器与当前工作进程是否支持 Antigravity，尤其留意旧安装包。仅接入某个项目时，Windows 可传 `--workspace "D:\project" --harness antigravity`，macOS 可传 `--workspace "$HOME/project" --harness antigravity`。由本人核对项目范围和协作选择。已配对的旧设备升级后不会自动加入。自动发现模式由本人在设备设置中选择客户端，固定目录模式仍以已授权的项目和客户端为准。
+
+适配 Desktop 2.43.1 的本地单目录普通项目。Mac 需使用 Apple Silicon 和 `/Applications/Antigravity.app`。Web 选择电脑后在 Antigravity 下打开已有会话即可查看历史，不要求预先装 Hook、启动 Sidecar 或切换前台窗口。没有项目、多个根目录、远端和子会话不在此范围内。查目录无需发测试消息。不要为此改变协作权限或添加凭据。
+
+本人需要用 Gemini Helium（低）续聊或新建时，再设置可选的本地 Sidecar。先说明原生事件可能保留输入全文和附件路径。
+
+1. 在已配对电脑上运行支持该功能的 `chamber-connector antigravity-manifest`。仅在本人还要求新建时，用 `chamber-connector antigravity-manifest --allow-create` 生成允许新建的清单。独立档案沿用原来的 `--state-dir`。命令仅输出 JSON。核对本机程序、档案与新建选项，原续聊清单升级后不自动开放新建。
+2. 经本人同意后，以 UTF-8 保存 JSON，保留其他配置。Windows 路径为 `%USERPROFILE%\.gemini\config\sidecars\agent-chamber\sidecar.json`，macOS 路径为 `~/.gemini/config/sidecars/agent-chamber/sidecar.json`。由本人在 Antigravity 中启用 Agent Chamber。停用后可继续看历史。若升级后指向的程序失效，先核对新旧管理器和工作进程版本，再用当前程序重新生成。
+3. 在 Web 打开原会话。需要新建时，选中已授权的电脑和可唯一识别的普通项目，点击新建，等网页打开空会话。空闲时本人可直接发送首问、续聊或普通文件，沿用原生权限。看到「权限未知」仍可正常发送。悬停、聚焦或轻点旁边的圆圈叹号可查看说明。是否需要审批由 Antigravity 决定。网页提示更新时，先更新目标电脑的 Connector，再手动发送保留的草稿。不要替本人确认或借此让 Agent 或话题代发。
+   附件会在项目的 `.chamber-attachments` 下生成独立副本。待答、待批或忙闲不明时保留草稿，请回原客户端处理。原生已受理后等用户回显及回答。结果不明时按原命令查询，禁止换号补发。
+4. 输入框提示可粘贴截图时，首问和续聊均可单发图片或配文字。Helium 通过原生工具查看图片副本，识别情况以模型回复为准。仅提示普通文件时先核对服务端和 Connector 版本。不要把图片改名为普通文件发送。原生桌面单独粘贴及生成的图片暂未接入同步。
+5. 查看工作区文件时，点击消息中文件卡片的预览或下载，读取此刻的文件。裸路径、外链和会话附件副本不按工作区文件点取。
+6. 新建不可用时检查 Web、服务端、Connector 和本机 Sidecar 的版本、清单选项及启用状态，等待设备刷新。仅支持有普通桌面会话可核实的本地项目。不同项目共用同一目录时，请在原生端选定项目后创建，回网页续聊。勿用专属项目或最近活跃会话代替。新建结果不明时只查询原命令，不要重复创建。
 
 ### 智能体协作设置
 

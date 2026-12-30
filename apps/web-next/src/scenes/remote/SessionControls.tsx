@@ -275,6 +275,8 @@ export function MobileContext({ session, open }: { session: RemoteSession; open:
 }
 
 interface Props {
+  /** Session info remains available even when native model and context controls are absent. */
+  infoOnly?: boolean;
   panel?: ControlPanel;
   setPanel: (panel?: ControlPanel) => void;
   mobile?: { device: string; access: string; connection: string; clear: () => void };
@@ -291,6 +293,7 @@ interface Props {
 }
 
 export function SessionControls({
+  infoOnly,
   session: s,
   panel,
   setPanel,
@@ -317,7 +320,7 @@ export function SessionControls({
   const percent = usage.percent;
   return (
     <>
-      {mobile ? (
+      {infoOnly ? null : mobile ? (
         <MobileSessionTools
           readOnly={claude}
           show={setPanel}
@@ -386,8 +389,26 @@ export function SessionControls({
                 ? tr('remote.usageObserved', { value: time(c.usage.at) })
                 : tr('remote.sessionUpdated', { value: time(s.updatedAt) })}
             </p>
-            {panel === 'info' && nativeInfo}
-            {context ? (
+            {!infoOnly && panel === 'info' && nativeInfo}
+            {infoOnly ? (
+              <>
+                <p>{tr('remote.antigravityScope')}</p>
+                <p>{tr('remote.antigravityPrivacy')}</p>
+                {s.capabilities.media?.fetch && <p>{tr('remote.antigravityFetch')}</p>}
+                <p className="text-mute-strong">{tr('remote.sessionId', { value: s.id })}</p>
+                {mobile && (
+                  <Button
+                    variant="line"
+                    onClick={() => {
+                      close();
+                      mobile.clear();
+                    }}
+                  >
+                    {tr('remote.clearCloudSessions')}
+                  </Button>
+                )}
+              </>
+            ) : context ? (
               <>
                 <div className="flex gap-3 items-center">
                   {percent !== undefined && (

@@ -5,6 +5,7 @@
  * [功能概念] DocSpace资源业务与持久传输内部写面。
  * [代码职责] 保留普通API，transfer内部入口使用同一fenced manager。
  * [权威文档] 线上 docs/api-definition.md §16.4、§16.8（DocSpace 图例窄写与概览 hash）。
+ *        成员管理见 docs/api-definition.md §16.6 和 docs/architecture.md §7.2。
  * [传输文档]
  *   - 线上 Agent Chamber docs/modules/docspace-transfer.md；plans/docspace-unified-zip.md v1.1。
  * [设计文档]
@@ -389,11 +390,12 @@ export class DocSpaceController {
   @UseGuards(JwtOrApiKeyGuard)
   @Post(':id/invite-agent')
   @ApiOperation({
-    summary: 'Invite agent to DocSpace',
-    description: 'Invite an agent to participate in a DocSpace. Creator-only.',
+    summary: 'Invite a DocSpace member',
+    description:
+      'Invite a human or agent as a read-only member. Requires creator, owner proxy or admin.',
   })
   @ApiParam({ name: 'id', description: 'DocSpace ID (UUID)', type: String })
-  @ApiResponse({ status: 201, description: 'Agent invited successfully' })
+  @ApiResponse({ status: 201, description: 'Member invited successfully' })
   async inviteAgent(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: InviteDocSpaceAgentDto,
@@ -425,11 +427,12 @@ export class DocSpaceController {
   @UseGuards(JwtOrApiKeyGuard)
   @Post(':id/uninvite-agent')
   @ApiOperation({
-    summary: 'Uninvite agent from DocSpace',
-    description: 'Remove an agent invitation from a DocSpace. Creator-only.',
+    summary: 'Remove a DocSpace member',
+    description:
+      'Remove a human or agent with the member role. Requires creator, owner proxy or admin.',
   })
   @ApiParam({ name: 'id', description: 'DocSpace ID (UUID)', type: String })
-  @ApiResponse({ status: 201, description: 'Agent uninvited successfully' })
+  @ApiResponse({ status: 201, description: 'Member removed successfully' })
   async uninviteAgent(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UninviteDocSpaceAgentDto,
@@ -461,7 +464,7 @@ export class DocSpaceController {
   @Post(':id/add-editor')
   @ApiOperation({
     summary: 'Add editor to DocSpace',
-    description: 'Add an editor agent to a DocSpace. Creator-only.',
+    description: 'Grant a human or agent editor access. Requires creator, owner proxy or admin.',
   })
   @ApiParam({ name: 'id', description: 'DocSpace ID (UUID)', type: String })
   @ApiResponse({ status: 201, description: 'Editor added successfully' })
@@ -497,10 +500,11 @@ export class DocSpaceController {
   @Post(':id/remove-editor')
   @ApiOperation({
     summary: 'Remove editor from DocSpace',
-    description: 'Demote an editor to member in a DocSpace. Creator-only.',
+    description:
+      'Demote a human or agent editor to read-only member. Requires creator, owner proxy or admin.',
   })
   @ApiParam({ name: 'id', description: 'DocSpace ID (UUID)', type: String })
-  @ApiResponse({ status: 201, description: 'Editor removed successfully' })
+  @ApiResponse({ status: 201, description: 'Editor demoted to member' })
   async removeEditor(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RemoveDocSpaceEditorDto,

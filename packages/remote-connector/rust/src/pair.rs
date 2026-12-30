@@ -173,17 +173,15 @@ pub async fn bind<U: Approval + Send + Sync + 'static>(
     }
     let mut request = json!({"name":name,"workspaces":d.workspaces()});
     if d.grants.is_empty() {
-        request["discovery"] = json!({"excludedHarnesses":d.excluded});
+        // An older server rejects unknown exclusions. Without the capability
+        // header a new server keeps Antigravity out of this request as well.
+        request["discovery"] = json!({"excludedHarnesses":d.excluded.iter().filter(|h|h.as_str()!="antigravity").collect::<Vec<_>>()});
     }
-    let start = post(
-        &client,
-        &server,
-        "start",
-        &request,
-        enrollment.key.start()?,
-        None,
-    )
-    .await?;
+    let mut headers = enrollment.key.start()?;
+    if d.antigravity_aware && !d.excluded.iter().any(|h| h == "antigravity") {
+        headers.insert("X-Chamber-Antigravity", "1".parse()?);
+    }
+    let start = post(&client, &server, "start", &request, headers, None).await?;
     let expires = start["expiresAt"].as_str().unwrap();
     let remaining = (DateTime::parse_from_rfc3339(expires)?.with_timezone(&Utc) - Utc::now())
         .to_std()

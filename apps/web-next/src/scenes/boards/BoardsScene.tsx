@@ -5,6 +5,8 @@ import { useUiText } from '../../i18n/client';
 import { useCallback, useId } from 'react';
 import Link from 'next/link';
 import { TaskStatus, type BoardDirectorySummary } from '@agent-chamber/shared';
+import { ResourceDirectoryAction } from '../../components/ResourceDirectoryAction';
+import { useDirectoryCreation } from '../../components/CreateResourceDialog';
 import { readBoardDirectory, type BoardPreview } from '../../lib/boards-api';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
 import { EmptyState, ErrorState, Icon, Loading, Panel, Progress, Ring, PageHeader } from '../../ui';
@@ -171,7 +173,7 @@ function BoardCard({ board, page }: { board: BoardPreview; page: number }) {
         </div>
         {!!board.lists?.length && <ColumnDistribution columns={board.lists} />}
         <footer className="mt-auto pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line pt-3 text-caption text-ink2">
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line pt-3 pr-11 text-caption text-ink2">
             {board.memberCount !== undefined && (
               <span className="inline-flex items-center gap-1.5">
                 <Icon name="users" size={14} />
@@ -191,6 +193,7 @@ function BoardCard({ board, page }: { board: BoardPreview; page: number }) {
 
 export default function BoardsScene({ page }: { page: number }) {
   const tr = useUiText();
+  const create = useDirectoryCreation('board');
   const readPage = useCallback(
     (token: string, signal: AbortSignal) => readBoardDirectory(token, page, signal),
     [page],
@@ -203,7 +206,10 @@ export default function BoardsScene({ page }: { page: number }) {
       <PageHeader
         title={tr('nav.boards')}
         right={
-          directory && <DirectorySummary total={directory.total} summary={directory.summary} />
+          <>
+            {directory && <DirectorySummary total={directory.total} summary={directory.summary} />}
+            {create.button}
+          </>
         }
       />
       {state.status === 'loading' && (
@@ -226,8 +232,14 @@ export default function BoardsScene({ page }: { page: number }) {
               className="grid gap-5 md:grid-cols-2 xl:grid-cols-3"
             >
               {directory.items.map((board) => (
-                <li className="min-w-0" key={board.id}>
+                <li className="relative min-w-0" key={board.id}>
                   <BoardCard board={board} page={directory.page} />
+                  <ResourceDirectoryAction
+                    kind="board"
+                    id={board.id}
+                    name={board.name}
+                    onChanged={retry}
+                  />
                 </li>
               ))}
             </ul>
@@ -244,7 +256,9 @@ export default function BoardsScene({ page }: { page: number }) {
                   <Link className={pagerLinkClass} href="/boards">
                     {tr('common.firstPage')}
                   </Link>
-                ) : undefined
+                ) : (
+                  create.button
+                )
               }
             />
           )}
@@ -282,6 +296,7 @@ export default function BoardsScene({ page }: { page: number }) {
           )}
         </>
       )}
+      {create.dialog}
     </section>
   );
 }

@@ -2,7 +2,7 @@
 
 /**
  * AGENT-CODE-HOOK | Remote Sessions 工作台
- * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §3、§6、§12.4、§12.9、§12.12、§12.18–12.20、RH-25、§12.40。
+ * DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §3、§6、§12.4、§12.9、§12.12、§12.18–12.20、RH-25、§12.40、RH-64。
  * 按人类账号隔离内存态，只有用户操作才可打开原会话或新建。切换账号卸载订阅与所有正文。
  * 修改时同步权威文档并回归 tests/remote.test.tsx、Shell 和移动布局。
  */
@@ -21,7 +21,7 @@ import { useDirectory } from './use-remote';
 import { awaiting, supportsOpen, useCommands } from './use-commands';
 import { SessionPane } from './SessionPane';
 import { SessionDirectory, type DirectoryHandle } from './SessionDirectory';
-import { groupKey, workspaceKey } from './session-directory';
+import { canCreateWorkspace, groupKey, workspaceKey } from './session-directory';
 import { Receipt, project } from './SessionInfo';
 import { AccessDialog, type Dialog } from './AccessDialog';
 import { needsUpdateAttention } from './ConnectorStatus';
@@ -53,6 +53,7 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
     directoryRevision,
     onlineRevision,
     refresh,
+    promoteCreated,
     remove,
     revocation,
     renamed,
@@ -70,13 +71,7 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
   const heading = useRef<HTMLHeadingElement | null>(null);
   const devices = directory?.endpoints ?? [];
   const updateFailures = devices.filter(needsUpdateAttention).length;
-  const sessions = useMemo(
-    () =>
-      [...(directory?.sessions ?? [])].sort(
-        (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id),
-      ),
-    [directory?.sessions],
-  );
+  const sessions = directory?.sessions ?? [];
   const session = sessions.find((s) => s.id === selected);
   const bindingSession = sessions.find((s) => s.id === bindingId && !s.archivedWorkspace);
   useEffect(() => {
@@ -103,11 +98,14 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
       ? d.workspaces
           .filter(
             (w) =>
-              w.create &&
+              canCreateWorkspace(w) &&
               (dialog?.kind !== 'create' || !dialog.group || groupKey(d, w) === dialog.group),
           )
           .map((w) => ({
-            key: workspaceKey(d, w),
+            // 创建选择还要绑定这一版原生项目，目录仍按工作区共享。
+            key: w.antigravityProject
+              ? JSON.stringify([workspaceKey(d, w), w.antigravityProject])
+              : workspaceKey(d, w),
             device: d,
             workspace: w,
           }))
@@ -136,21 +134,51 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
     if (dialog?.kind === 'revoke' && !devices.some((d) => d.id === dialog.device.id))
       setDialog(undefined);
   }, [directory, dialog, selected, session, devices, lastViewed, sessions]);
+  const creation = commands.operations.create;
+  const { submit } = commands;
   useEffect(() => {
+    // 只有发起命令的弹窗可以跟随这次回执。关闭、切走或另开弹窗均不抢回焦点。
     if (
-      commands.created &&
-      sessions.some((s) => s.id === commands.created && !s.archivedWorkspace)
-    ) {
-      // 若用户已关掉创建弹窗并切走，不用迟到的回执抢走当前对话。
-      if (dialog?.kind === 'create') {
-        list.current?.reveal(commands.created);
-        closeDrawer();
-        setSelected(commands.created);
-        setDialog(undefined);
-      }
-      commands.setCreated(undefined);
+      dialog?.kind !== 'create' ||
+      !dialog.commandId ||
+      creation?.request.commandId !== dialog.commandId ||
+      creation.result.commandId !== dialog.commandId ||
+      creation.result.state !== 'applied' ||
+      !creation.verifyAfter ||
+      directoryRevision < creation.verifyAfter ||
+      !usable
+    )
+      return;
+    const { action } = creation.request;
+    if (action.kind !== 'create') return;
+    const created = sessions.find(
+      (s) =>
+        s.id === creation.result.sessionId &&
+        s.endpointId === creation.endpointId &&
+        s.installationId === action.installationId &&
+        s.workspaceId === action.workspaceId &&
+        !s.archivedWorkspace,
+    );
+    if (!created) return;
+    if (action.antigravityProject) {
+      const endpoint = directory?.endpoints.find((d) => d.id === created.endpointId);
+      const w = endpoint && project(endpoint, created);
+      if (
+        !endpoint?.online ||
+        w?.harness !== 'antigravity' ||
+        w.antigravityProject !== action.antigravityProject
+      )
+        return;
+      // 设备先发布空根目录，仍须按这条会话的当前实例打开。首问只来自原输入框。
+      if (created.capabilities.offline === 'catalog')
+        submit(endpoint.id, { kind: 'open' }, created);
     }
-  }, [commands.created, commands.setCreated, sessions, dialog]);
+    promoteCreated(created.id);
+    list.current?.reveal(created.id, 'created');
+    closeDrawer();
+    setSelected(created.id);
+    setDialog(undefined);
+  }, [creation, dialog, directory, directoryRevision, sessions, submit, usable, promoteCreated]);
   useEffect(() => {
     if (selected && !renameTarget) heading.current?.focus({ preventScroll: true });
     if (renameTarget && selected !== renameTarget.id) setRenameTarget(undefined);
@@ -160,11 +188,11 @@ function Workspace({ api, ownerId }: { api: RemoteApi; ownerId: string }) {
   }, [revocation]);
   useVisualViewport(workspace, detail);
   const goBack = () => {
-    list.current?.reveal(selected);
+    list.current?.reveal(selected, 'return');
     setLastViewed(selected);
     setSelected('');
     requestAnimationFrame(() => {
-      // 按会话 ID 找回列表中的位置，兼容流式更新重排和刚创建的会话。
+      // 按会话 ID 找回位置，兼容浏览期间的目录增删和分区变化。
       const target =
         workspace.current?.querySelector<HTMLElement>('[data-last-viewed]') ??
         workspace.current?.querySelector<HTMLElement>('aside [role=region]');

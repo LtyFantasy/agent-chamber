@@ -31,7 +31,7 @@ import {
   authorizationPollSchema,
   authorizationStartResultSchema,
   authorizationStartSchema,
-  discoveryHarnesses,
+  interactiveHarnesses as discoveryHarnesses,
   type DiscoveryHarness,
   type Credential,
   type RemoteWorkspace,

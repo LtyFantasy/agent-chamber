@@ -5,6 +5,7 @@ import type {
   CommandRequest,
   NativeGoal,
   NativeSessionTools,
+  RemoteDeviceStatus,
   RemoteEndpoint,
   RemoteMessage,
   RemoteSession,
@@ -14,6 +15,7 @@ import type {
 import RemotePage from '../src/app/remote/page';
 import { API_ROOT, httpReadEvents } from '../src/lib/http';
 import { remoteApi } from '../src/lib/remote-api';
+import { DeviceRuntime } from '../src/scenes/remote/DeviceRuntime';
 import { sendLabel } from '../src/scenes/remote/SessionPane';
 import { contextUsage } from '../src/scenes/remote/SessionControls';
 import { mergeSnapshot, refreshNativeWindow } from '../src/scenes/remote/use-remote';
@@ -120,6 +122,8 @@ beforeEach(() => {
     switch (path) {
       case '/endpoints':
         return ok(endpoints);
+      case '/endpoints/' + device.id + '/status':
+        return ok({ endpointId: device.id, name: device.name, status: 'unsupported' });
       case '/sessions?recovery=1':
         return ok(endpoints.length ? [session] : []);
       case '/events':
@@ -254,6 +258,717 @@ function offlineFixture(stage: 'catalog' | 'history', resume = true) {
     },
   };
 }
+
+it('opens Antigravity history from the session tree without offering unsupported actions', async () => {
+  offlineFixture('catalog', false);
+  endpoints = [
+    { ...device, workspaces: [{ ...workspace, harness: 'antigravity', create: false }] },
+  ];
+  execute = async (req) => {
+    offlineFixture('history', false);
+    session = { ...session, runtimeId: 'verified-history' };
+    return ok({ commandId: req.commandId, state: 'applied', sessionId: session.id });
+  };
+  await open();
+  expect(await screen.findByText(/目前只能查看 Antigravity 会话/)).toBeVisible();
+  expect(screen.getByText(/Agent Chamber 辅助程序/)).toHaveTextContent('Gemini Helium');
+  expect(requests.map((r) => r.action)).toEqual([{ kind: 'open' }]);
+  expect(screen.queryByLabelText('消息')).toBeNull();
+  expect(
+    screen.queryByRole('button', { name: /继续原会话|会话设置|压缩上下文|恢复并发送/ }),
+  ).toBeNull();
+});
+
+function antigravityFixture(phase: 'idle' | 'unknown', runtimeId: string, withMedia = false) {
+  endpoints = [
+    { ...device, workspaces: [{ ...workspace, harness: 'antigravity', create: false }] },
+  ];
+  session = {
+    ...original,
+    runtimeId,
+    phase,
+    turnId: null,
+    capabilities: {
+      send: phase === 'idle',
+      busySend: 'none',
+      stop: false,
+      approve: false,
+      resume: false,
+      historyPage: linkId,
+      media: withMedia ? media : { files: true, images: false, fetch: false },
+    },
+  };
+}
+
+it('explains unknown Antigravity permissions only on demand without interrupting the draft', async () => {
+  antigravityFixture('idle', 'bridge');
+  await open();
+  const editor = await screen.findByLabelText('消息');
+  fireEvent.change(editor, { target: { value: '保留草稿' } });
+  const status = button('权限未知');
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  const mouse = (type: string) =>
+    Object.assign(new MouseEvent(type, { bubbles: true }), { pointerType: 'mouse' });
+  fireEvent(status, mouse('pointerover'));
+  expect(screen.getByRole('tooltip')).toHaveTextContent(
+    'Chamber 未获取到此会话的权限设置。是否需要审批由 Antigravity 决定。',
+  );
+  fireEvent(status, mouse('pointerout'));
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  act(() => status.focus());
+  expect(status).toHaveAccessibleDescription(/由 Antigravity 决定/);
+  fireEvent.keyDown(status, { key: 'Escape' });
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  expect(status).toHaveFocus();
+  expect(editor).toHaveValue('保留草稿');
+  expect(requests.map((r) => r.action.kind)).toEqual(['open']);
+});
+
+it('keeps the Antigravity draft and explains a worker update without confirming or retrying', async () => {
+  antigravityFixture('idle', 'bridge');
+  await open();
+  const editor = await screen.findByLabelText('消息');
+  execute = () => ({
+    ok: false,
+    status: 409,
+    json: async () => ({ code: 409, data: { reason: 'antigravity_connector_update_required' } }),
+  });
+  fireEvent.change(editor, { target: { value: '等设备更新' } });
+  fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+  fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true, repeat: true });
+  await screen.findByText(/请先更新该电脑上的 Chamber Connector/);
+  expect(editor).toHaveValue('等设备更新');
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(requests.map((r) => r.action.kind)).toEqual(['open', 'send']);
+  expect(requests[1].action).toEqual({
+    kind: 'send',
+    mode: 'auto',
+    text: '等设备更新',
+    expectedTurnId: null,
+    antigravityAccess: 'native',
+  });
+});
+
+it('sends a long Antigravity prompt and file once, then displays only the original native steps', async () => {
+  antigravityFixture('idle', 'bridge-1');
+  const file = {
+    ...picture,
+    kind: 'file' as const,
+    name: '验证.txt',
+    mime: 'application/octet-stream',
+  };
+  const upload = jest.fn(() => ok(file));
+  intercept((path) => (path === uploadPath ? upload() : undefined));
+  await open();
+  await screen.findByText(/可附普通文件/);
+  expect(screen.queryByRole('button', { name: /会话设置|上下文 ·|停止本轮|本轮插话/ })).toBeNull();
+  const text = '长'.repeat(6088) + '原文末尾';
+  const input = screen.getByLabelText('消息');
+  fireEvent.change(input, { target: { value: text } });
+  fireEvent.drop(input, { dataTransfer: { files: [new File(['x'], file.name)] } });
+  execute = ({ commandId }) => ok({ commandId, state: 'accepted', delivery: 'native' });
+  fireEvent.click(button('发送'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await screen.findByText(/原生客户端已受理/);
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(requests[1]).toMatchObject({
+    sessionId: original.id,
+    expectedRuntimeId: 'bridge-1',
+    action: {
+      kind: 'send',
+      mode: 'auto',
+      expectedTurnId: null,
+      text,
+      antigravityAccess: 'native',
+      attachments: [file],
+    },
+  });
+  expect(requests[1].action).not.toHaveProperty('confirmUnknownAccess');
+  // The acknowledgement may arrive before the first snapshot. Do not invent an echo.
+  expect(screen.queryByText(/原文末尾/)).toBeNull();
+  fireEvent.click(button('关闭提示'));
+  expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
+  const echo: RemoteMessage = {
+    ...msg,
+    role: 'user',
+    status: 'completed',
+    turnId: null,
+    messageId: 'ag:a:4:user',
+    text,
+    attachments: [file],
+  };
+  antigravityFixture('unknown', 'bridge-1');
+  messages = [echo];
+  fireEvent.click(button('刷新会话'));
+  await screen.findByText(file.name);
+  expect(button('预览 · 验证.txt')).toBeEnabled();
+  expect(screen.getByLabelText('展开的输出')).toHaveTextContent(text);
+  antigravityFixture('idle', 'bridge-2');
+  messages = [
+    echo,
+    { ...msg, messageId: 'ag:a:5:reply', text: '原会话回答', status: 'completed', turnId: null },
+  ];
+  fireEvent.click(button('刷新会话'));
+  await screen.findByText('原会话回答');
+  await screen.findByLabelText('消息');
+  expect(screen.getAllByText(file.name)).toHaveLength(1);
+  expect(screen.getAllByText(/原文末尾/)).toHaveLength(1);
+  expect(requests.map((req) => req.action.kind)).toEqual(['open', 'send']);
+});
+
+it('keeps the Antigravity editor after acceptance and retires the receipt only on aligned idle', async () => {
+  antigravityFixture('idle', 'before');
+  await open();
+  const input = await screen.findByLabelText('消息');
+  execute = ({ commandId }) => ok({ commandId, state: 'accepted', delivery: 'native' });
+  fireEvent.change(input, { target: { value: '读文件' } });
+  fireEvent.click(button('发送'));
+  await screen.findByText(/原生客户端已受理/);
+  expect(screen.getByLabelText('消息')).toBe(input);
+  expect(input).toHaveValue('');
+  expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
+
+  // A retry and a final answer can arrive before the native idle evidence.
+  antigravityFixture('unknown', 'before');
+  messages = [
+    {
+      ...msg,
+      messageId: 'ag:a:2:user',
+      role: 'user',
+      text: '读文件',
+      status: 'completed',
+      turnId: null,
+    },
+    { ...msg, messageId: 'ag:a:3:error', text: '请求失败', status: 'failed', turnId: null },
+    tool('ag:a:4:read', { text: 'read_file', turnId: null }),
+    { ...msg, messageId: 'ag:a:6:reply', text: '重试后的回答', status: 'completed', turnId: null },
+  ];
+  fireEvent.click(button('刷新会话'));
+  await screen.findByText('重试后的回答');
+  expect(screen.getByText(/尚未确认会话空闲/)).toBeVisible();
+  expect(screen.getByLabelText('消息')).toBe(input);
+  fireEvent.change(input, { target: { value: '下一问' } });
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+
+  let listed = session;
+  intercept((path) => (path === '/sessions?recovery=1' ? ok([listed]) : undefined));
+  antigravityFixture('idle', 'after');
+  fireEvent.click(button('刷新会话'));
+  await screen.findByText(/正在同步会话状态/);
+  expect(screen.getByText(/原生客户端已受理/)).toBeVisible();
+  expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+
+  listed = session;
+  fireEvent.click(button('刷新会话'));
+  await screen.findByText(/可附普通文件/);
+  expect(screen.queryByText(/原生客户端已受理/)).toBeNull();
+  expect(screen.getByLabelText('消息')).toHaveValue('下一问');
+  expect(requests.map((r) => r.action.kind)).toEqual(['open', 'send']);
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  await screen.findByText(/原生客户端已受理/);
+  expect(requests).toHaveLength(3);
+  expect(requests[2]).toMatchObject({
+    expectedRuntimeId: 'after',
+    action: { kind: 'send', text: '下一问' },
+  });
+});
+
+it('keeps the Antigravity draft during a wait until a shortcut on the next idle instance', async () => {
+  antigravityFixture('idle', 'before');
+  const file = { ...picture, kind: 'file', name: '草稿.txt', mime: 'application/octet-stream' };
+  const upload = jest.fn(() => ok(file));
+  intercept((path) => (path === uploadPath ? upload() : undefined));
+  await open();
+  const input = await screen.findByLabelText('消息');
+  fireEvent.change(input, { target: { value: '等我确认' } });
+  fireEvent.paste(input, { clipboardData: { files: [new File(['x'], '草稿.txt')] } });
+  antigravityFixture('unknown', 'before');
+  fireEvent(window, new Event('online'));
+  expect(await screen.findByText(/尚未确认会话空闲/)).toBeVisible();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: /^(发送|连接原会话|继续原会话)$/ })).toBeNull();
+  expect(screen.getByLabelText('消息')).toHaveValue('等我确认');
+  expect(screen.getByText('草稿.txt')).toBeVisible();
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  antigravityFixture('idle', 'after');
+  fireEvent.click(button('刷新会话'));
+  await screen.findByText(/可附普通文件/);
+  expect(requests.map((req) => req.action.kind)).toEqual(['open']);
+  expect(upload).not.toHaveBeenCalled();
+  execute = ({ commandId }) => ok({ commandId, state: 'accepted', delivery: 'native' });
+  fireEvent.keyDown(screen.getByLabelText('消息'), { key: 'Enter', metaKey: true });
+  await screen.findByText(/原生客户端已受理/);
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(requests.map((req) => req.action.kind)).toEqual(['open', 'send']);
+  expect(requests[1]).toMatchObject({
+    expectedRuntimeId: 'after',
+    action: { antigravityAccess: 'native' },
+  });
+});
+
+it('keeps the Antigravity draft if a pasted image is classified as a regular file', async () => {
+  antigravityFixture('idle', 'bridge', true);
+  const file = { ...picture, kind: 'file', mime: 'application/octet-stream' };
+  const upload = jest.fn(() => ok(file));
+  intercept((path) => (path === uploadPath ? upload() : undefined));
+  await open();
+  const input = screen.getByLabelText('消息');
+  fireEvent.change(input, { target: { value: '请看图' } });
+  fireEvent.paste(input, {
+    clipboardData: { files: [new File(['x'], picture.name), new File(['x'], '保留.txt')] },
+  });
+  fireEvent.click(button('发送'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('识别为图片');
+  expect(input).toHaveValue('请看图');
+  expect(screen.getByText('保留.txt')).toBeVisible();
+  expect(button('发送')).toBeDisabled();
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  expect(requests.map((r) => r.action.kind)).toEqual(['open']);
+  expect(upload).toHaveBeenCalledTimes(1);
+  fireEvent.click(button('移除 · ' + picture.name));
+  expect(button('发送')).toBeEnabled();
+});
+
+it('rejects mixed image batches and keeps oversized Antigravity input intact', async () => {
+  antigravityFixture('idle', 'bridge');
+  await open();
+  const input = await screen.findByLabelText('消息');
+  const regular = new File(['x'], '普通.txt');
+  fireEvent.change(screen.getByLabelText('选择附件'), {
+    target: { files: [regular, screenshot()] },
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent(/本批附件未添加/);
+  expect(screen.queryByText(regular.name)).toBeNull();
+  fireEvent.paste(input, { clipboardData: { files: [new File(['x'], '无类型.jpg')] } });
+  expect(screen.queryByText('无类型.jpg')).toBeNull();
+  expect(screen.queryByLabelText('选择相片')).toBeNull();
+  expect(input).not.toHaveAttribute('maxlength');
+  const long = '字'.repeat(16001);
+  fireEvent.change(input, { target: { value: long } });
+  expect(input).toHaveValue(long);
+  expect(button('发送')).toBeDisabled();
+  expect(screen.getByText(/超出输入上限/)).toBeVisible();
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  expect(requests.map((req) => req.action.kind)).toEqual(['open']);
+  expect(mockFetch.mock.calls.some(([url]) => url.endsWith(uploadPath))).toBe(false);
+});
+
+it.each([
+  ['input_too_large', '超出输入上限'],
+  ['attachment_failed', '未能准备好全部附件'],
+])('explains Antigravity rejection %s and retains the uploaded draft', async (reason, message) => {
+  antigravityFixture('idle', 'bridge');
+  const file = { ...picture, kind: 'file', name: '输入.txt', mime: 'application/octet-stream' };
+  intercept((path) => (path === uploadPath ? ok(file) : undefined));
+  await open();
+  const input = await screen.findByLabelText('消息');
+  execute = ({ commandId }) => ok({ commandId, state: 'rejected', reason });
+  fireEvent.change(input, { target: { value: '请核对' } });
+  fireEvent.drop(input, { dataTransfer: { files: [new File(['x'], file.name)] } });
+  fireEvent.click(button('发送'));
+  await screen.findByText(new RegExp(message));
+  expect(input).toHaveValue('请核对');
+  expect(screen.getByText(file.name)).toBeVisible();
+  expect(requests.map((r) => r.action.kind)).toEqual(['open', 'send']);
+});
+
+it('reopens Antigravity history after a native receipt without resending or resuming', async () => {
+  antigravityFixture('idle', 'bridge');
+  await open();
+  fireEvent.click(button('查看会话信息'));
+  expect(screen.getByRole('dialog')).toHaveTextContent(/可能保留完整输入/);
+  fireEvent.click(button('关闭对话框'));
+  execute = ({ commandId, action }) => {
+    if (action.kind === 'send') {
+      offlineFixture('catalog', false);
+      return ok({ commandId, state: 'accepted', delivery: 'native' });
+    }
+    offlineFixture('history', false);
+    return ok({ commandId, state: 'applied', sessionId: session.id });
+  };
+  fireEvent.change(await screen.findByLabelText('消息'), { target: { value: '原会话文字' } });
+  fireEvent.click(button('发送'));
+  fireEvent.click(await screen.findByRole('button', { name: '连接原会话' }));
+  await screen.findByText(/目前只能查看 Antigravity 会话/);
+  expect(requests.map((r) => r.action)).toEqual([
+    { kind: 'open' },
+    {
+      kind: 'send',
+      mode: 'auto',
+      text: '原会话文字',
+      expectedTurnId: null,
+      antigravityAccess: 'native',
+    },
+    { kind: 'open' },
+  ]);
+});
+
+const agProject = 'a'.repeat(64);
+const agWorkspace = {
+  ...workspace,
+  harness: 'antigravity',
+  create: false,
+  antigravityProject: agProject,
+};
+const agCreate = {
+  kind: 'create',
+  installationId: workspace.installationId,
+  workspaceId: workspace.workspaceId,
+  access: 'native',
+  antigravityProject: agProject,
+};
+
+async function startAntigravityCreation() {
+  endpoints = [{ ...device, workspaces: [agWorkspace] }];
+  render(<RemotePage />);
+  fireEvent.click(await screen.findByRole('button', { name: '在 主机 的 Antigravity 新建会话' }));
+  expect(screen.getByText(/新建空会话/)).toHaveTextContent('Gemini Helium（低），沿用原生权限');
+  expect(screen.queryByLabelText('初始权限')).toBeNull();
+  expect(screen.queryByLabelText('消息')).toBeNull();
+  expect(screen.queryByLabelText('选择附件')).toBeNull();
+  fireEvent.click(button('创建会话'));
+}
+
+// Keep a more recently updated conversation in the very same project throughout creation.
+function antigravityCatalog(withMedia = false) {
+  offlineFixture('catalog', false);
+  const recent = { ...session, updatedAt: '2026-12-29T04:00:00.000Z' };
+  messages = [];
+  intercept((path) => {
+    if (path === '/sessions?recovery=1')
+      return ok(session.id === recent.id ? [recent] : [recent, session]);
+    if (path === '/sessions/' + linkId + '/snapshot?recovery=1')
+      return ok({ session, messages, nextCursor: null });
+  });
+  execute = ({ action, commandId }) => {
+    if (action.kind === 'create') session = { ...session, id: linkId, title: '' };
+    if (action.kind === 'open') {
+      antigravityFixture('idle', 'opened-blank', withMedia);
+      endpoints = [{ ...device, workspaces: [agWorkspace] }];
+      session = { ...session, id: linkId, title: '' };
+    }
+    return action.kind === 'send'
+      ? ok({ commandId, state: 'accepted', delivery: 'native' })
+      : ok({ commandId, state: 'applied', sessionId: session.id });
+  };
+}
+
+it.each(['text', 'file', 'both', 'image', 'captioned'])(
+  'opens the acknowledged Antigravity root and sends the first %s input once',
+  async (kind) => {
+    const image = kind === 'image' || kind === 'captioned';
+    antigravityCatalog(image);
+    const text = kind === 'file' || kind === 'image' ? '' : '第一条问题';
+    const file = image
+      ? picture
+      : { ...picture, kind: 'file' as const, name: '首问.txt', mime: 'application/octet-stream' };
+    const upload = jest.fn(() => ok(file));
+    intercept((path) => (path === '/sessions/' + linkId + '/attachments' ? upload() : undefined));
+    await startAntigravityCreation();
+    await screen.findByText(image ? /原生工具读取图片副本/ : /可附普通文件/);
+    expect(screen.getByText('暂无已同步消息')).toBeVisible();
+    expect(requests).toEqual([
+      { commandId: expect.any(String), action: agCreate },
+      {
+        commandId: expect.any(String),
+        sessionId: linkId,
+        expectedRuntimeId: 'archive',
+        action: { kind: 'open' },
+      },
+    ]);
+    const input = screen.getByLabelText('消息');
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(button('发送')).toBeDisabled();
+    if (text) fireEvent.change(input, { target: { value: text } });
+    if (kind !== 'text')
+      fireEvent.paste(input, {
+        clipboardData: { files: [image ? screenshot() : new File(['x'], file.name)] },
+      });
+    fireEvent.click(button('发送'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await screen.findByText(/原生客户端已受理/);
+    expect(upload).toHaveBeenCalledTimes(kind === 'text' ? 0 : 1);
+    expect(requests[2]).toEqual({
+      commandId: expect.any(String),
+      sessionId: linkId,
+      expectedRuntimeId: 'opened-blank',
+      action: {
+        kind: 'send',
+        mode: 'auto',
+        text,
+        expectedTurnId: null,
+        antigravityAccess: 'native',
+        ...(kind !== 'text' && { attachments: [file] }),
+      },
+    });
+    expect(screen.queryByText('第一条问题')).toBeNull();
+    expect(screen.queryByText(file.name)).toBeNull();
+    messages = [
+      {
+        ...msg,
+        messageId: 'ag:root:0:user',
+        turnId: null,
+        role: 'user',
+        text,
+        status: 'completed',
+        ...(kind !== 'text' && { attachments: [file] }),
+      },
+      {
+        ...msg,
+        messageId: 'ag:root:1:reply',
+        turnId: null,
+        text: '原生第一条回答',
+        status: 'completed',
+      },
+    ];
+    session = { ...session, runtimeId: 'next-idle' };
+    fireEvent.click(button('刷新会话'));
+    expect(await screen.findByText('原生第一条回答')).toBeVisible();
+    expect(await screen.findByRole('button', { name: '发送' })).toBeDisabled();
+    expect(screen.queryByText(/原生客户端已受理/)).toBeNull();
+    if (text) expect(screen.getAllByText(text)).toHaveLength(1);
+    if (kind !== 'text') expect(screen.getAllByText(file.name)).toHaveLength(1);
+    if (image) expect(button('查看原图 · ' + picture.name)).toBeEnabled();
+    expect(requests.map((r) => r.action.kind)).toEqual(['create', 'open', 'send']);
+  },
+);
+
+it('withdraws a replaced project selection and explains unavailable Antigravity projects', async () => {
+  endpoints = [{ ...device, workspaces: [agWorkspace] }];
+  render(<RemotePage />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建' }));
+  const select = screen.getByLabelText('设备与工作区') as HTMLSelectElement;
+  expect(button('创建会话')).toBeDisabled();
+  fireEvent.change(select, { target: { value: select.options[1].value } });
+  expect(button('创建会话')).toBeEnabled();
+  endpoints = [{ ...device, workspaces: [{ ...agWorkspace, antigravityProject: 'b'.repeat(64) }] }];
+  fireEvent(window, new Event('online'));
+  await waitFor(() => expect(select).toHaveValue(''));
+  expect(button('创建会话')).toBeDisabled();
+  endpoints = [
+    {
+      ...device,
+      workspaces: [
+        { ...agWorkspace, antigravityProject: 'ambiguous' },
+        {
+          ...agWorkspace,
+          workspaceId: 'other',
+          label: '其他项目',
+          antigravityProject: 'unavailable',
+        },
+        { ...agWorkspace, workspaceId: 'old', label: '旧版项目', antigravityProject: undefined },
+      ],
+    },
+  ];
+  fireEvent(window, new Event('online'));
+  expect(await screen.findByText(/同一目录对应多个 Antigravity 项目/)).toBeVisible();
+  expect(screen.getByText(/无法确认可用的本机普通项目/)).toBeVisible();
+  expect(screen.getByText(/设备尚未提供新建权限/)).toBeVisible();
+  expect(screen.getByText(/antigravity-manifest --allow-create/)).toBeVisible();
+  expect(screen.queryByLabelText('设备与工作区')).toBeNull();
+  expect(screen.queryByRole('button', { name: '创建会话' })).toBeNull();
+  expect(requests).toEqual([]);
+});
+
+it('shows agy instructions for a Linux device without an available project', async () => {
+  endpoints = [
+    {
+      ...device,
+      connectorUpdate: {
+        channel: 'linux-x64',
+        version: '2.0.7',
+        phase: 'current',
+        reportedAt: '2026-12-30T00:00:00Z',
+      },
+      workspaces: [{ ...agWorkspace, antigravityProject: 'unavailable' }],
+    },
+  ];
+  render(<RemotePage />);
+  fireEvent.click(await screen.findByRole('button', { name: '新建' }));
+  expect(await screen.findByText(/Linux.*agy/)).toHaveTextContent(/非交互/);
+  expect(screen.queryByText(/antigravity-manifest/)).toBeNull();
+  expect(screen.queryByRole('button', { name: '创建会话' })).toBeNull();
+});
+
+it('checks only the original command when Antigravity creation is unconfirmed', async () => {
+  antigravityCatalog();
+  const respond = execute;
+  execute = (req) => {
+    const result = respond(req);
+    if (req.action.kind === 'create') throw new Error('lost response');
+    return result;
+  };
+  const lookups: string[] = [];
+  intercept((path) => {
+    if (!path.startsWith('/commands/')) return;
+    lookups.push(path);
+    const commandId = requests[0].commandId;
+    return ok(
+      lookups.length === 1
+        ? { commandId, state: 'unknown' }
+        : { commandId, state: 'applied', sessionId: linkId },
+    );
+  });
+  await startAntigravityCreation();
+  await screen.findByText(/避免重复新建/, {}, { timeout: 2500 });
+  expect(button('创建会话')).toBeDisabled();
+  expect(screen.queryByLabelText('消息')).toBeNull();
+  expect(requests.map((r) => r.action)).toEqual([agCreate]);
+  fireEvent.click(button('查询回执'));
+  await screen.findByText(/可附普通文件/);
+  expect(lookups).toEqual(Array(2).fill('/commands/' + requests[0].commandId));
+  expect(requests.map((r) => r.action)).toEqual([agCreate, { kind: 'open' }]);
+});
+
+it('does not follow a late Antigravity receipt after leaving the creation dialog', async () => {
+  offlineFixture('catalog', false);
+  const recent = session;
+  const gate = deferred<void>();
+  const created = { ...recent, id: linkId, title: '迟到的新会话' };
+  let visible = false;
+  intercept((path) =>
+    path === '/sessions?recovery=1' && visible ? ok([created, recent]) : undefined,
+  );
+  execute = async ({ commandId, action }) => {
+    if (action.kind === 'create') {
+      await gate.promise;
+      visible = true;
+      return ok({ commandId, state: 'applied', sessionId: linkId });
+    }
+    offlineFixture('history', false);
+    return ok({ commandId, state: 'applied', sessionId: recent.id });
+  };
+  await startAntigravityCreation();
+  fireEvent.click(button('关闭对话框'));
+  fireEvent.click(button(/原会话/));
+  await screen.findByText('进度');
+  await act(async () => gate.resolve());
+  await screen.findByRole('button', { name: /迟到的新会话/ });
+  expect(screen.getByRole('heading', { name: '原会话' })).toBeVisible();
+  expect(requests.map((r) => r.action)).toEqual([agCreate, { kind: 'open' }]);
+  expect(requests[1]).toMatchObject({ sessionId: recent.id });
+});
+
+it('never opens a returned Antigravity ID in another workspace, even with the same label', async () => {
+  offlineFixture('catalog', false);
+  execute = ({ commandId }) => {
+    endpoints = [
+      { ...device, workspaces: [agWorkspace, { ...agWorkspace, workspaceId: 'other' }] },
+    ];
+    session = { ...session, id: linkId, workspaceId: 'other', title: '不同目录' };
+    return ok({ commandId, state: 'applied', sessionId: linkId });
+  };
+  await startAntigravityCreation();
+  await screen.findByText('不同目录');
+  expect(screen.getByRole('dialog')).toBeVisible();
+  expect(requests.map((r) => r.action)).toEqual([agCreate]);
+});
+
+it('cancels first-message upload when Antigravity receives native input first', async () => {
+  antigravityCatalog();
+  await startAntigravityCreation();
+  await screen.findByText(/可附普通文件/);
+  const file = { ...picture, kind: 'file', name: '等候.txt', mime: 'application/octet-stream' };
+  const gate = deferred<void>();
+  let uploading: AbortSignal | undefined;
+  intercept((path, init) => {
+    if (path !== '/sessions/' + linkId + '/attachments') return;
+    uploading = init.signal!;
+    return gate.promise.then(() => ok(file));
+  });
+  const input = screen.getByLabelText('消息');
+  fireEvent.change(input, { target: { value: '先等一等' } });
+  fireEvent.drop(input, { dataTransfer: { files: [new File(['x'], file.name)] } });
+  fireEvent.click(button('发送'));
+  await waitFor(() => expect(uploading?.aborted).toBe(false));
+  session = {
+    ...session,
+    phase: 'unknown',
+    capabilities: { ...session.capabilities, send: false },
+  };
+  messages = [
+    {
+      ...msg,
+      messageId: 'ag:root:0:user',
+      turnId: null,
+      role: 'user',
+      text: '电脑已先发',
+      status: 'completed',
+    },
+  ];
+  fireEvent.click(button('刷新会话'));
+  await screen.findByText('电脑已先发');
+  await waitFor(() => expect(uploading?.aborted).toBe(true));
+  await act(async () => gate.resolve());
+  expect(screen.getByLabelText('消息')).toHaveValue('先等一等');
+  expect(screen.getByText(file.name)).toBeVisible();
+  expect(requests.map((r) => r.action.kind)).toEqual(['create', 'open']);
+});
+
+it('retains an uploaded first Antigravity file and text when the send receipt is lost', async () => {
+  antigravityCatalog();
+  await startAntigravityCreation();
+  await screen.findByText(/可附普通文件/);
+  const file = { ...picture, kind: 'file', name: '待确认.txt', mime: 'application/octet-stream' };
+  const upload = jest.fn(() => ok(file));
+  const lookups: string[] = [];
+  intercept((path) => {
+    if (path === '/sessions/' + linkId + '/attachments') return upload();
+    if (!path.startsWith('/commands/')) return;
+    lookups.push(path);
+    const commandId = requests[2].commandId;
+    return ok(
+      lookups.length === 1
+        ? { commandId, state: 'unknown' }
+        : { commandId, state: 'accepted', delivery: 'native' },
+    );
+  });
+  execute = () => {
+    throw new Error('lost response');
+  };
+  const input = screen.getByLabelText('消息');
+  fireEvent.change(input, { target: { value: '查原回执' } });
+  fireEvent.drop(input, { dataTransfer: { files: [new File(['x'], file.name)] } });
+  fireEvent.click(button('发送'));
+  await screen.findByText(/结果待确认/, {}, { timeout: 2500 });
+  expect(input).toHaveValue('查原回执');
+  expect(screen.getByText(file.name)).toBeVisible();
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  fireEvent.click(button('查询回执'));
+  await screen.findByText(/原生客户端已受理/);
+  expect(lookups).toEqual(Array(2).fill('/commands/' + requests[2].commandId));
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(file.name)).toBeNull();
+  expect(requests.map((r) => r.action.kind)).toEqual(['create', 'open', 'send']);
+});
+
+it('negotiates Antigravity creation and input on the intended routes without changing pairing', async () => {
+  const api = remoteApi(mockAuth);
+  const { signal } = new AbortController();
+  await api.directory(signal);
+  await api.snapshot(session.id, signal, 'a+b');
+  await api.command(
+    device.id,
+    {
+      commandId: linkId,
+      sessionId: session.id,
+      expectedRuntimeId: session.runtimeId,
+      action: { kind: 'open' },
+    },
+    signal,
+  );
+  await api.previewAuthorization({ linkId }, signal);
+  const input = 'X-Chamber-Antigravity-Input';
+  for (const [url, init] of mockFetch.mock.calls) {
+    const headers = new Headers(init.headers);
+    expect(headers.get('X-Chamber-Antigravity')).toBe('1');
+    const creation = url.endsWith(commandRoute) || url.endsWith('/endpoints');
+    expect(headers.get('X-Chamber-Antigravity-Creation')).toBe(creation ? '1' : null);
+    const forInput = creation || url.includes('/sessions?') || url.includes('/snapshot?');
+    expect(headers.get(input)).toBe(forInput ? '1' : null);
+  }
+});
 
 async function startDraft(
   options: { readOnly?: boolean; unknown?: boolean; changed?: boolean; busy?: boolean } = {},
@@ -1488,6 +2203,127 @@ describe('device display name', () => {
   });
 });
 
+describe('on-demand device status', () => {
+  const path = '/endpoints/' + device.id + '/status';
+  const gib = 1024 ** 3;
+  const sample = {
+    endpointId: device.id,
+    name: device.name,
+    status: 'online',
+    os: 'macOS',
+    arch: 'arm64',
+    cpu: { model: 'Apple M1', cores: 8, usage: 0, temperature: 46 },
+    memory: { totalBytes: 16 * gib, availableBytes: 6 * gib, usage: 62.5 },
+    disk: { totalBytes: 512 * gib, availableBytes: 128 * gib, usage: 75 },
+    uptimeSeconds: 90000,
+    latencyMs: 23,
+    sampledAt: at,
+  } satisfies RemoteDeviceStatus;
+
+  it('only samples the open, online device and leaves no metrics when it goes offline', async () => {
+    const reads: RequestInit[] = [];
+    intercept((url, init) => {
+      if (url !== path) return;
+      reads.push(init);
+      return ok(sample);
+    });
+    render(<RemotePage />);
+    fireEvent.click(await screen.findByRole('button', { name: '设备 · 1' }));
+    expect(reads).toHaveLength(0);
+    fireEvent.click(button('管理设备 主机 #854aa051'));
+    const region = within(await screen.findByRole('region', { name: '设备运行状态' }));
+    expect(reads).toEqual([expect.objectContaining({ method: 'GET', cache: 'no-store' })]);
+    expect(region.getByText('Apple M1')).toBeVisible();
+    expect(region.getByText('macOS · arm64')).toBeVisible();
+    expect(region.getByText('8 核 · 46 °C')).toBeVisible();
+    expect(region.getByRole('progressbar', { name: 'CPU' })).toHaveAttribute('aria-valuenow', '0');
+    expect(region.getByText('10 / 16 GiB')).toBeVisible();
+    expect(region.getByRole('progressbar', { name: '内存' })).toHaveAttribute(
+      'aria-valuenow',
+      '62.5',
+    );
+    expect(region.getByRole('progressbar', { name: '系统盘' })).toHaveAttribute(
+      'aria-valuenow',
+      '75',
+    );
+    expect(region.getByText('1 天 1 小时')).toBeVisible();
+    expect(region.getByText('23 ms')).toBeVisible();
+    endpoints = [{ ...device, online: false }];
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(screen.queryByText('Apple M1')).toBeNull());
+    expect(button('智能体协作')).toBeVisible();
+    expect(requests).toEqual([]);
+  });
+
+  it('never overlaps reads, aborts on hide or close and ignores late responses', async () => {
+    const api = remoteApi(mockAuth);
+    const first = deferred<RemoteDeviceStatus>();
+    const stale = deferred<RemoteDeviceStatus>();
+    const read = jest
+      .spyOn(api, 'deviceStatus')
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ ...sample, cpu: { model: 'New CPU', cores: 2 }, disk: undefined });
+    const hidden = jest.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    jest.useFakeTimers();
+    try {
+      const view = render(<DeviceRuntime api={api} id={device.id} />);
+      await act(() => jest.advanceTimersByTimeAsync(5000));
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        first.resolve(sample);
+      });
+      expect(screen.getByText('Apple M1')).toBeVisible();
+      await act(() => jest.advanceTimersByTimeAsync(3000));
+      expect(read).toHaveBeenCalledTimes(2);
+      hidden.mockReturnValue(true);
+      fireEvent(document, new Event('visibilitychange'));
+      expect(read.mock.calls[1][1].aborted).toBe(true);
+      await act(() => jest.advanceTimersByTimeAsync(6000));
+      expect(read).toHaveBeenCalledTimes(2);
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => {
+        stale.resolve(sample);
+      });
+      expect(screen.getByText('New CPU')).toBeVisible();
+      expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+      expect(screen.queryByText(/°C/)).toBeNull();
+      view.unmount();
+      await act(() => jest.advanceTimersByTimeAsync(6000));
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      hidden.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('stops polling unsupported devices', async () => {
+    const api = remoteApi(mockAuth);
+    const read = jest.spyOn(api, 'deviceStatus').mockResolvedValue({
+      endpointId: device.id,
+      name: device.name,
+      status: 'unsupported',
+    });
+    jest.useFakeTimers();
+    try {
+      render(<DeviceRuntime api={api} id={device.id} />);
+      await act(() => jest.advanceTimersByTimeAsync(10000));
+      expect(screen.getByText('更新 Connector 后可查看设备状态')).toBeVisible();
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('rejects status from a different device', async () => {
+    intercept((url) => (url === path ? ok({ ...sample, endpointId: linkId }) : undefined));
+    await expect(
+      remoteApi(mockAuth).deviceStatus(device.id, new AbortController().signal),
+    ).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+});
+
 describe('device Agent collaboration', () => {
   const path = '/endpoints/' + device.id + '/collaboration';
   const directory = {
@@ -1917,16 +2753,23 @@ describe('device discovery', () => {
     expect(screen.getAllByRole('switch')).toHaveLength(2);
     screen.getAllByRole('switch').forEach((toggle) => fireEvent.click(toggle));
     fireEvent.click(screen.getByRole('tab', { name: /客户端/ }));
-    expect(screen.getAllByRole('switch')).toHaveLength(5);
+    expect(screen.getAllByRole('switch')).toHaveLength(6);
     screen.getAllByRole('switch').forEach((toggle) => fireEvent.click(toggle));
     expect(screen.getByText(/全部客户端已关闭/)).toBeVisible();
     fireEvent.click(button('保存范围'));
-    await screen.findByText(/已排除 5 个客户端、2 个项目/);
+    await screen.findByText(/已排除 6 个客户端、2 个项目/);
     expect(writes).toEqual([
       {
         mode: 'all',
         revision: 2,
-        excludedHarnesses: ['codex', 'kimi-desktop', 'kimi-web', 'deepseek-harness', 'claude-code'],
+        excludedHarnesses: [
+          'codex',
+          'kimi-desktop',
+          'kimi-web',
+          'deepseek-harness',
+          'claude-code',
+          'antigravity',
+        ],
         excludedProjects: [requestId, linkId],
       },
     ]);
@@ -2624,7 +3467,7 @@ describe('remote device authorization', () => {
     render(<RemotePage />);
     expect(await screen.findByText('此设备上所有现有和新增项目')).toBeVisible();
     expect(
-      screen.getByText('Codex · Kimi Code Desktop · DeepSeek Harness · Claude Code'),
+      screen.getByText('Codex · Kimi Code Desktop · DeepSeek Harness · Claude Code · Antigravity'),
     ).toBeVisible();
     expect(screen.getByText(/一次性配置 Claude Code hooks/)).toBeVisible();
     expect(screen.queryByText(/Kimi Code Web/)).toBeNull();
@@ -3010,6 +3853,7 @@ it('offers only supported installations and copies a single PowerShell harness a
       'codex,kimi-web',
       'deepseek-harness',
       'claude-code',
+      'antigravity',
     ];
     expect(select).toHaveValue('codex');
     expect(Array.from(select.options, (o) => o.value)).toEqual(['codex', ...choices]);
@@ -3022,6 +3866,10 @@ it('offers only supported installations and copies a single PowerShell harness a
       } else if (value === 'claude-code') {
         expect(screen.getByText(/一次性配置 Claude Code hooks/)).toBeVisible();
         expect(screen.queryByText(/无法接管终端 TUI/)).toBeNull();
+      } else if (value === 'antigravity') {
+        expect(screen.getByText(/Windows 和 macOS 上的 Antigravity Desktop/)).toBeVisible();
+        expect(screen.getByText(/antigravity-manifest --allow-create/)).toBeVisible();
+        expect(screen.queryByText(/一次性配置 Claude Code hooks/)).toBeNull();
       } else expect(screen.getByText(/无法接管终端 TUI/)).toBeVisible();
       if (!value.includes('codex'))
         expect(screen.queryByText(/CODEX_APP_SERVER_WS_URL/)).toBeNull();
@@ -3559,6 +4407,43 @@ describe('device and Harness directory', () => {
     expect(requests).toEqual([]);
   });
 
+  it('keeps preview and search order while updating live rows and appending discoveries', async () => {
+    const [one, two, three, four] = catalogue(4);
+    const latest = '2026-10-30T04:00:00.000Z';
+    session = { ...one, updatedAt: two.updatedAt };
+    let rows = [two, three, session, { ...four, updatedAt: latest }];
+    intercept((p) => (p === '/sessions?recovery=1' ? ok(rows) : undefined));
+    render(<RemotePage />);
+    const host = await screen.findByRole('region', { name: '会话列表' });
+    const ids = () =>
+      Array.from(host.querySelectorAll('[data-session-id]'), (el) =>
+        el.getAttribute('data-session-id'),
+      );
+    expect(ids()).toEqual([four.id, one.id, two.id]);
+    fireEvent.click(button(/目录项 1/));
+    await screen.findByText('进度');
+
+    session = { ...session, title: '目录项 1 已更新', phase: 'input', updatedAt: latest };
+    const discovered = { ...original, updatedAt: latest };
+    rows = [discovered, { ...three, updatedAt: latest }, session, two, four];
+    fireEvent(window, new Event('online'));
+    const selected = await within(host).findByRole('button', { name: /目录项 1 已更新/ });
+    expect(selected).toHaveAttribute('aria-current', 'true');
+    expect(selected).toHaveTextContent('待回答');
+    expect(selected.querySelector('time')).toHaveAttribute('datetime', latest);
+    expect(ids()).toEqual([four.id, one.id, two.id]);
+    fireEvent.click(button('查看其余 2 条'));
+    expect(ids()).toEqual([four.id, one.id, two.id, three.id, discovered.id]);
+
+    search('目录项');
+    rows = [{ ...two, updatedAt: '2026-10-30T05:00:00.000Z' }, session, three, discovered];
+    fireEvent.click(button('刷新会话'));
+    await waitFor(() => expect(ids()).toEqual([one.id, two.id, three.id]));
+    search('');
+    expect(ids()).toEqual([one.id, two.id, three.id, discovered.id]);
+    expect(requests).toMatchObject([{ sessionId: one.id, action: { kind: 'open' } }]);
+  });
+
   it('opens session actions independently of reading or starting a session', async () => {
     render(<RemotePage />);
     const more = await screen.findByRole('button', { name: '更多会话操作' });
@@ -3583,6 +4468,7 @@ describe('device and Harness directory', () => {
           kimi,
           { ...workspace, installationId: 'dsh', harness: 'deepseek-harness', workspaceId: 'dsh' },
           { ...workspace, installationId: 'claude', harness: 'Claude Code', workspaceId: 'claude' },
+          { ...agWorkspace, installationId: 'agy', workspaceId: 'agy' },
           { ...workspace, installationId: 'future', harness: 'Other', workspaceId: 'future' },
         ],
       },
@@ -3598,6 +4484,7 @@ describe('device and Harness directory', () => {
       '/harness/kimi-code.png',
       '/harness/deepseek-harness.svg',
       '/harness/claude-code.svg',
+      '/harness/antigravity.svg',
     ];
     expect(marks()).toEqual(sources);
     for (const mark of Array.from(host.querySelectorAll('img'))) {
@@ -3605,7 +4492,15 @@ describe('device and Harness directory', () => {
       fireEvent.error(mark);
     }
     expect(marks()).toEqual([]);
-    for (const client of ['Codex', 'Kimi Code Desktop', 'DeepSeek Harness', 'Claude Code', 'Other'])
+    const clients = [
+      'Codex',
+      'Kimi Code Desktop',
+      'DeepSeek Harness',
+      'Claude Code',
+      'Antigravity',
+      'Other',
+    ];
+    for (const client of clients)
       expect(button(new RegExp('^' + client))).toHaveAttribute('aria-expanded', 'true');
     expect(requests).toEqual([]);
   });
@@ -3702,6 +4597,12 @@ describe('device and Harness directory', () => {
       { ...sameName, name: '笔记本', online: true, workspaces: [managed] },
     ];
     session = { ...original, workspaceId: extra.workspaceId, installationId: extra.installationId };
+    const previous = clientSessions(5);
+    intercept((p) =>
+      p === '/sessions?recovery=1'
+        ? ok(requests.length ? [...previous, session] : previous)
+        : undefined,
+    );
     render(<RemotePage />);
     const node = await screen.findByRole('region', { name: '主机' });
     fireEvent.click(within(node).getByRole('button', { name: /^Kimi Code Desktop/ }));
@@ -3718,6 +4619,9 @@ describe('device and Harness directory', () => {
       'aria-expanded',
       'true',
     );
+    const preview = node.querySelectorAll('[data-session-id]');
+    expect(preview).toHaveLength(3);
+    expect(preview[0]).toHaveAttribute('aria-current', 'true');
     expect(requests.map((r) => r.action)).toEqual([
       { kind: 'create', installationId: 'k', workspaceId: 'second', access: 'native' },
     ]);
@@ -4016,6 +4920,22 @@ describe('phone session controls', () => {
     match.mockImplementation(originalMatch!);
   });
 
+  it('keeps the Antigravity permission hint separate from the touch target for session details', async () => {
+    antigravityFixture('idle', 'phone');
+    await open();
+    const status = await screen.findByRole('button', { name: '权限未知' });
+    expect(status.parentElement?.closest('button')).toBeNull();
+    fireEvent.click(status);
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/由 Antigravity 决定/);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.pointerDown(screen.getByLabelText('消息'));
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    fireEvent.click(status);
+    fireEvent.click(status);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(requests.map((r) => r.action.kind)).toEqual(['open']);
+  });
+
   it('opens the directory over the same chat, preserves search and draft, and restores focus', async () => {
     await open();
     const editor = screen.getByLabelText('消息');
@@ -4128,7 +5048,7 @@ describe('phone session controls', () => {
     ]);
   });
 
-  it('reveals a reordered conversation outside the three visible rows and restores focus on return', async () => {
+  it('keeps the current conversation in preview and restores focus after more sessions arrive', async () => {
     let rows = [session];
     intercept((p) => (p === '/sessions?recovery=1' ? ok(rows) : undefined));
     await open();
@@ -4144,20 +5064,24 @@ describe('phone session controls', () => {
     });
     expect(button(/原会话/)).toHaveFocus();
     expect(button(/原会话/)).toHaveTextContent('草稿');
+    expect(button('查看其余 4 条')).toBeVisible();
     expect(requests.map((r) => r.action.kind)).toEqual(['open']);
   });
 
-  it('returns to a reordered session and keeps its draft across collapsed previews', async () => {
+  it('keeps an updated session in place and preserves its draft across collapsed previews', async () => {
     const newer = catalogue(20);
     intercept((path) => (path === '/sessions?recovery=1' ? ok([...newer, session]) : undefined));
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '查看其余 18 条' }));
-    fireEvent.click(button(/原会话/));
+    const current = button(/原会话/);
+    fireEvent.click(current);
     await screen.findByText('进度');
     fireEvent.change(screen.getByLabelText('消息'), { target: { value: '保留草稿' } });
     session = { ...session, updatedAt: '2026-10-30T04:00:00.000Z' };
     fireEvent(window, new Event('online'));
-    await screen.findByText('目录项 20');
+    await waitFor(() =>
+      expect(current.querySelector('time')).toHaveAttribute('datetime', session.updatedAt),
+    );
     // setup.ts 默认冻结动画帧。只推进这次返回导航安排的回调。
     const frames = jest.mocked(window.requestAnimationFrame).mock.calls;
     const start = frames.length;
@@ -4167,6 +5091,8 @@ describe('phone session controls', () => {
     });
     expect(button(/原会话/)).toHaveFocus();
     fireEvent.click(button('收起更多会话'));
+    expect(screen.queryByRole('button', { name: /原会话/ })).toBeNull();
+    fireEvent.click(button('查看其余 18 条'));
     expect(button(/原会话/)).toHaveTextContent('草稿');
     expect(requests.map((r) => r.action.kind)).toEqual(['open']);
   });
@@ -4753,36 +5679,42 @@ it('keeps web links, blocks local navigation and never loads Markdown images as 
   expect(document.querySelector('article img')).toBeNull();
 });
 
-it('reads only on explicit preview, preserves line numbers, and rereads each time', async () => {
-  enableControls();
-  messages = [{ ...msg, attachments: [{ ...picture, kind: 'reference', name: 'a.ts', line: 12 }] }];
-  let count = 0;
-  intercept((path) =>
-    path.endsWith('/content')
-      ? { ok: true, blob: async () => new Blob(['版本 ' + ++count]) }
-      : undefined,
-  );
-  await open();
-  expect(screen.getByText('a.ts · 第 12 行')).toBeInTheDocument();
-  expect(requests).toHaveLength(1);
-  expect(count).toBe(0);
-  for (const n of [1, 2]) {
-    fireEvent.click(button('预览 · a.ts'));
-    await screen.findByText('版本 ' + n);
-    expect(requests[n].action).toEqual({
-      kind: 'fetch',
-      messageId: msg.messageId,
-      attachmentId: picture.id,
-    });
-    expect(
-      mockFetch.mock.calls.some(([url]) =>
-        url.endsWith(uploadPath + '/' + requests[n].commandId + '/content'),
-      ),
-    ).toBe(true);
-    fireEvent.click(button('关闭对话框'));
-  }
-  expect(requests[1].commandId).not.toBe(requests[2].commandId);
-});
+it.each(['Codex', 'Antigravity'])(
+  '%s reads only on explicit preview, preserves line numbers, and rereads each time',
+  async (client) => {
+    if (client === 'Antigravity') antigravityFixture('idle', 'bridge', true);
+    else enableControls();
+    messages = [
+      { ...msg, attachments: [{ ...picture, kind: 'reference', name: 'a.ts', line: 12 }] },
+    ];
+    let count = 0;
+    intercept((path) =>
+      path.endsWith('/content')
+        ? { ok: true, blob: async () => new Blob(['版本 ' + ++count]) }
+        : undefined,
+    );
+    await open();
+    expect(screen.getByText('a.ts · 第 12 行')).toBeInTheDocument();
+    expect(requests).toHaveLength(1);
+    expect(count).toBe(0);
+    for (const n of [1, 2]) {
+      fireEvent.click(button('预览 · a.ts'));
+      await screen.findByText('版本 ' + n);
+      expect(requests[n].action).toEqual({
+        kind: 'fetch',
+        messageId: msg.messageId,
+        attachmentId: picture.id,
+      });
+      expect(
+        mockFetch.mock.calls.some(([url]) =>
+          url.endsWith(uploadPath + '/' + requests[n].commandId + '/content'),
+        ),
+      ).toBe(true);
+      fireEvent.click(button('关闭对话框'));
+    }
+    expect(requests[1].commandId).not.toBe(requests[2].commandId);
+  },
+);
 
 it('waits for visibility, permits offline copies only, and revokes object URLs on access loss', async () => {
   endpoints = [{ ...device, online: false }];
@@ -5244,15 +6176,17 @@ it.each([
     endpoints = [];
     const next = mockFetch.getMockImplementation()!;
     const path = releaseUrl.replace('windows-x64', channel);
-    const read = jest
-      .fn()
-      .mockResolvedValueOnce({
-        done: false,
-        value: new TextEncoder().encode(JSON.stringify({ ...windowsBuild, platform })),
-      })
-      .mockResolvedValueOnce({ done: true });
+    const getReader = () => ({
+      read: jest
+        .fn()
+        .mockResolvedValueOnce({
+          done: false,
+          value: new TextEncoder().encode(JSON.stringify({ ...windowsBuild, platform })),
+        })
+        .mockResolvedValueOnce({ done: true }),
+    });
     mockFetch.mockImplementation((url: string, init: RequestInit) =>
-      url === path ? { ok: true, body: { getReader: () => ({ read }) } } : next(url, init),
+      url === path ? { ok: true, body: { getReader } } : next(url, init),
     );
     render(<RemotePage />);
     fireEvent.click(await screen.findByRole('button', { name: '配对设备' }));
@@ -5270,7 +6204,8 @@ it.each([
     fireEvent.click(screen.getByText(/高级设置 · 限制客户端/));
     const clients = screen.getByRole('combobox', { name: /连接的客户端/ });
     expect(clients).toHaveValue('kimi-web');
-    expect(within(clients).queryByRole('option', { name: /Desktop/ })).toBeNull();
+    expect(within(clients).getByRole('option', { name: /Antigravity/ })).toBeEnabled();
+    expect(within(clients).queryByRole('option', { name: /Kimi.*Desktop/ })).toBeNull();
     expect(screen.getByText(/加入正在执行的任务需要可共享的原生服务/)).toBeVisible();
     expect(screen.getByText(/无需预先打开客户端/)).toBeVisible();
     const command = screen.getByText(/install --server/, { selector: 'pre' }).textContent;
@@ -5284,7 +6219,24 @@ it.each([
       'chamber-connector.exe',
     );
     fireEvent.click(screen.getByText(/高级设置 · 限制客户端/));
-    expect(screen.getByRole('combobox', { name: /连接的客户端/ })).toHaveValue('kimi-desktop');
+    const restored = screen.getByRole('combobox', { name: /连接的客户端/ });
+    expect(restored).toHaveValue('kimi-desktop');
+    fireEvent.change(restored, { target: { value: 'antigravity' } });
+    fireEvent.change(target, { target: { value: os } });
+    const install = await screen.findByText(/install --server/, { selector: 'pre' });
+    expect(install).toHaveTextContent('--workspace "$workspace" --harness "antigravity"');
+    expect(button('复制安装命令')).toBeEnabled();
+    if (os === 'macos') {
+      expect(screen.getByText(/Windows 和 macOS 上的 Antigravity Desktop/)).toBeVisible();
+      expect(screen.getByText(/antigravity-manifest --allow-create/)).toBeVisible();
+    } else {
+      expect(screen.getByText(/Linux.*agy/)).toHaveTextContent(/非交互/);
+      expect(screen.queryByText(/antigravity-manifest|Agent Chamber 辅助程序/)).toBeNull();
+    }
+    fireEvent.change(screen.getByRole('combobox', { name: /连接的客户端/ }), {
+      target: { value: 'claude-code' },
+    });
+    expect(await screen.findByRole('button', { name: '复制安装命令' })).toBeVisible();
   },
 );
 

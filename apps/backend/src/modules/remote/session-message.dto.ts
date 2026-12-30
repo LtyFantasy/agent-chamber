@@ -1,7 +1,7 @@
 /** RH-35 · Native addresses are lookup hints. An API key still determines the sender. */
 import { BadRequestException } from '@nestjs/common';
 import { ApiProperty, ApiPropertyOptional, IntersectionType, PartialType } from '@nestjs/swagger';
-import { discoveryHarnesses, type DiscoveryHarness } from '@agent-chamber/remote-protocol';
+import { interactiveHarnesses, type DiscoveryHarness } from '@agent-chamber/remote-protocol';
 import { IsIn, IsString, IsUUID, Length, Matches, ValidateIf } from 'class-validator';
 
 /** Visible in both MCP tools/list surfaces, including clients with no Skill installed. */
@@ -18,8 +18,8 @@ const endpointDescription =
 export const deliveryModes = ['if_idle', 'when_idle', 'immediate'] as const;
 
 export class RemoteSource {
-  @ApiProperty({ enum: [...discoveryHarnesses], description: harnessDescription })
-  @IsIn(discoveryHarnesses)
+  @ApiProperty({ enum: [...interactiveHarnesses], description: harnessDescription })
+  @IsIn(interactiveHarnesses)
   fromHarness!: DiscoveryHarness;
 
   @ApiProperty({ description: nativeSourceHint })

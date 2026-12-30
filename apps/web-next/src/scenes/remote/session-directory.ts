@@ -1,11 +1,12 @@
 /**
- * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.19、RH-25
+ * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.19、RH-25、RH-64
  * 只索引当前授权目录。发现设置里的 catalog 含有已排除项，不能用来补全列表或创建目标。
  */
-import type {
-  RemoteEndpoint,
-  RemoteSession,
-  RemoteWorkspace,
+import {
+  supportsCreation,
+  type RemoteEndpoint,
+  type RemoteSession,
+  type RemoteWorkspace,
 } from '@agent-chamber/remote-protocol';
 import { clientId, clientName } from './DiscoveryEditor';
 
@@ -13,6 +14,13 @@ export const workspaceKey = (
   device: RemoteEndpoint,
   w: Pick<RemoteWorkspace, 'installationId' | 'workspaceId'>,
 ) => JSON.stringify([device.id, w.installationId, w.workspaceId]);
+
+/** Antigravity 的持久授权不含新建，必须有当前连接核实的普通项目。 */
+export function canCreateWorkspace(w: RemoteWorkspace) {
+  return w.harness === 'antigravity'
+    ? supportsCreation(w, 'native', w.antigravityProject)
+    : w.create;
+}
 
 export function groupKey(device: RemoteEndpoint, w: RemoteWorkspace) {
   return JSON.stringify([device.id, clientId(w.harness)]);
@@ -60,12 +68,12 @@ export function indexDirectory(devices: RemoteEndpoint[], sessions: RemoteSessio
       const key = groupKey(device, w);
       const client = clientName(w.harness);
       const group = clients.get(key) ?? { key, client, canCreate: false, rows: [], archived: [] };
-      group.canCreate ||= device.online && w.create;
+      group.canCreate ||= device.online && canCreateWorkspace(w);
       clients.set(key, group);
       projects.set(workspaceKey(device, w), { w, group });
     }
   }
-  // 入参已按最近更新和 ID 排序。分区只分流，保留各自的原生顺序。
+  // useDirectory 维护本页的浏览顺序，正常会话和历史归档分别按此顺序展示。
   const rows: DirectoryRow[] = [];
   for (const session of sessions) {
     const node = groups.get(session.endpointId);

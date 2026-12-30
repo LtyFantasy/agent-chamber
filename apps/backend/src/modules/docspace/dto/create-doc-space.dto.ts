@@ -4,6 +4,7 @@ import {
   IsUUID,
   IsEnum,
   IsArray,
+  NotEquals,
   MinLength,
   MaxLength,
   ValidateIf,
@@ -12,6 +13,7 @@ import {
   Visibility,
   CreateDocSpaceInput,
   DOC_SPACE_DESCRIPTION_MAX_LENGTH,
+  SYSTEM_ACTOR_ID,
 } from '@agent-chamber/shared';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -77,6 +79,7 @@ export class CreateDocSpaceDto implements CreateDocSpaceInput {
   @IsOptional()
   @IsArray()
   @IsUUID('all', { each: true })
+  @NotEquals(SYSTEM_ACTOR_ID, { each: true })
   @ApiPropertyOptional({
     description: 'Initial agent member IDs to invite',
     example: ['550e8400-e29b-41d4-a716-446655440000'],

@@ -3,7 +3,7 @@
 //! =============================================================================
 //! [功能概念] Windows 受管 Codex Desktop Bridge
 //! [代码职责] 独立守护用户入口、App Server 与经过验证的桌面连接。
-//! [权威文档] Agent Chamber DocSpace plans/remote-harness-sessions-prototype.md
+//! [权威文档] Agent Chamber DocSpace plans/remote-harness-sessions-prototype.md、§12.46
 //!   §12.21、§12.24、§12.27、§12.29、§12.33。
 //! [关键不变量] CLI / 外部 WS 不经此处。令牌只留内存和 DPAPI 管道。
 //!   不重放控制，旧引擎确认退出后才允许新引擎恢复订阅。
@@ -32,7 +32,7 @@ mod windows;
 #[cfg(windows)]
 pub use control::{run, shutdown, status, Client};
 #[cfg(windows)]
-pub(crate) use windows::automatic_desktop;
+pub(crate) use windows::{automatic_desktop, verify_pipe};
 
 #[cfg(not(windows))]
 pub use unsupported::*;

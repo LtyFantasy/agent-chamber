@@ -73,6 +73,18 @@ describe('direct message routing', () => {
 describe('fixed Topic input', () => {
   it('requires distinct opt-ins even when active and rejects stale or unknown access', () => {
     expect(eligible(ready, 'immediate')).toBeNull();
+    const desktop = {
+      ...ready,
+      harness: 'antigravity' as const,
+      phase: 'idle' as const,
+      turnId: null,
+      wake: true,
+      steer: true,
+    };
+    for (const mode of ['when_idle', 'immediate'] as const) {
+      expect(eligible(desktop, mode, true)).toBe('unsupported');
+      expect(eligible({ ...desktop, phase: 'active' }, mode)).toBe('unsupported');
+    }
     expect(eligible(ready, 'when_idle')).toBe('unavailable');
     expect(eligible({ ...ready, phase: 'idle', turnId: null }, 'immediate')).toBe('unavailable');
     expect(eligible({ ...ready, steer: false }, 'immediate')).toBe('unsupported');

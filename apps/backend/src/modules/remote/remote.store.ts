@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 专用 PG 事务与端点授权锁。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.34、§12.37、§12.42
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.34、§12.37、§12.42、§12.45、§12.46、§12.48
  * [关键不变量] 数据库日志不得包含正文；所有设备写入和控制派发都在同一端点行上串行化。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -45,6 +45,12 @@ interface PgConnection {
 }
 
 export interface Lease {
+  /** Negotiated together with discovery and read-only history on this connection. */
+  antigravity?: boolean;
+  /** RH-57. Only this lease may advertise original-session input. */
+  antigravityInput?: boolean;
+  /** RH-65. Kept separate so file-only devices retain their existing contract. */
+  antigravityMedia?: boolean;
   ownerId: string;
   endpointId: string;
   leaseId: string;

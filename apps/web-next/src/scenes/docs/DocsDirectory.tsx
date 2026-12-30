@@ -4,6 +4,8 @@ import { useUiText } from '../../i18n/client';
 import Link from 'next/link';
 import { useCallback } from 'react';
 import { Visibility, type DocSpaceSummary } from '@agent-chamber/shared';
+import { ResourceDirectoryAction } from '../../components/ResourceDirectoryAction';
+import { useDirectoryCreation } from '../../components/CreateResourceDialog';
 import { DOC_SPACE_PAGE_SIZE, listReadableSpaces } from '../../lib/docs-api';
 import { docDirectoryHref, docSpaceHref, parseDocBrowseQuery } from '../../lib/docs-routes';
 import { useAuthenticatedRead } from '../../lib/use-authenticated-read';
@@ -67,7 +69,7 @@ function SpaceCard({ space, page }: { space: DocSpaceSummary; page: number }) {
     <Link
       href={docSpaceHref(space.id, query)}
       aria-label={space.name}
-      className={`panel brackets hover-lift group flex min-w-0 flex-col text-ink ${styles.card}`}
+      className={`panel brackets hover-lift group flex h-full min-w-0 flex-col text-ink ${styles.card}`}
     >
       <div
         className={`grid-bg relative flex min-h-28 items-center justify-between gap-3 overflow-hidden border-b border-line px-5 py-4 ${styles.face}`}
@@ -101,7 +103,7 @@ function SpaceCard({ space, page }: { space: DocSpaceSummary; page: number }) {
             {space.descriptionSnippet}
           </p>
         )}
-        <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-3 text-caption text-ink2">
+        <div className="mt-auto flex flex-wrap items-center gap-x-3 gap-y-1 pt-3 pr-11 text-caption text-ink2">
           {visibility && (
             <span className="inline-flex items-center gap-1.5">
               <Icon name={space.visibility === Visibility.PRIVATE ? 'lock' : 'globe'} size={13} />
@@ -123,6 +125,7 @@ function SpaceCard({ space, page }: { space: DocSpaceSummary; page: number }) {
 
 export default function DocsDirectory({ page }: { page: number }) {
   const tr = useUiText();
+  const create = useDirectoryCreation('space');
   const read = useCallback(
     (token: string, signal: AbortSignal) => listReadableSpaces(page, token, signal),
     [page],
@@ -131,7 +134,7 @@ export default function DocsDirectory({ page }: { page: number }) {
 
   return (
     <section className="min-w-0 space-y-3">
-      <PageHeader title={tr('nav.documents')} />
+      <PageHeader title={tr('nav.documents')} right={create.button} />
       {state.status === 'loading' && <Skeleton label={tr('docs.loadingSpace')} />}
       {state.status === 'error' && (
         <ErrorState
@@ -145,7 +148,15 @@ export default function DocsDirectory({ page }: { page: number }) {
           {state.data.items.length > 0 ? (
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
               {state.data.items.map((space) => (
-                <SpaceCard key={space.id} space={space} page={page} />
+                <div className="relative min-w-0" key={space.id}>
+                  <SpaceCard space={space} page={page} />
+                  <ResourceDirectoryAction
+                    kind="space"
+                    id={space.id}
+                    name={space.name}
+                    onChanged={retry}
+                  />
+                </div>
               ))}
             </div>
           ) : (
@@ -153,10 +164,12 @@ export default function DocsDirectory({ page }: { page: number }) {
               title={page > 1 ? tr('docs.emptySpacesPage') : tr('docs.noSpaces')}
               description={page > 1 ? tr('docs.backToFirstPage') : tr('docs.visibleSpacesHint')}
               action={
-                page > 1 && (
+                page > 1 ? (
                   <Link className="text-teal-d underline" href={docDirectoryHref()}>
                     {tr('common.firstPage')}
                   </Link>
+                ) : (
+                  create.button
                 )
               }
             />
@@ -174,6 +187,7 @@ export default function DocsDirectory({ page }: { page: number }) {
           )}
         </>
       )}
+      {create.dialog}
     </section>
   );
 }

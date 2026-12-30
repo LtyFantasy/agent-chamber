@@ -69,7 +69,7 @@ export interface Operation {
   endpointId: string;
   result: RemoteCommandResult;
   previousCompactId?: string;
-  /** 打开或修改原生会话后，目录和快照须各自读回一次。旧能力不能证明新状态。 */
+  /** 新建先读回目录。打开或修改原生会话后，目录和快照须各自读回一次。 */
   verifyAfter?: number;
 }
 
@@ -82,14 +82,22 @@ export const supportsOpen = (s: RemoteSession) =>
     s.capabilities.resume);
 
 /** 仅允许人为发起一次新的连接。查询仍沿用原编号，其他未确认操作的回执不得被覆盖。 */
-export function canRequestOpen(s: RemoteSession, previous?: Operation) {
+export function canRequestOpen(s: RemoteSession, previous?: Operation, device?: RemoteEndpoint) {
   if (!supportsOpen(s)) return false;
   if (!previous || previous.result.state === 'applied' || previous.result.state === 'rejected')
     return true;
-  // A native peer acknowledgement is the final send receipt. The CLI may
-  // exit afterwards. An explicit history read/resume must not resend it.
+  // A native acknowledgement is the final send receipt. After a disconnect,
+  // reopening the same Antigravity catalog entry must never resubmit the input.
   if (
-    s.capabilities.claude &&
+    (s.capabilities.claude ||
+      (s.capabilities.offline === 'catalog' &&
+        device?.id === s.endpointId &&
+        device.workspaces.some(
+          (w) =>
+            w.harness === 'antigravity' &&
+            w.installationId === s.installationId &&
+            w.workspaceId === s.workspaceId,
+        ))) &&
     previous.result.state === 'accepted' &&
     previous.result.delivery === 'native' &&
     previous.request.action.kind === 'send' &&
@@ -163,6 +171,8 @@ export function receiptLabel(
         return uiText('remote.waitingForDelivery');
       return uiText('remote.waitingForReceipt');
     case 'unknown':
+      if (action.kind === 'create' && action.antigravityProject)
+        return uiText('remote.antigravityCreationUnknown');
       if (action.kind === 'open' && action.resume) return uiText('remote.resumeUnknown');
       if (action.kind === 'send' && snapshot?.session.capabilities.claude)
         return uiText('remote.externalMessageUnknown');
@@ -170,6 +180,8 @@ export function receiptLabel(
       return uiText('remote.resultUnconfirmed');
     case 'rejected':
       switch (result.reason) {
+        case 'antigravity_connector_update_required':
+          return uiText('remote.antigravityUpdateRequired');
         case 'claude_untrusted':
           return uiText('remote.claudeTrustRequired');
         case 'occupied':
@@ -192,6 +204,10 @@ export function receiptLabel(
           return uiText('remote.connectionChanged');
         case 'busy':
           return uiText('remote.deviceBusy');
+        case 'input_too_large':
+          return uiText('remote.inputTooLarge');
+        case 'attachment_failed':
+          return uiText('remote.attachmentFailed');
         case 'expired':
           return uiText('remote.operationExpired');
         case 'workspace':
@@ -273,13 +289,19 @@ export async function executeOnce(
       result = await api.command(endpointId, request, signal);
     } catch (error) {
       if (error instanceof HttpError && error.status && error.status >= 400 && error.status < 500) {
-        result = { commandId, state: 'rejected', reason: failure(error) };
+        const reason =
+          error.status === 409 && error.metadata?.reason === 'antigravity_connector_update_required'
+            ? error.metadata.reason
+            : failure(error);
+        result = { commandId, state: 'rejected', reason };
       }
     }
   }
   // 旧设备可能只给出 accepted。仍用同一编号 GET，超时转可手动查询的未知，禁止重复 POST。
   const compact = request.action.kind === 'compact';
-  const native = request.action.kind === 'goal' || request.action.kind === 'rename';
+  // 原生新建只有 applied + 后端核实的会话 ID 才可打开。其余回执按原命令查证。
+  const creating = request.action.kind === 'create' && !!request.action.antigravityProject;
+  const native = request.action.kind === 'goal' || request.action.kind === 'rename' || creating;
   let announced = false;
   // 后端 30 秒才把持续 pending 归为 unknown。等待上游响应后再计时，确保最后一次 GET 跨过该窗口。
   const deadline = Date.now() + 31000;
@@ -323,6 +345,7 @@ export async function executeOnce(
         result.state === 'queued' ||
         (result.sessionId && 'sessionId' in request && result.sessionId !== request.sessionId))) ||
     (native && result.state === 'queued') ||
+    (creating && result.state === 'applied' && !result.sessionId) ||
     ((compact || native) &&
       (result.state === 'accepted' ||
         (result.sessionId && 'sessionId' in request && result.sessionId !== request.sessionId)))
@@ -369,7 +392,6 @@ export function useCommands(
   useEffect(() => {
     for (const s of directory?.sessions ?? []) observeCompact(s);
   }, [directory, observeCompact]);
-  const [created, setCreated] = useState<string>();
   const setDraft = (key: string, value: string) => setDrafts((old) => ({ ...old, [key]: value }));
   useEffect(
     () => () => {
@@ -395,7 +417,6 @@ export function useCommands(
               w.installationId === action.installationId && w.workspaceId === action.workspaceId,
           ),
       );
-    if (!keepCreate) setCreated(undefined);
     const keep = (key: string) => (key === 'create' ? keepCreate : visible.has(key.split(':')[0]));
     for (const [key, controller] of active.current) {
       const op = operations[key];
@@ -464,7 +485,10 @@ export function useCommands(
         const revision = refresh();
         save(
           result,
-          action.kind === 'open' || action.kind === 'rename' || action.kind === 'goal'
+          action.kind === 'create' ||
+            action.kind === 'open' ||
+            action.kind === 'rename' ||
+            action.kind === 'goal'
             ? revision
             : undefined,
         );
@@ -479,8 +503,6 @@ export function useCommands(
               ),
             }));
         }
-        if (action.kind === 'create' && result.state === 'applied' && result.sessionId)
-          setCreated(result.sessionId);
       } finally {
         if (active.current.get(key) === controller) active.current.delete(key);
       }
@@ -498,7 +520,11 @@ export function useCommands(
         session.endpointId !== endpointId ||
         (action.resume &&
           (!canResumeNative(session) || session.approvals.length || awaiting(operations[key]))) ||
-        !canRequestOpen(session, operations[key])
+        !canRequestOpen(
+          session,
+          operations[key],
+          directory?.endpoints.find((e) => e.id === endpointId),
+        )
       )
         return;
     } else if (awaiting(operations[key])) return;
@@ -534,8 +560,6 @@ export function useCommands(
     staged,
     setFiles,
     setDraft,
-    created,
-    setCreated,
     check: (key: string) => void run(key, operations[key], true),
     dismiss: (key: string) =>
       setOperations((old) => {

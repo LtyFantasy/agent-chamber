@@ -1116,8 +1116,10 @@ describe('DocSpaceService', () => {
     it('uninviteAgent：已软删 agent → 放行（移除类入口不拦，A2.5b 修正）', async () => {
       const space = makeSpace();
       spaceRepo.findOne.mockResolvedValue(space);
-      // 软删 agent 的 agents 行永在 → resourceValidator.exists 放行（清理动作必须可用）
-      resourceValidator.exists.mockResolvedValue({ id: 'agent-deleted' } as Agent);
+      resourceValidator.exists.mockResolvedValue({
+        id: 'agent-deleted',
+        deletedAt: new Date(),
+      } as Actor);
       memberRepo.findOne.mockResolvedValue({
         spaceId: 'space-1',
         actorId: 'agent-deleted',
@@ -1125,6 +1127,13 @@ describe('DocSpaceService', () => {
       } as DocSpaceMember);
 
       await service.uninviteAgent('space-1', 'agent-deleted');
+
+      expect(resourceValidator.exists).toHaveBeenCalledWith(
+        actorRepo,
+        'agent-deleted',
+        ErrorCode.AGENT_NOT_FOUND,
+        { withDeleted: true },
+      );
 
       expect(memberRepo.delete).toHaveBeenCalledWith({
         spaceId: 'space-1',
@@ -1232,8 +1241,10 @@ describe('DocSpaceService', () => {
     it('removeEditor：已软删 agent → 放行（移除类入口不拦，A2.5b 修正）', async () => {
       const space = makeSpace(); // creatorId='user-1'
       spaceRepo.findOne.mockResolvedValue(space);
-      // 软删 agent 的 agents 行永在 → resourceValidator.exists 放行（清理动作必须可用）
-      resourceValidator.exists.mockResolvedValue({ id: 'agent-deleted' } as Agent);
+      resourceValidator.exists.mockResolvedValue({
+        id: 'agent-deleted',
+        deletedAt: new Date(),
+      } as Actor);
       const editorRow = {
         spaceId: 'space-1',
         actorId: 'agent-deleted',
@@ -1242,6 +1253,13 @@ describe('DocSpaceService', () => {
       memberRepo.findOne.mockResolvedValue(editorRow);
 
       await service.removeEditor('space-1', 'agent-deleted');
+
+      expect(resourceValidator.exists).toHaveBeenCalledWith(
+        actorRepo,
+        'agent-deleted',
+        ErrorCode.AGENT_NOT_FOUND,
+        { withDeleted: true },
+      );
 
       expect(editorRow.role).toBe('member');
       expect(memberRepo.save).toHaveBeenCalledWith(editorRow);

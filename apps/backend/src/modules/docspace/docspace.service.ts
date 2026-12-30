@@ -5,6 +5,7 @@
  * [功能概念] DocSpace资源业务与持久传输内部写面。
  * [代码职责] 保留普通API，transfer内部入口使用同一fenced manager。
  * [权威文档] 线上 docs/api-definition.md §16.4、§16.8（DocSpace 图例窄写与概览 hash）。
+ *        成员管理见 docs/api-definition.md §16.6 和 docs/architecture.md §7.2。
  * [传输文档]
  *   - 线上 Agent Chamber docs/modules/docspace-transfer.md；plans/docspace-unified-zip.md v1.1。
  * [设计文档]
@@ -25,9 +26,8 @@
  *      duplicate_canonical / alias_conflict / alias_canonical_conflict / duplicate_prefix /
  *      empty_value，且带 index/conflictingIndex 供自修正。改校验规则时同步改
  *      docs/api-definition.md §16.4 与 e2e 词表矩阵。
- *   A2.5b: 拦截只针对"新增引用"——uninviteAgent/removeEditor 回退
- *       resourceValidator.exists（软删 agent 的 agents 行永在，移除=清理动作必须可用，
- *       否则已删成员行永远无法清理）；create invitedAgentIds 补齐 assertActorUsable
+ *   A2.5b: 拦截只针对"新增引用"——uninviteAgent/removeEditor 查 actors（withDeleted），
+ *       允许清理已删人类或 Agent 的成员行。create invitedAgentIds 走 assertActorUsable
  *       （一刀切，与 topic create 对齐）。2026-08-26 统一批 A2.5b 修正。
  *   A2.5: 新增类写入口（inviteAgent/addEditor + create invitedAgentIds）走
  *       ActorProfileService.assertActorUsable（存在+未软删两态，404 AGENT_NOT_FOUND——
@@ -1368,11 +1368,11 @@ export class DocSpaceService {
 
   // ─── Members ────────────────────────────────────────────────
 
-  /** Invite an agent as member. Idempotent: 409 if already exists. */
+  /** 邀请人类或 Agent 成为普通成员。agentId 沿用旧请求键，值为 Actor UUID。 */
   async inviteAgent(spaceId: string, agentId: string): Promise<DocSpace> {
     const space = await this.findById(spaceId);
 
-    // 校验 Agent 存在且未软删（统一批 A2.5：写入口统一拒绝已删 actor——契约 docs/spec.md §1 规则 6）
+    // 新邀请只允许存在且未软删的 Actor。
     await this.actorProfileService.assertActorUsable(agentId);
 
     const existing = await this.memberRepo.findOne({
@@ -1380,7 +1380,7 @@ export class DocSpaceService {
     });
     if (existing) {
       throw new ConflictException({
-        message: 'Agent already has access to this space',
+        message: 'Actor already has access to this space',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }
@@ -1396,28 +1396,29 @@ export class DocSpaceService {
     return space;
   }
 
-  /** Uninvite an agent (remove member row). */
+  /** 移除空间普通成员（人类或 Agent）。 */
   async uninviteAgent(spaceId: string, agentId: string): Promise<DocSpace> {
     const space = await this.findById(spaceId);
 
     // creator 成员行不可经 uninvite 移除（显式守卫优先于 editor-role 检查，给出明确语义）
-    if (space.creatorId === agentId) {
+    if (space.creatorId === agentId.toLowerCase()) {
       throw new ConflictException({
         message: 'Space creator cannot be uninvited',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }
 
-    // 校验 Agent 真实存在（A2.5b：移除类入口不拦软删——软删 agent 的 agents 行永在，移除是
-    // 清理动作必须可用，否则已删成员行永远无法清理；完全不存在仍 404。拦截只针对新增引用）
-    await this.resourceValidator.exists(this.agentRepo, agentId, ErrorCode.AGENT_NOT_FOUND);
+    // 已软删的人类和 Agent 仍可清理，目标不存在沿用旧错误码。
+    await this.resourceValidator.exists(this.actorRepo, agentId, ErrorCode.AGENT_NOT_FOUND, {
+      withDeleted: true,
+    });
 
     const existing = await this.memberRepo.findOne({
       where: { spaceId, actorId: agentId },
     });
     if (!existing) {
       throw new ConflictException({
-        message: 'Agent is not a member',
+        message: 'Actor is not a member',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }
@@ -1434,11 +1435,11 @@ export class DocSpaceService {
     return space;
   }
 
-  /** Promote member to editor. */
+  /** 授予人类或 Agent 空间编辑权。 */
   async addEditor(spaceId: string, agentId: string): Promise<DocSpace> {
     const space = await this.findById(spaceId);
 
-    // 校验 Agent 存在且未软删（统一批 A2.5：写入口统一拒绝已删 actor——契约 docs/spec.md §1 规则 6）
+    // 新增或提升角色均要求目标 Actor 存在且未软删。
     await this.actorProfileService.assertActorUsable(agentId);
 
     const existing = await this.memberRepo.findOne({
@@ -1448,7 +1449,7 @@ export class DocSpaceService {
     if (existing) {
       if (existing.role === DocSpaceMemberRole.EDITOR) {
         throw new ConflictException({
-          message: 'Agent is already an editor',
+          message: 'Actor is already an editor',
           code: ErrorCode.RESOURCE_CONFLICT,
         });
       }
@@ -1469,30 +1470,31 @@ export class DocSpaceService {
     return space;
   }
 
-  /** Demote editor to member. Editor row is changed to member (not deleted — prevents dangling members). */
+  /** 撤销人类或 Agent 的空间编辑权，保留普通成员访问权。 */
   async removeEditor(spaceId: string, agentId: string): Promise<DocSpace> {
     const space = await this.findById(spaceId);
 
     // creator 的 editor 行不可降级：creator 权限由 isCreator 直比保证，但成员行承载
     // 成员列表可见性 + AccessQueryService 白名单语义，降级会让「creator 缺席成员表
     // editor 语义」的原始 bug 经本路径复活（4b1ddd1c）
-    if (space.creatorId === agentId) {
+    if (space.creatorId === agentId.toLowerCase()) {
       throw new ConflictException({
         message: 'Space creator cannot be removed as editor',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }
 
-    // 校验 Agent 真实存在（A2.5b：移除类入口不拦软删——软删 agent 的 agents 行永在，降级是
-    // 清理动作必须可用，否则已删成员行永远无法清理；完全不存在仍 404。拦截只针对新增引用）
-    await this.resourceValidator.exists(this.agentRepo, agentId, ErrorCode.AGENT_NOT_FOUND);
+    // 已软删的人类和 Agent 仍可降级，目标不存在沿用旧错误码。
+    await this.resourceValidator.exists(this.actorRepo, agentId, ErrorCode.AGENT_NOT_FOUND, {
+      withDeleted: true,
+    });
 
     const existing = await this.memberRepo.findOne({
       where: { spaceId, actorId: agentId, role: DocSpaceMemberRole.EDITOR },
     });
     if (!existing) {
       throw new ConflictException({
-        message: 'Agent is not an editor',
+        message: 'Actor is not an editor',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }

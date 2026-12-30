@@ -1,5 +1,5 @@
 import * as availability from '../../common/roundtable-availability';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { BoardService } from './board.service';
 import { Board } from '../../database/entities/board.entity';
 import { BoardList } from '../../database/entities/board-list.entity';
@@ -284,9 +284,11 @@ describe('BoardService', () => {
               ? boardRepo
               : entity === BoardMember
                 ? memberRepo
-                : entity === Task
-                  ? taskRepo
-                  : listRepo,
+                : entity === Actor
+                  ? actorRepo
+                  : entity === Task
+                    ? taskRepo
+                    : listRepo,
         }),
       ),
     };
@@ -1240,17 +1242,9 @@ describe('BoardService', () => {
     it('update：存量含已删 agent → 放行（只拦新增，A2.5b/R11 对偶）', async () => {
       const board = makeBoard();
       boardRepo.findOne.mockResolvedValue(board);
-      memberRepo.find
-        // 第一次调用：currentMembers（role='member'）
-        .mockResolvedValueOnce([
-          {
-            boardId: 'board-1',
-            actorId: 'agent-deleted',
-            role: BoardMemberRole.MEMBER,
-          } as BoardMember,
-        ])
-        // 第二次调用：existingAll（任意 role）
-        .mockResolvedValueOnce([{ actorId: 'agent-deleted' }] as BoardMember[]);
+      memberRepo.find.mockResolvedValue([
+        { actorId: 'agent-deleted', role: BoardMemberRole.MEMBER } as BoardMember,
+      ]);
 
       await service.update('board-1', { invitedAgentIds: ['agent-deleted'] } as any);
 
@@ -1263,11 +1257,9 @@ describe('BoardService', () => {
     it('update：新增 id 含已删 agent → 4xx AGENT_NOT_FOUND（A2.5b/R11 对偶）', async () => {
       const board = makeBoard();
       boardRepo.findOne.mockResolvedValue(board);
-      memberRepo.find
-        .mockResolvedValueOnce([
-          { boardId: 'board-1', actorId: 'agent-old', role: BoardMemberRole.MEMBER } as BoardMember,
-        ])
-        .mockResolvedValueOnce([{ actorId: 'agent-old' }] as BoardMember[]);
+      memberRepo.find.mockResolvedValue([
+        { actorId: 'agent-old', role: BoardMemberRole.MEMBER } as BoardMember,
+      ]);
       mockActorProfileService.assertActorUsable.mockRejectedValue(
         new NotFoundException({
           message: 'Agent not found or deleted',
@@ -1287,20 +1279,11 @@ describe('BoardService', () => {
       // review 回归：save 按 PK upsert，toAdd 不排除已有行会把 editor 覆盖降级为 member
       const board = makeBoard();
       boardRepo.findOne.mockResolvedValue(board);
-      memberRepo.find
-        // 第一次调用：currentMembers（role='member'）
-        .mockResolvedValueOnce([
-          {
-            boardId: 'board-1',
-            actorId: 'agent-member',
-            role: BoardMemberRole.MEMBER,
-          } as BoardMember,
-        ])
-        // 第二次调用：existingAll（任意 role）
-        .mockResolvedValueOnce([
-          { actorId: 'agent-editor' },
-          { actorId: 'agent-member' },
-        ] as BoardMember[]);
+      memberRepo.find.mockResolvedValue([
+        { actorId: 'agent-editor', role: BoardMemberRole.EDITOR },
+        { actorId: 'agent-member', role: BoardMemberRole.MEMBER },
+      ] as BoardMember[]);
+      actorRepo.find.mockResolvedValue([{ id: 'agent-member' } as Actor]);
 
       await service.update('board-1', { invitedAgentIds: ['agent-editor', 'agent-new'] } as any);
 
@@ -1309,6 +1292,35 @@ describe('BoardService', () => {
       expect(memberRepo.create).toHaveBeenCalledWith(
         expect.objectContaining({ actorId: 'agent-new', role: BoardMemberRole.MEMBER }),
       );
+      expect(mockActorProfileService.assertActorUsable).toHaveBeenCalledWith(
+        'agent-new',
+        expect.objectContaining({ getRepository: expect.any(Function) }),
+      );
+    });
+
+    it('旧邀请列表清空时只删除普通 Agent，保留人类、编辑者和创建者', async () => {
+      boardRepo.findOne.mockResolvedValue(makeBoard());
+      memberRepo.find.mockResolvedValue([
+        { actorId: 'creator-1', role: BoardMemberRole.EDITOR },
+        { actorId: 'editor-1', role: BoardMemberRole.EDITOR },
+        { actorId: 'user-1', role: BoardMemberRole.MEMBER },
+        { actorId: 'agent-1', role: BoardMemberRole.MEMBER },
+      ] as BoardMember[]);
+      actorRepo.find.mockResolvedValue([{ id: 'agent-1' } as Actor]);
+
+      await service.update('board-1', { invitedAgentIds: [] });
+
+      expect(actorRepo.find).toHaveBeenCalledWith({
+        where: { id: In(['user-1', 'agent-1']), type: ActorType.AGENT },
+        select: ['id'],
+        withDeleted: true,
+      });
+      expect(memberRepo.delete).toHaveBeenCalledWith({
+        boardId: 'board-1',
+        actorId: In(['agent-1']),
+        role: BoardMemberRole.MEMBER,
+      });
+      expect(memberRepo.save).not.toHaveBeenCalled();
     });
   });
 
@@ -1591,8 +1603,10 @@ describe('BoardService', () => {
     it('uninviteAgent：已软删 agent → 放行（移除类入口不拦，A2.5b 修正）', async () => {
       const board = makeBoard({ settings: { visibility: Visibility.OPEN } });
       boardRepo.findOne.mockResolvedValue(board);
-      // 软删 agent 的 agents 行永在 → resourceValidator.exists 放行（清理动作必须可用）
-      resourceValidator.exists.mockResolvedValue({ id: 'agent-deleted' } as Agent);
+      resourceValidator.exists.mockResolvedValue({
+        id: 'agent-deleted',
+        deletedAt: new Date(),
+      } as Actor);
       memberRepo.findOne.mockResolvedValue({
         boardId: 'board-1',
         actorId: 'agent-deleted',
@@ -1600,6 +1614,13 @@ describe('BoardService', () => {
       } as BoardMember);
 
       await service.uninviteAgent('board-1', 'agent-deleted');
+
+      expect(resourceValidator.exists).toHaveBeenCalledWith(
+        actorRepo,
+        'agent-deleted',
+        ErrorCode.AGENT_NOT_FOUND,
+        { withDeleted: true },
+      );
 
       expect(memberRepo.delete).toHaveBeenCalledWith({
         boardId: 'board-1',
@@ -1763,8 +1784,10 @@ describe('BoardService', () => {
     it('removeEditor：已软删 agent → 放行（移除类入口不拦，A2.5b 修正）', async () => {
       const board = makeBoard({ settings: { visibility: Visibility.OPEN } }); // creatorId='creator-1'
       boardRepo.findOne.mockResolvedValue(board);
-      // 软删 agent 的 agents 行永在 → resourceValidator.exists 放行（清理动作必须可用）
-      resourceValidator.exists.mockResolvedValue({ id: 'agent-deleted' } as Agent);
+      resourceValidator.exists.mockResolvedValue({
+        id: 'agent-deleted',
+        deletedAt: new Date(),
+      } as Actor);
       memberRepo.findOne.mockResolvedValue({
         boardId: 'board-1',
         actorId: 'agent-deleted',
@@ -1772,6 +1795,13 @@ describe('BoardService', () => {
       } as BoardMember);
 
       await service.removeEditor('board-1', 'agent-deleted');
+
+      expect(resourceValidator.exists).toHaveBeenCalledWith(
+        actorRepo,
+        'agent-deleted',
+        ErrorCode.AGENT_NOT_FOUND,
+        { withDeleted: true },
+      );
 
       expect(memberRepo.delete).toHaveBeenCalledWith({
         boardId: 'board-1',

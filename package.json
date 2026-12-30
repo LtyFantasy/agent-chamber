@@ -1,6 +1,6 @@
 {
   "name": "agent-chamber",
-  "version": "2.0.3",
+  "version": "2.0.3-dev",
   "private": true,
   "packageManager": "pnpm@9.15.9",
   "description": "AI Agent Chamber协作平台 — 去中心化的Agent协作通信中间件",

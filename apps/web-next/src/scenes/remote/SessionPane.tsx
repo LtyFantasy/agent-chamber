@@ -5,6 +5,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -54,6 +55,9 @@ import {
 import { AttachmentPicker, DraftAttachments, useDraftAttachments } from './DraftAttachments';
 import { MessageAttachments, type MediaTarget } from './MessageAttachments';
 import { timelineRows, ToolCalls } from './ToolCalls';
+
+// 与 remote-protocol 的 send.text 上限一致，按 UTF-16 码元计。
+const MAX_DRAFT_LENGTH = 16000;
 
 interface Props {
   mobile: boolean;
@@ -556,6 +560,68 @@ function sendScope(s: RemoteSession) {
   ]);
 }
 
+/** RH-76. This status explains missing metadata. Opening it never authorizes a send. */
+function AntigravityPermissions() {
+  const tr = useUiText();
+  const id = useId();
+  const root = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+  return (
+    <span
+      ref={root}
+      className="shrink-0 text-code font-normal"
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') setOpen(true);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse' && !e.currentTarget.contains(document.activeElement))
+          setOpen(false);
+      }}
+    >
+      <button
+        type="button"
+        className="flex min-h-11 items-end gap-1 whitespace-nowrap pb-0.5 text-mute-strong hover:text-ink md:min-h-0 md:items-center md:pb-0"
+        aria-describedby={open ? id : undefined}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onPointerDown={(e) => e.preventDefault()}
+        onClick={() => setOpen((shown) => !shown)}
+      >
+        {tr('remote.unknownPermissions')}
+        <Icon name="circleAlert" size={15} stroke={1.7} />
+      </button>
+      {open && (
+        <span
+          id={id}
+          role="tooltip"
+          className="absolute right-0 top-full z-20 w-64 max-w-full whitespace-normal pt-2 text-left text-body-small text-ink"
+        >
+          <span className="block rounded-lg border border-line bg-paper-raised px-3 py-2 shadow-lift">
+            {tr('remote.antigravityPermissionsHint')}
+          </span>
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** 目录和快照可能跨越设备替换。任一读到归档标记就卸载写入面，只保留云端分页。 */
 export function SessionPane(props: Props) {
   const tr = useUiText();
@@ -631,6 +697,7 @@ function CurrentSession({
   const [panel, setPanel] = useState<ControlPanel>();
   const s = history.snapshot?.session ?? session;
   const w = project(device, s);
+  const antigravity = w?.harness === 'antigravity';
   const harness = w ? clientName(w.harness) : s.installationId;
   const pending = commands.operations[s.id];
   const locked = awaiting(pending);
@@ -652,7 +719,21 @@ function CurrentSession({
     session.installationId === s.installationId &&
     session.workspaceId === s.workspaceId &&
     session.runtimeId === s.runtimeId;
-  const mode = sendMode(s);
+  // AGENT-CODE-HOOK · plans/remote-harness-sessions-prototype.md §12.3、§12.45、§12.46
+  // RH-57 · 原生受理和首个忙碌快照可能错开。关闭回执也不能重新启用旧实例。
+  const [acceptedRuntime, setAcceptedRuntime] = useState<string>();
+  const acceptedTarget =
+    antigravity &&
+    pending?.endpointId === s.endpointId &&
+    pending.request.action.kind === 'send' &&
+    'sessionId' in pending.request &&
+    pending.request.sessionId === s.id &&
+    pending.result.state === 'accepted'
+      ? pending.request.expectedRuntimeId
+      : undefined;
+  if (acceptedTarget === s.runtimeId && acceptedRuntime !== s.runtimeId)
+    setAcceptedRuntime(s.runtimeId);
+  const mode = antigravity && acceptedRuntime === s.runtimeId ? 'none' : sendMode(s);
   const canDeliver = mode !== 'none';
   const draft = commands.drafts[s.id] ?? '';
   const scope = sendScope(s);
@@ -660,9 +741,12 @@ function CurrentSession({
   const controls = s.capabilities.controls;
   const claude = s.capabilities.claude;
   const offline = s.capabilities.offline;
+  const attachedAntigravity = antigravity && !offline && s.capabilities.media?.files;
   // 尚未附着的目录条目也可能显示空闲或执行中。审批、追问和压缩期间同样不能发送，
   // 但仍须保留已连接会话的专用操作。
+  // 已附着的 Antigravity 等待空闲时仍能翻历史，不能把它误判成待打开的目录。
   const catalogueOnly =
+    !attachedAntigravity &&
     !s.capabilities.send &&
     !s.turnId &&
     !s.approvals.length &&
@@ -678,6 +762,25 @@ function CurrentSession({
   // History and waiting can page while the device is reachable. Neither can send or approve.
   const readable = aligned && !needsOpen;
   const connected = readable && !offline && (!claude || claude === 'live');
+  // RH-75 · 等待空闲或目录与详情先后切换实例时可写草稿。发送和上传仍须两边对齐。
+  const draftWhileWaiting =
+    attachedAntigravity &&
+    usable &&
+    device.online &&
+    history.snapshot &&
+    !history.error &&
+    !needsOpen;
+  // 新实例可发送后撤下旧受理提示。原生没有返回轮次，不凭回答内容推断投递结果。
+  useLayoutEffect(() => {
+    if (
+      acceptedTarget &&
+      acceptedTarget !== s.runtimeId &&
+      pending.result.delivery === 'native' &&
+      connected &&
+      mode === 'send'
+    )
+      commands.dismiss(s.id);
+  }, [acceptedTarget, commands, connected, mode, pending, s.id, s.runtimeId]);
   const available = connected && !locked;
   const resume =
     readable && !locked && canResumeNative(s) && !s.approvals.length && !session.approvals.length;
@@ -696,6 +799,7 @@ function CurrentSession({
     api,
     s,
     commands,
+    antigravity,
     ready && canDeliver ? scope : undefined,
   );
   const uploading = !!attachments.progress;
@@ -727,7 +831,7 @@ function CurrentSession({
     aligned &&
     needsOpen &&
     supportsOpen(session) &&
-    canRequestOpen(s, pending) &&
+    canRequestOpen(s, pending, device) &&
     !uploading &&
     !compactPending &&
     controls?.compaction?.status !== 'running';
@@ -738,13 +842,23 @@ function CurrentSession({
     if (fromDraft) commands.setDraft(s.id, '');
   };
   const resumeDraft = resume && offline === 'history' && !uploading && !hasFiles && !compactPending;
+  // 原生参数另有字节限制，设备会在附上本机路径后再检查整条消息。
+  const tooLong = antigravity && draft.trim().length > MAX_DRAFT_LENGTH;
   const canSend = slash
     ? !slashReason
     : resumeDraft
       ? !!draft.trim()
-      : ready && !uploading && canDeliver && (!!draft.trim() || hasFiles) && attachments.compatible;
+      : ready &&
+        !uploading &&
+        canDeliver &&
+        !tooLong &&
+        (!!draft.trim() || hasFiles) &&
+        attachments.compatible;
   const access = s.capabilities.access;
   const unknownAccess = needsAccessConfirmation(access);
+  const nativeInput = antigravity && mode === 'send';
+  const needsConfirmation = unknownAccess && !nativeInput;
+  const nativePermissions = connected && antigravity && unknownAccess;
   // 原生模式不能推导为 Codex 沙箱或审批组合。目录与快照必须确认同一档位。
   const nativeMode = access?.nativeMode;
   const claudeMode = access?.claudeMode;
@@ -777,7 +891,7 @@ function CurrentSession({
   const [confirmation, setConfirmation] = useState<string>();
   // 流式输出无需重新确认。目标、权限、发送方式或草稿一旦变化，旧确认立即失效。
   const intent =
-    connected && canSend && !slash && unknownAccess
+    connected && canSend && !slash && needsConfirmation
       ? JSON.stringify([
           scope,
           device.name,
@@ -825,7 +939,7 @@ function CurrentSession({
         };
       return;
     }
-    if (unknownAccess && !confirmed) {
+    if (needsConfirmation && !confirmed) {
       setConfirmation(intent);
       return;
     }
@@ -839,6 +953,7 @@ function CurrentSession({
           mode: s.phase === 'active' && s.capabilities.busySend === 'steer' ? 'steer' : 'auto',
           text: draft.trim(),
           ...(items.length && { attachments: items }),
+          ...(nativeInput && { antigravityAccess: 'native' as const }),
           ...(confirmed && { confirmUnknownAccess: true as const }),
           expectedTurnId: s.turnId,
         },
@@ -900,6 +1015,7 @@ function CurrentSession({
     if (opening) return ''; // 原因与查询入口由回执统一展示。
     if (!aligned) return tr('remote.syncingStatus');
     if (offline === 'catalog') return tr('remote.openForComputerHistory');
+    if (antigravity && offline) return tr('remote.antigravityHistory');
     if (offline === 'history')
       return resume ? tr('remote.resumeOnSend') : tr('remote.historyOnlyContinueLocally');
     if (claude === 'catalog') return tr('remote.summaryOnly');
@@ -911,6 +1027,10 @@ function CurrentSession({
     if (s.phase === 'input') return tr('remote.nativeQuestion');
     if (s.phase === 'approval' && !s.capabilities.approve) return tr('remote.nativeApproval');
     if (s.phase === 'approval' || s.approvals.length) return tr('remote.pendingApproval');
+    if (antigravity) {
+      if (!canDeliver) return tr('remote.antigravityWaiting');
+      return media?.images ? tr('remote.antigravityImages') : tr('remote.antigravityReady');
+    }
     if (controls?.compaction?.status === 'running') return tr('remote.compacting');
     if (s.phase === 'active' && !canDeliver) return tr('remote.steerUnavailable');
     return canDeliver ? '' : tr('remote.sendUnavailable');
@@ -970,6 +1090,7 @@ function CurrentSession({
   };
   const sessionControls = (
     <SessionControls
+      infoOnly={antigravity}
       panel={panel}
       setPanel={setPanel}
       mobile={
@@ -1021,7 +1142,7 @@ function CurrentSession({
       onDrop={(e) => {
         if (!e.dataTransfer.files.length) return;
         e.preventDefault();
-        attachments.add(e.dataTransfer.files);
+        if (!antigravity || canDeliver) attachments.add(e.dataTransfer.files);
       }}
     >
       {renameTarget && (
@@ -1036,10 +1157,14 @@ function CurrentSession({
             className="shrink-0 min-w-11 min-h-11 border-transparent"
           />
           {directoryToggle}
-          <h2 ref={heading} tabIndex={-1} className="flex-1 min-w-0">
+          <h2
+            ref={heading}
+            tabIndex={-1}
+            className="relative flex min-w-0 flex-1 items-center gap-1.5"
+          >
             <button
               type="button"
-              className="block w-full text-left min-h-11"
+              className="block min-h-11 min-w-0 flex-1 text-left"
               aria-label={tr('remote.viewSessionInfoNamed', {
                 value: s.title || tr('remote.untitledSession'),
               })}
@@ -1052,7 +1177,7 @@ function CurrentSession({
               </span>
               <span className="flex items-center gap-1.5 whitespace-nowrap text-code text-mute-strong">
                 <StatusDot status={dot} size={6} pulse={false} label={connection} />
-                <span className="shrink-0">
+                <span className={nativePermissions ? 'truncate' : 'shrink-0'}>
                   {connected || ((offline || claude) && readable)
                     ? sessionPhase(s)
                     : dot === 'offline'
@@ -1060,11 +1185,14 @@ function CurrentSession({
                       : tr('remote.waitingToConnect')}
                 </span>
                 {nativeCurrent && <SubagentSummary session={s} />}
-                {connected && <span className="min-w-0 flex-1 truncate">· {accessDetail}</span>}
+                {connected && !nativePermissions && (
+                  <span className="min-w-0 flex-1 truncate">· {accessDetail}</span>
+                )}
               </span>
             </button>
+            {nativePermissions && <AntigravityPermissions />}
           </h2>
-          <MobileContext session={s} open={() => setPanel('context')} />
+          {!antigravity && <MobileContext session={s} open={() => setPanel('context')} />}
         </header>
       ) : (
         <header className="flex shrink-0 gap-2 sm:gap-3 items-center border-b border-line bg-paper px-2 py-2 sm:px-4 lg:px-6">
@@ -1087,7 +1215,7 @@ function CurrentSession({
               </h2>
               {(connected || ((offline || claude) && readable)) && <SessionStatus session={s} />}
             </div>
-            <div className="flex items-center gap-1.5 text-code text-mute-strong">
+            <div className="relative flex w-fit max-w-full items-center gap-1.5 text-code text-mute-strong">
               <StatusDot status={dot} />
               {nativeCurrent && <GoalSummary session={s} />}
               {nativeCurrent && <SubagentSummary session={s} />}
@@ -1110,6 +1238,7 @@ function CurrentSession({
               >
                 {w?.label ?? s.workspaceId}
               </span>
+              {nativePermissions && <AntigravityPermissions />}
             </div>
           </div>
           <IconButton
@@ -1284,6 +1413,7 @@ function CurrentSession({
         )}
         {!mobile && sessionControls}
         <DraftAttachments draft={attachments} locked={locked || uploading} />
+        {tooLong && <p role="alert">{tr('remote.inputTooLarge')}</p>}
         {slash && slashReason && <p role="status">{slashReason}</p>}
         {claude === 'live' && connected && (
           <p className="text-code text-mute-strong [text-wrap:balance]">
@@ -1293,12 +1423,15 @@ function CurrentSession({
 
         <SessionComposer
           mobile={mobile}
+          maxLength={antigravity ? undefined : MAX_DRAFT_LENGTH}
           draft={draft}
           setDraft={(value) => {
             cancelDraftSend();
             commands.setDraft(s.id, value);
           }}
-          editable={!!((canDeliver && current) || resumeDraft || draft || hasFiles)}
+          editable={
+            !!((canDeliver && current) || draftWhileWaiting || resumeDraft || draft || hasFiles)
+          }
           mode={resumeDraft ? 'resume' : connected ? mode : 'none'}
           uploading={uploading}
           canSend={canSend}

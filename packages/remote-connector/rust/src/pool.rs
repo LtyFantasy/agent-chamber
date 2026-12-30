@@ -20,6 +20,9 @@ use std::{
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+mod tests;
+
 pub type Family = Arc<dyn Adapter>;
 pub type Factory = Arc<dyn Fn(Context) -> Vec<Family> + Send + Sync>;
 pub type Events = Arc<dyn Fn(&str) + Send + Sync>;
@@ -64,6 +67,7 @@ impl Pool {
                             events(match a.harnesses().first() {
                                 Some(&"codex") => "codex_unavailable",
                                 Some(&"deepseek-harness") => "dsh_unavailable",
+                                Some(&"antigravity") => "antigravity_unavailable",
                                 Some(&"claude-code") => "claude_unavailable",
                                 _ => "kimi_unavailable",
                             });
@@ -100,6 +104,16 @@ impl Pool {
         self.scanned.load(Ordering::Acquire) == self.clients.len()
             && self.pending.lock().unwrap().is_empty()
             && !self.clients.iter().any(|a| a.handover_blocked())
+    }
+    pub async fn antigravity_projects(&self) -> Vec<Value> {
+        match self
+            .clients
+            .iter()
+            .find(|a| a.harnesses().contains(&"antigravity"))
+        {
+            Some(adapter) => adapter.antigravity_projects().await,
+            None => Vec::new(),
+        }
     }
     pub fn presence(&self, core: &Core) -> Vec<Value> {
         let groups = self
@@ -170,17 +184,29 @@ impl Pool {
             .iter()
             .find(|a| a.harnesses().contains(&harness))
             .cloned();
-        let reject = if grant.is_none()
-            || ticket.action()["kind"] == "create"
-                && (scope["kind"] != "create"
-                    || grant.as_ref().is_none_or(|g| g.view["create"] != true)
-                    || !creation(harness, &scope["access"]))
-        {
+        // The only exception to stored create rights is the user's explicit
+        // one-shot Desktop target. The adapter verifies the active Sidecar.
+        let can_create = || {
+            if harness == "antigravity" {
+                ready["antigravityCreation"] == true
+                    && ready["antigravityInput"] == true
+                    && scope["access"] == "native"
+                    && scope["antigravityProject"].is_string()
+            } else {
+                scope.get("antigravityProject").is_none()
+                    && grant.as_ref().is_some_and(|g| g.view["create"] == true)
+                    && creation(harness, &scope["access"])
+            }
+        };
+        let reject = if grant.is_none() || ticket.action()["kind"] == "create" && !can_create() {
             Some("workspace")
         } else if native && ready["sessionTools"] != true
+            || ticket.action().get("antigravityAccess").is_some()
+                && (harness != "antigravity" || ready["antigravityInput"] != true)
             || ticket.command.get("notification").is_some() && ready["collaboration"] != true
             || ticket.command["idleWake"] == true
                 && (ready["collaboration"] != true
+                    || harness == "antigravity"
                     || !crate::device::HARNESSES.contains(&harness)
                     || !ticket.idle_wake())
         {

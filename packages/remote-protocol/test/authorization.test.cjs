@@ -138,6 +138,82 @@ test('DeepSeek Harness negotiates discovery independently of native-only creatio
     assert.equal(protocol.supportsCreation({ ...w, createAccessModes: [choice] }, choice), false);
 });
 
+test('Antigravity negotiates history without gaining native sends or creation', () => {
+  assert.deepEqual(protocol.discoveryHarnesses, [...protocol.interactiveHarnesses, 'antigravity']);
+  const w = { ...workspace, projectId: randomUUID(), harness: 'antigravity', create: false };
+  assert.ok(protocol.deviceFrameSchema.safeParse({ type: 'catalog', workspaces: [w] }).success);
+  for (const access of [undefined, 'native', 'manual'])
+    assert.equal(protocol.supportsCreation({ ...w, create: true }, access), false);
+  const ready = { type: 'ready', version: 1, offline: true, antigravity: true };
+  assert.deepEqual(protocol.serverFrameSchema.parse(ready), ready);
+  assert.equal(protocol.serverFrameSchema.safeParse({ ...ready, antigravity: false }).success, false);
+});
+
+test('RH-64 requires a live native project binding and a separate empty create action', () => {
+  const { installationId, workspaceId } = workspace;
+  const project = 'a1'.repeat(32);
+  const ag = { ...workspace, harness: 'antigravity', create: false };
+  const view = { ...ag, antigravityProject: project };
+  const ready = {
+    type: 'ready',
+    version: 1,
+    offline: true,
+    antigravity: true,
+    antigravityInput: true,
+    antigravityCreation: true,
+  };
+  assert.deepEqual(protocol.serverFrameSchema.parse(ready), ready);
+  assert.equal(
+    protocol.serverFrameSchema.safeParse({ ...ready, antigravityCreation: false }).success,
+    false,
+  );
+  assert.deepEqual(protocol.endpointWorkspaceSchema.parse(view), view);
+  assert.equal(protocol.workspaceSchema.safeParse(view).success, false);
+  assert.equal(protocol.supportsCreation(view, 'native', project), true);
+  for (const access of [undefined, 'manual', 'workspaceWrite', 'yolo'])
+    assert.equal(protocol.supportsCreation(view, access, project), false);
+  assert.equal(protocol.supportsCreation(view, 'native'), false);
+  assert.equal(protocol.supportsCreation(view, 'native', 'b'.repeat(64)), false);
+  assert.equal(protocol.supportsCreation(ag, 'native', project), false);
+  assert.equal(protocol.supportsCreation({ ...view, create: true }, 'native', project), false);
+  assert.equal(protocol.supportsCreation(workspace, undefined, project), false);
+
+  const offer = { installationId, workspaceId, project };
+  const ping = (rows) =>
+    protocol.deviceFrameSchema.safeParse({ type: 'ping', antigravityProjects: rows });
+  const action = {
+    kind: 'create',
+    installationId,
+    workspaceId,
+    access: 'native',
+    antigravityProject: project,
+  };
+  const create = (fields) =>
+    protocol.commandRequestSchema.safeParse({
+      commandId: requestId,
+      action: { ...action, ...fields },
+    });
+  assert.ok(create({}).success);
+  for (const extra of [{ text: 'first' }, { attachments: [] }, { projectId: randomUUID() }])
+    assert.equal(create(extra).success, false);
+  assert.ok(ping([offer]).success);
+  assert.ok(ping([]).success);
+  assert.equal(ping(Array(257).fill(offer)).success, false);
+  assert.equal(ping([{ ...offer, path: 'private' }]).success, false);
+  for (const invalid of ['A'.repeat(64), '1'.repeat(63), '1'.repeat(65), 'C:/private']) {
+    assert.equal(ping([{ ...offer, project: invalid }]).success, false);
+    assert.equal(create({ antigravityProject: invalid }).success, false);
+  }
+  for (const reason of ['ambiguous', 'unavailable']) {
+    assert.ok(ping([{ ...offer, project: reason }]).success);
+    assert.equal(create({ antigravityProject: reason }).success, false);
+    assert.equal(
+      protocol.supportsCreation({ ...view, antigravityProject: reason }, 'native', reason),
+      false,
+    );
+  }
+});
+
 test('Claude Code discovery and creation are explicit without expanding previous settings', () => {
   const harness = 'claude-code';
   const createAccessModes = protocol.creationModes(harness);
@@ -153,7 +229,7 @@ test('Claude Code discovery and creation are explicit without expanding previous
       excludedProjects: [],
     },
   };
-  assert.equal(protocol.discoveryHarnesses.at(-1), harness);
+  assert.equal(protocol.interactiveHarnesses.at(-1), harness);
   assert.deepEqual(protocol.serverFrameSchema.parse(ready), ready);
   assert.equal(protocol.serverFrameSchema.safeParse({ ...ready, claude: false }).success, false);
   assert.ok(protocol.deviceFrameSchema.safeParse({ type: 'catalog', workspaces: [w] }).success);

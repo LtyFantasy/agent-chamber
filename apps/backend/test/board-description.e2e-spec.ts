@@ -34,6 +34,7 @@ import {
   BoardMemberRole,
   type BoardDirectoryResponse,
   ErrorCode,
+  SYSTEM_ACTOR_ID,
   TaskStatus,
   UserRole,
   Visibility,
@@ -200,6 +201,8 @@ describe('Boards HTTP contracts — real PG', () => {
       get: (p: string) => user.get(`${API_PREFIX}${p}`).set('Authorization', `Bearer ${token}`),
       patch: (p: string) => user.patch(`${API_PREFIX}${p}`).set('Authorization', `Bearer ${token}`),
       post: (p: string) => user.post(`${API_PREFIX}${p}`).set('Authorization', `Bearer ${token}`),
+      delete: (p: string) =>
+        user.delete(`${API_PREFIX}${p}`).set('Authorization', `Bearer ${token}`),
     };
   }
   function bodyOf<T>(res: { body: unknown }): T {
@@ -287,8 +290,9 @@ describe('Boards HTTP contracts — real PG', () => {
     if (ds?.isInitialized) {
       if (created.boardIds.length > 0) {
         await ds.query(`DELETE FROM audit_logs WHERE entity_id = ANY($1::uuid[])`, [
-          created.boardIds,
+          [...created.boardIds, ...created.actorIds],
         ]);
+        await ds.query(`DELETE FROM events WHERE board_id = ANY($1::uuid[])`, [created.boardIds]);
         await ds.query(`DELETE FROM board_members WHERE board_id = ANY($1::uuid[])`, [
           created.boardIds,
         ]);
@@ -486,6 +490,104 @@ describe('Boards HTTP contracts — real PG', () => {
       expect(bodyOf<BoardDirectoryResponse>(disabled)).toEqual(legacy);
       await asKey(member.key).get(directory('&includeSummary=1')).expect(400);
     });
+  });
+
+  it('人类成员只读，旧 Agent 列表不撤销人类权限，看板撤销编辑权即移除成员', async () => {
+    // 与创建者的 owner 分开，避免代理权限掩盖真正的普通成员权限。
+    const human = await createUser('reader', UserRole.EDITOR);
+    const reader = asJwt(app.get(JwtService).sign({ sub: human.id, role: UserRole.EDITOR }));
+    const manager = asKey(creator.key);
+    const name = `Members ${RUN}`;
+    const createdBoard = await manager
+      .post('/boards')
+      .send({ name, visibility: Visibility.PRIVATE, invitedAgentIds: [member.id] })
+      .expect(201);
+    const id = bodyOf<{ id: string }>(createdBoard).id;
+    created.boardIds.push(id);
+    const path = `/boards/${id}`;
+    const target = { agentId: human.id };
+    const rows = ds.getRepository(BoardMember);
+    const membership = (actorId: string) => rows.findOneBy({ boardId: id, actorId });
+
+    await reader.get(path).expect(404);
+    await reader.patch(path).send({ name: 'denied' }).expect(403);
+    await manager
+      .post(path + '/invite-agent')
+      .send(target)
+      .expect(201);
+    const detail = await reader.get(path).expect(200);
+    expect(detail.body.data.members).toContainEqual(
+      expect.objectContaining({
+        id: human.id,
+        type: ActorType.HUMAN,
+        role: BoardMemberRole.MEMBER,
+      }),
+    );
+    await reader.patch(path).send({ name: 'denied' }).expect(403);
+    await reader.patch(path).send({ visibility: Visibility.OPEN }).expect(403);
+    await reader.patch(path).send({ invitedAgentIds: [] }).expect(403);
+    await reader.delete(path).expect(403);
+    for (const action of ['invite-agent', 'uninvite-agent', 'add-editor', 'remove-editor']) {
+      await reader.post(`${path}/${action}`).send(target).expect(403);
+    }
+    const unchanged = await reader.get(path).expect(200);
+    expect(unchanged.body.data).toMatchObject({ name, visibility: Visibility.PRIVATE });
+    expect((await membership(human.id))?.role).toBe(BoardMemberRole.MEMBER);
+    expect((await membership(member.id))?.role).toBe(BoardMemberRole.MEMBER);
+
+    await manager
+      .post(path + '/add-editor')
+      .send({ agentId: editor.id })
+      .expect(201);
+    await manager
+      .patch(path)
+      .send({ invitedAgentIds: [outsider.id, editor.id.toUpperCase()] })
+      .expect(200);
+    expect(await membership(member.id)).toBeNull();
+    expect((await membership(outsider.id))?.role).toBe(BoardMemberRole.MEMBER);
+    expect((await membership(creator.id))?.role).toBe(BoardMemberRole.EDITOR);
+    expect((await membership(editor.id))?.role).toBe(BoardMemberRole.EDITOR);
+    expect((await membership(human.id))?.role).toBe(BoardMemberRole.MEMBER);
+    await manager
+      .post(path + '/uninvite-agent')
+      .send(target)
+      .expect(201);
+    await reader.get(path).expect(404);
+
+    await manager
+      .post(path + '/invite-agent')
+      .send(target)
+      .expect(201);
+    await manager
+      .post(path + '/add-editor')
+      .send(target)
+      .expect(201);
+    await reader.patch(path).send({ name: 'edited' }).expect(200);
+    await reader.patch(path).send({ visibility: Visibility.OPEN }).expect(403);
+    await reader
+      .post(path + '/add-editor')
+      .send({ agentId: member.id })
+      .expect(403);
+    await reader.delete(path).expect(403);
+    await manager
+      .post(path + '/remove-editor')
+      .send(target)
+      .expect(201);
+    expect(await membership(human.id)).toBeNull();
+    await reader.get(path).expect(404);
+  }, 30000);
+
+  it('创建、旧邀请列表与单人授权均拒绝系统身份', async () => {
+    const manager = asKey(creator.key);
+    const invitedAgentIds = [SYSTEM_ACTOR_ID];
+    await manager.post('/boards').send({ name: 'invalid', invitedAgentIds }).expect(400);
+    await manager.patch(`/boards/${boardId}`).send({ invitedAgentIds }).expect(400);
+    for (const action of ['invite-agent', 'add-editor']) {
+      await manager
+        .post(`/boards/${boardId}/${action}`)
+        .send({ agentId: SYSTEM_ACTOR_ID })
+        .expect(400);
+    }
   });
 
   it('creator full 模式：hash 匹配 → 200，digest/详情回读一致', async () => {

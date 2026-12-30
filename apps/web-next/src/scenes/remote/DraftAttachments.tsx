@@ -32,6 +32,7 @@ export function useDraftAttachments(
   api: RemoteApi,
   s: RemoteSession,
   commands: Commands,
+  antigravity: boolean,
   scope?: string,
 ) {
   const tr = useUiText();
@@ -43,10 +44,21 @@ export function useDraftAttachments(
     null,
   );
   const [issue, setIssue] = useState<Parameters<typeof tr> | null>(null);
-  const supported = (file: File) => (isPicture(file.type) ? media?.images : media?.files);
-  const compatible = files.every((f) =>
-    f.uploaded ? supportsAttachments(s.capabilities, [f.uploaded]) : supported(f.file),
-  );
+  // RH-65 · 浏览器可能省略图片 MIME。Antigravity 读图需服务端确认图片副本，
+  // 若按字节识别成普通文件，保留整批草稿，切换会话回来也不能按文件路径发送。
+  const looksLikeImage = (file: File) =>
+    /^image\//i.test(file.type) ||
+    /\.(?:png|jpe?g|gif|webp|heic|heif|avif|bmp|tiff?|svg)$/i.test(file.name);
+  const supported = (file: File) =>
+    (antigravity ? looksLikeImage(file) : isPicture(file.type)) ? media?.images : media?.files;
+  const imageAsFile = ({ file, uploaded }: Staged) =>
+    antigravity && uploaded?.kind === 'file' && looksLikeImage(file);
+  const invalidImage = files.find(imageAsFile);
+  const compatible =
+    !invalidImage &&
+    files.every((f) =>
+      f.uploaded ? supportsAttachments(s.capabilities, [f.uploaded]) : supported(f.file),
+    );
   useLayoutEffect(
     () => () => {
       if (upload.current) {
@@ -71,6 +83,8 @@ export function useDraftAttachments(
           'remote.attachmentSizeError',
           { value: file.name, value2: fileSize(MAX_ATTACHMENT_BYTES) },
         ]);
+      if (media?.files && !media.images && looksLikeImage(file))
+        return setIssue(['remote.fileOnlyImage']);
       if (!supported(file)) return setIssue(['remote.attachmentTypeError']);
     }
     setIssue(null);
@@ -101,8 +115,10 @@ export function useDraftAttachments(
         setUploading({ index: index + 1, total: files.length, name: item.file.name });
         const uploaded = await api.upload(s.id, item.file, signal);
         if (signal.aborted) return;
-        staged[index] = { ...item, uploaded };
+        const ready = { ...item, uploaded };
+        staged[index] = ready;
         commands.setFiles(s.id, [...staged]);
+        if (imageAsFile(ready)) return;
         attachments.push(uploaded);
       }
       if (supportsAttachments(s.capabilities, attachments)) submit(attachments);
@@ -127,7 +143,12 @@ export function useDraftAttachments(
         value3: uploading.name,
       })
     : '';
-  return { files, send, add, remove, progress, error: issue ? tr(...issue) : '', compatible };
+  const error = invalidImage
+    ? tr('remote.antigravityImageError', { value: invalidImage.file.name })
+    : issue
+      ? tr(...issue)
+      : '';
+  return { files, send, add, remove, progress, error, compatible };
 }
 
 export function AttachmentPicker({

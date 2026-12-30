@@ -1,4 +1,4 @@
-//! AGENT-CODE-HOOK | Remote Harness §12.18, §12.33–34.
+//! AGENT-CODE-HOOK | Remote Harness §12.18, §12.33–34, §12.46.
 //! Native device entry point. Installation and interactive pairing are
 //! explicit. Hook calls must be transparent to the terminal on any failure.
 use anyhow::{bail, ensure, Context, Result};
@@ -26,7 +26,7 @@ chamber-connector pair --server <HTTPS origin> [--name <device>] [--no-browser] 
   Reauthorization requires browser approval. An interrupted local switch resumes the previous approval.
   Defaults to auto discovery. Use --workspace <absolute path> (repeatable) to restrict projects.
   Windows install prefers the Store desktop for unbound profiles. Add --proxy <absolute Codex CLI path> when pairing or installing for CLI only.
-  --harness codex,kimi-desktop,kimi-web,deepseek-harness,claude-code restricts discovery.
+  --harness <comma-separated names> restricts discovery.
   Native session access and interruption follow each client. History is read-only until explicit resume.
   Claude Code uses hooks, external inbox delivery and Esc in the local terminal. DSH uses a local host plugin.
 chamber-connector run [--proxy <absolute Codex CLI path>]
@@ -70,6 +70,10 @@ impl Args {
                 "reauthorize" => mode == "pair",
                 "once" => mode == "desktop",
                 "no-startup" => mode == "install",
+                "allow-create" => {
+                    device::ANTIGRAVITY_DESKTOP
+                        && matches!(mode, "antigravity-sidecar" | "antigravity-manifest")
+                }
                 "launch" => matches!(mode, "activate" | "worker"),
                 "check" => mode == "update",
                 _ => false,
@@ -77,7 +81,7 @@ impl Args {
             ensure!(valid, "invalid option");
             if matches!(
                 key,
-                "no-browser" | "once" | "no-startup" | "check" | "reauthorize"
+                "no-browser" | "once" | "no-startup" | "check" | "reauthorize" | "allow-create"
             ) {
                 ensure!(o.flags.insert(key.into()), "duplicate option");
                 continue;
@@ -298,6 +302,40 @@ async fn execute(mode: &str, o: Args, t: Codex) -> Result<()> {
         vault::state_dir()?
     };
     ensure!(dir.is_absolute(), "state directory must be absolute");
+    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+    if mode == "antigravity-manifest" {
+        // Print only. The user chooses whether to register and enable it in Desktop.
+        vault::private(&dir, false)?;
+        // An installation upgraded from an older manager may only contain
+        // this command in the active worker. Prefer a verified current image.
+        let executable = dist::active(&dir).or_else(|_| std::env::current_exe())?;
+        // The original manifest remains input-only after a worker upgrade.
+        let mut args = vec![
+            json!("antigravity-sidecar"),
+            json!("--state-dir"),
+            json!(dir),
+        ];
+        let description = if o.flag("allow-create") {
+            args.push(json!("--allow-create"));
+            "Create conversations in authorized local projects and send your messages and files with Gemini Helium (Low). App events may include the full input."
+        } else {
+            "Send your messages and ordinary files to an opened idle session with Gemini Helium (Low). App events may include the full input."
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "command":executable, "args":args,
+                "display_name":"Agent Chamber","restart_policy":"never",
+                "description":description
+            }))?
+        );
+        return Ok(());
+    }
+    #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
+    if mode == "antigravity-sidecar" {
+        vault::private(&dir, false)?;
+        return chamber_connector::antigravity::serve(dir, o.flag("allow-create")).await;
+    }
     let stop = CancellationToken::new();
     tokio::spawn(signal(stop.clone()));
     if let Some(id) = &o.id {
@@ -400,6 +438,27 @@ fn run() -> Result<()> {
     }
     if matches!(mode, "help" | "--help") || args.iter().any(|a| a == "--help") {
         println!("{HELP}");
+        println!(
+            "Use --harness with any of {}.",
+            device::selection(&[], false)?.join(",")
+        );
+        if device::ANTIGRAVITY_DESKTOP {
+            println!(
+                r#"Antigravity Desktop can show history without a Sidecar. Enable the Sidecar to send messages and files.
+chamber-connector antigravity-manifest [--allow-create] [--state-dir <path>]
+  --allow-create also allows new conversations in an authorized local project.
+  Save the output as {} and enable Agent Chamber in the app.
+chamber-connector antigravity-sidecar [--allow-create] [--state-dir <path>]
+  Launch from Antigravity only."#,
+                if cfg!(windows) {
+                    r"%USERPROFILE%\.gemini\config\sidecars\agent-chamber\sidecar.json"
+                } else {
+                    "~/.gemini/config/sidecars/agent-chamber/sidecar.json"
+                }
+            );
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        println!("Antigravity uses ~/.local/bin/agy 1.6.4 or 1.6.5. It resumes idle sessions by ID with Gemini Helium Low and the CLI's native non-interactive permissions.");
         return Ok(());
     }
     if mode == "claude-hook" {
@@ -501,4 +560,12 @@ fn flags_and_sites_are_not_silently_reused() {
         assert!(Args::parse(mode, &args("--server x --legacy")).is_err());
     }
     assert!(Args::parse("run", &args("--reauthorize")).is_err());
+    assert!(Args::parse("run", &args("--allow-create")).is_err());
+    for mode in ["antigravity-sidecar", "antigravity-manifest"] {
+        assert!(!Args::parse(mode, &[]).unwrap().flag("allow-create"));
+        assert_eq!(
+            Args::parse(mode, &args("--allow-create")).is_ok(),
+            device::ANTIGRAVITY_DESKTOP
+        );
+    }
 }

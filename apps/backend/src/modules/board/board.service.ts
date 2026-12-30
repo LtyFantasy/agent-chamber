@@ -7,6 +7,7 @@
  *        getDigest 实时装配总揽视图：open 分布走 GROUP BY、nextUp 走 take(limit)、
  *        圆桌段走进程内短 TTL 缓存 + single-flight（board-digest-cache.ts）。
  * [权威文档] DocSpace Agent Chamber: docs/api-definition.md §7.1、§7.3b、§7.10、§7.29、§7（digest）；docs/spec.md Task。
+ *        成员管理见 docs/api-definition.md §7.4、§7.5a–d 和 docs/architecture.md §7.2。
  * [关键不变量] 两条读取面返回明确 hasBlockers；状态缺省、权限与数据库数据保持既有合同。
  *        digest 响应键集合是消费端契约（含 docsTotal/hints 的条件性出现）；priorityDistribution
  *        恒为精确分布（p0..p3 含 0 值）且其和 = nextUpTotal；nextUp 只加载前 openLimit 行。
@@ -31,9 +32,9 @@
  * [铁律关联] #18(不变量检查) #4(文档优先) #12(文档联动)
  *
  * [详细踩坑]（最多 5 条，按严重/最近排序）
- *   A2.5b: 拦截只针对"新增引用"——removeEditor/uninviteAgent 回退
- *       resourceValidator.exists（软删 agent 的 agents 行永在，移除=清理动作必须可用，
- *       否则已删成员行永远无法清理）；create/update invitedAgentIds 补齐
+ *   A2.5b: 拦截只针对"新增引用"——removeEditor/uninviteAgent 查 actors（withDeleted），
+ *       允许清理已删人类或 Agent 的成员行。旧 invitedAgentIds 差集只移除 Agent 普通成员。
+ *       create/update invitedAgentIds 走
  *       assertActorUsable（create 一刀切；update 只拦 toAdd——存量含已删成员不拦，
  *       set 语义全量替换否则永远无法保存）。2026-08-26 统一批 A2.5b 修正。
  *   A2.5: 新增类写入口（addEditor/inviteAgent + create/update invitedAgentIds）走
@@ -1636,27 +1637,23 @@ export class BoardService {
 
       const oldTopicId = board.topicId;
 
-      // 处理 invitedAgentIds：set 语义操作 board_members 表
+      // 旧客户端只维护 Agent 邀请列表，不会回传单独邀请的人类成员。
       if (dto.invitedAgentIds !== undefined) {
-        // 获取当前 role='member' 的成员（toRemove 用；editor 不在此集合，永不被移除）
-        const currentMembers = await memberRepo.find({
-          where: { boardId: id, role: BoardMemberRole.MEMBER },
-        });
-        const newIds = new Set(dto.invitedAgentIds);
-
-        // 需要新增的：排除已有任意 role 成员行的 actor——
-        // save 按 PK upsert，若不排除会把 editor 行覆盖降级为 member（review 发现的回归）
+        // PG 按 UUID 比较，集合也须消除大小写差异，避免 save 按主键覆盖 editor 行。
+        const newIds = new Set((dto.invitedAgentIds ?? []).map((aid) => aid.toLowerCase()));
         const existingAll = await memberRepo.find({
           where: { boardId: id },
-          select: ['actorId'],
+          select: ['actorId', 'role'],
         });
         const existingIds = new Set(existingAll.map((m) => m.actorId));
-        const toAdd = [...new Set(dto.invitedAgentIds)].filter((aid) => !existingIds.has(aid));
+        const toAdd = [...newIds].filter((aid) => !existingIds.has(aid) && aid !== board.creatorId);
 
         // 只拦新增 id（统一批 A2.5b，R11 同款）：update 是 set 语义全量替换，存量成员行里的
         // 已删 agent 不拦——否则存量含已删成员的话题永远无法保存。契约 docs/spec.md §1 规则 6
         if (toAdd.length > 0) {
-          await Promise.all(toAdd.map((aid) => this.actorProfileService.assertActorUsable(aid)));
+          await Promise.all(
+            toAdd.map((aid) => this.actorProfileService.assertActorUsable(aid, manager)),
+          );
 
           const newMembers = toAdd.map((actorId) =>
             memberRepo.create({
@@ -1669,17 +1666,25 @@ export class BoardService {
           await memberRepo.save(newMembers);
         }
 
-        // 需要删除的（仅 role='member'，不碰 editor）
-        const toRemove = currentMembers.filter((m) => !newIds.has(m.actorId)).map((m) => m.actorId);
+        // 仅移除名单外的 Agent 普通成员。软删 Agent 可清理，未知身份保持原样。
+        const omitted = existingAll
+          .filter((m) => m.role === BoardMemberRole.MEMBER && m.actorId !== board.creatorId)
+          .map((m) => m.actorId)
+          .filter((aid) => !newIds.has(aid));
+        const toRemove = omitted.length
+          ? await manager.getRepository(Actor).find({
+              where: { id: In(omitted), type: ActorType.AGENT },
+              select: ['id'],
+              withDeleted: true,
+            })
+          : [];
         if (toRemove.length > 0) {
           await memberRepo.delete({
             boardId: id,
-            actorId: In(toRemove),
+            actorId: In(toRemove.map((a) => a.id)),
             role: BoardMemberRole.MEMBER,
           });
         }
-
-        // 不再写入 board.settings.invitedAgentIds
       }
 
       // 更新 board.settings.visibility（单独处理，不再做 topic 继承）
@@ -1943,13 +1948,13 @@ export class BoardService {
     return true;
   }
 
-  /** 原子操作：添加 Board Editor */
+  /** 授予人类或 Agent 看板编辑权。agentId 沿用旧请求键，值为 Actor UUID。 */
   async addEditor(id: string, agentId: string) {
     const board = await this.boardRepo.findOne({ where: { id } });
     if (!board)
       throw new NotFoundException({ message: 'Board not found', code: ErrorCode.BOARD_NOT_FOUND });
 
-    // 校验 Agent 存在且未软删（统一批 A2.5：写入口统一拒绝已删 actor——契约 docs/spec.md §1 规则 6）
+    // 新增或提升角色均要求目标 Actor 存在且未软删。
     await this.actorProfileService.assertActorUsable(agentId);
 
     // 查找是否已存在 board_members 行
@@ -1960,7 +1965,7 @@ export class BoardService {
     if (existing) {
       if (existing.role === BoardMemberRole.EDITOR) {
         throw new ConflictException({
-          message: 'Agent is already an editor',
+          message: 'Actor is already an editor',
           code: ErrorCode.RESOURCE_CONFLICT,
         });
       }
@@ -1991,9 +1996,8 @@ export class BoardService {
     return board;
   }
 
-  /** 原子操作：移除 Board Editor */
   /**
-   * 撤销 Board editor。
+   * 撤销人类或 Agent 的看板编辑权，同时移除成员行。
    *
    * **与 description 窄写共用 Board→member 锁序**：事务内先 `FOR UPDATE` 锁 Board
    * 单行，再读写 member 行。线性化保证：撤权先完成 ⇒ 后续写 403；写先完成 ⇒ 撤权等待。
@@ -2016,16 +2020,20 @@ export class BoardService {
       // creator 的 editor 行不可移除：creator 权限由 isCreator 直比保证，但成员行承载
       // 成员列表可见性 + AccessQueryService 白名单语义，删行会让「creator 缺席成员表」
       // 的原始 bug 经本路径复活（4b1ddd1c）
-      if (lockedBoard.creatorId === agentId) {
+      if (lockedBoard.creatorId === agentId.toLowerCase()) {
         throw new ConflictException({
           message: 'Board creator cannot be removed as editor',
           code: ErrorCode.RESOURCE_CONFLICT,
         });
       }
 
-      // 校验 Agent 真实存在（A2.5b：移除类入口不拦软删——软删 agent 的 agents 行永在，移除是
-      // 清理动作必须可用，否则已删成员行永远无法清理；完全不存在仍 404。拦截只针对新增引用）
-      await this.resourceValidator.exists(this.agentRepo, agentId, ErrorCode.AGENT_NOT_FOUND);
+      // 撤权允许清理软删 Actor，沿用旧错误码，全程复用持锁连接。
+      await this.resourceValidator.exists(
+        manager.getRepository(Actor),
+        agentId,
+        ErrorCode.AGENT_NOT_FOUND,
+        { withDeleted: true },
+      );
 
       // 查找 editor 行
       const existing = await memberRepo.findOne({
@@ -2033,7 +2041,7 @@ export class BoardService {
       });
       if (!existing) {
         throw new ConflictException({
-          message: 'Agent is not an editor',
+          message: 'Actor is not an editor',
           code: ErrorCode.RESOURCE_CONFLICT,
         });
       }
@@ -2056,13 +2064,13 @@ export class BoardService {
     return board;
   }
 
-  /** 原子操作：邀请 Agent 访问 Board */
+  /** 邀请人类或 Agent 成为看板普通成员。 */
   async inviteAgent(id: string, agentId: string) {
     const board = await this.boardRepo.findOne({ where: { id } });
     if (!board)
       throw new NotFoundException({ message: 'Board not found', code: ErrorCode.BOARD_NOT_FOUND });
 
-    // 校验 Agent 存在且未软删（统一批 A2.5：写入口统一拒绝已删 actor——契约 docs/spec.md §1 规则 6）
+    // 新邀请只允许存在且未软删的 Actor。
     await this.actorProfileService.assertActorUsable(agentId);
 
     // 检查是否已是成员/editor（通过 board_members 表）
@@ -2071,7 +2079,7 @@ export class BoardService {
     });
     if (existing) {
       throw new ConflictException({
-        message: 'Agent already has access to this board',
+        message: 'Actor already has access to this board',
         code: ErrorCode.RESOURCE_CONFLICT,
       });
     }
@@ -2098,9 +2106,8 @@ export class BoardService {
     return board;
   }
 
-  /** 原子操作：取消 Agent 对 Board 的访问邀请 */
   /**
-   * 撤销普通 Board member。
+   * 移除看板普通成员（人类或 Agent）。
    *
    * **与 description 窄写共用 Board→member 锁序**（同 {@link removeEditor}）：
    * 撤权与写在同一 Board 行锁上线性化。
@@ -2121,16 +2128,20 @@ export class BoardService {
       }
 
       // creator 成员行不可经 uninvite 移除（显式守卫优先于 editor-role 检查，给出明确语义）
-      if (lockedBoard.creatorId === agentId) {
+      if (lockedBoard.creatorId === agentId.toLowerCase()) {
         throw new ConflictException({
           message: 'Board creator cannot be uninvited',
           code: ErrorCode.RESOURCE_CONFLICT,
         });
       }
 
-      // 校验 Agent 真实存在（A2.5b：移除类入口不拦软删——软删 agent 的 agents 行永在，移除是
-      // 清理动作必须可用，否则已删成员行永远无法清理；完全不存在仍 404。拦截只针对新增引用）
-      await this.resourceValidator.exists(this.agentRepo, agentId, ErrorCode.AGENT_NOT_FOUND);
+      // 撤权允许清理软删 Actor，沿用旧错误码，全程复用持锁连接。
+      await this.resourceValidator.exists(
+        manager.getRepository(Actor),
+        agentId,
+        ErrorCode.AGENT_NOT_FOUND,
+        { withDeleted: true },
+      );
 
       // 查找 board_members 行
       const existing = await memberRepo.findOne({
@@ -2138,7 +2149,7 @@ export class BoardService {
       });
       if (!existing) {
         throw new ConflictException({
-          message: 'Agent is not a member',
+          message: 'Actor is not a member',
           code: ErrorCode.RESOURCE_CONFLICT,
         });
       }

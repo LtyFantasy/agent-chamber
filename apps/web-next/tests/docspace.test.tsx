@@ -88,6 +88,99 @@ it('renders only the returned spaces and carries its page into space navigation'
   expect(readJson).toHaveBeenCalledWith(expect.objectContaining({ path: '/doc-spaces?page=2&pageSize=12', accessToken: 'access' }));
 });
 
+it('opens read-only space details on demand without probing every card or surfacing administrative actions', async () => {
+  const second = { ...space, id: otherSpaceId, name: '其他空间' };
+  readJson.mockResolvedValueOnce(paginate([space, second], 2, 30))
+    .mockResolvedValueOnce({ ...space, visibility: 'open', members: [{ actorId: mockAuth.user.id, actorType: 'human', role: 'member' }] });
+  render(<DocsDirectory page={2} />);
+  const button = await screen.findByRole('button', { name: '查看「工程空间」详情' });
+  expect(button.closest('a')).toBeNull();
+  expect(readJson).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  await screen.findByText('只读');
+  expect(screen.queryByRole('button', { name: /设置|删除空间/ })).toBeNull();
+  expect(readJson.mock.calls.map(([r]) => r.path)).toEqual(['/doc-spaces?page=2&pageSize=12', spacePath]);
+});
+
+it('can create an independent space from the first empty page even after a candidate read fails', async () => {
+  readJson.mockResolvedValueOnce(paginate([]))
+    .mockRejectedValueOnce(new HttpError('http', '不可用', 503))
+    .mockResolvedValueOnce({ id: spaceId });
+  render(<ToastProvider><DocsDirectory page={1} /></ToastProvider>);
+  await screen.findByRole('heading', { name: '暂无可浏览的文档空间' });
+  const create = screen.getAllByRole('button', { name: '新建文档空间' });
+  expect(create).toHaveLength(2);
+  fireEvent.click(create[1]);
+  const form = within(screen.getByRole('dialog', { name: '新建文档空间' }));
+  const target = form.getByLabelText('绑定对象');
+  expect(target).toHaveValue('none');
+  expect(readJson).toHaveBeenCalledTimes(1);
+  fireEvent.change(form.getByLabelText('空间名称'), { target: { value: '  工程  ' } });
+  fireEvent.change(target, { target: { value: 'topic' } });
+  expect(await form.findByRole('alert')).toHaveTextContent('绑定选项读取失败');
+  const submit = form.getByRole('button', { name: '创建并进入' });
+  expect(submit).toBeDisabled();
+  fireEvent.change(target, { target: { value: 'none' } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`/docs/${spaceId}`));
+  expect(readJson.mock.calls[2][0].body).toStrictEqual({ name: '工程', visibility: 'open' });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+it.each(['board', 'topic'])('pages through %s candidates, drops the old selection, and submits exactly one binding', async (kind) => {
+  const other = kind === 'board' ? 'topic' : 'board';
+  const label = kind === 'board' ? '看板' : '话题';
+  const listPath = kind === 'board' ? '/boards?pageSize=100' : '/topics?pageSize=100&status=all';
+  const candidate = (id: string, title: string) => kind === 'board' ? { id, name: title } : { id, title };
+  readJson.mockResolvedValueOnce(paginate([space], 2, 30))
+    .mockResolvedValueOnce(paginate([{ id: docId, title: '旧选项' }]))
+    .mockResolvedValueOnce({ items: [candidate(docId, '首页')], page: 1, hasNext: true })
+    .mockResolvedValueOnce({ items: [candidate(otherDocId, '下一页选项')], page: 2, hasNext: false })
+    .mockResolvedValueOnce({ id: otherSpaceId });
+  render(<ToastProvider><DocsDirectory page={2} /></ToastProvider>);
+  await screen.findByRole('link', { name: space.name });
+  fireEvent.click(screen.getByRole('button', { name: '新建文档空间' }));
+  const form = within(screen.getByRole('dialog'));
+  const target = form.getByLabelText('绑定对象');
+  const submit = form.getByRole('button', { name: '创建并进入' });
+  fireEvent.change(form.getByLabelText('空间名称'), { target: { value: '项目' } });
+  fireEvent.change(form.getByLabelText('空间说明'), { target: { value: '  文档  ' } });
+  fireEvent.change(form.getByLabelText('可见性'), { target: { value: 'private' } });
+  fireEvent.change(target, { target: { value: other } });
+  fireEvent.change(await form.findByLabelText(other === 'board' ? '看板' : '话题'), { target: { value: docId } });
+  expect(submit).toBeEnabled();
+  fireEvent.change(target, { target: { value: kind } });
+  expect(submit).toBeDisabled();
+  const picker = await form.findByLabelText(label);
+  expect(picker).toHaveValue('');
+  fireEvent.change(picker, { target: { value: docId } });
+  fireEvent.click(form.getByRole('button', { name: '下一页' }));
+  expect(submit).toBeDisabled();
+  expect(await form.findByRole('option', { name: '下一页选项' })).toHaveValue(otherDocId);
+  expect(requested(listPath + '&page=2')).toBe(true);
+  fireEvent.change(form.getByLabelText(label), { target: { value: otherDocId } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`/docs/${otherSpaceId}`));
+  const writes = readJson.mock.calls.filter(([input]) => input.method === 'POST');
+  expect(writes).toHaveLength(1);
+  expect(writes[0][0]).toMatchObject({ path: '/doc-spaces', accessToken: 'access' });
+  expect(writes[0][0].body).toStrictEqual({ name: '项目', description: '文档', visibility: 'private', [kind + 'Id']: otherDocId });
+});
+
+it('keeps the empty-page recovery link and refuses to navigate on an invalid creation receipt', async () => {
+  readJson.mockResolvedValueOnce(paginate([], 5, 2)).mockResolvedValueOnce({ id: '../wrong' });
+  render(<ToastProvider><DocsDirectory page={5} /></ToastProvider>);
+  expect(await screen.findByRole('link', { name: '返回第一页' })).toHaveAttribute('href', '/docs');
+  fireEvent.click(screen.getByRole('button', { name: '新建文档空间' }));
+  const name = screen.getByLabelText('空间名称');
+  fireEvent.change(name, { target: { value: '草稿' } });
+  fireEvent.click(screen.getByRole('button', { name: '创建并进入' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('无法确认创建结果');
+  expect(name).toHaveValue('草稿');
+  expect(mockPush).not.toHaveBeenCalled();
+  expect(readJson).toHaveBeenCalledTimes(2);
+});
+
 it('does not request document metadata or related resources before the space authorizes the selected route', async () => {
   useDesktop();
   readJson.mockRejectedValue(new HttpError('http', '没有空间读取权限', 403));

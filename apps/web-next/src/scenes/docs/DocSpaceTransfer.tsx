@@ -14,7 +14,7 @@
  *            面板关闭立即停止；④ 批量上传每批 ≤50 篇，回执核对后逐批出队。
  * [关联代码] useDocUpload.ts — 队列、重试与同路径版本核对；
  *            src/lib/docs-admin-api.ts — 端点与回执校验；src/scenes/docs/DocSpaceAdmin.tsx — 入口；
- *            src/scenes/docs/DocSpacePanels.tsx — 共用授权动作 hook。
+ *            src/components/ResourceActions.tsx — 共用授权动作 hook。
  * [修改检查]
  *   □ 已读 [权威文档]，确认作业状态机未被前端改写
  *   □ 分片上传与确认动作仍以服务端能力位为门
@@ -56,7 +56,7 @@ import {
   type TagTone,
 } from '../../ui';
 import { useDocUpload } from './useDocUpload';
-import { useAuthorizedAction } from './DocSpacePanels';
+import { useAuthorizedAction } from '../../components/ResourceActions';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

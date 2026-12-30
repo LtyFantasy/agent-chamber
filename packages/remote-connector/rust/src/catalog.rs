@@ -1,10 +1,10 @@
-//! AGENT-CODE-HOOK | Remote Harness §12.18, §12.21.
+//! AGENT-CODE-HOOK | Remote Harness §12.18, §12.21, §12.45.
 //! A project has one opaque ID shared by native clients. Rebuilding a directory
 //! or moving its inode must never bypass a project exclusion.
 use crate::{
     adapter::{uid, Grant},
     common::directory,
-    device::{grant, Device, HARNESSES},
+    device::{grant, Device, ANTIGRAVITY, HARNESSES},
     journal::Journal,
 };
 use anyhow::{ensure, Result};
@@ -36,6 +36,8 @@ impl Catalog {
         let mut groups = HashSet::new();
         for h in HARNESSES {
             if (h == "deepseek-harness" && ready["dsh"] != true)
+                || (h == "antigravity"
+                    && (!ANTIGRAVITY || ready["antigravity"] != true || ready["offline"] != true))
                 || (h == "claude-code" && ready["claude"] != true)
             {
                 continue;

@@ -1,6 +1,7 @@
 use super::*;
 use std::{fs, io::Write};
 use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn temp() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -640,53 +641,191 @@ fn recorder(home: &Path) -> Arc<Recorder> {
     })
 }
 
+fn fixture_core(recorder: &Arc<Recorder>) -> Arc<Core> {
+    Arc::new(Core {
+        ctx: recorder.clone(),
+        home: recorder.home.clone(),
+        state: Default::default(),
+        publishing: Default::default(),
+        scanning: Default::default(),
+        stop: CancellationToken::new(),
+    })
+}
+
+fn fixture_host(core: &Arc<Core>, descriptor: &Path) -> Result<tokio::io::DuplexStream> {
+    fs::write(
+        descriptor,
+        json!({"version":1,"host":uid(),"key":uid()}).to_string(),
+    )?;
+    let (pipe, socket) = Pipe::fixture(core, profile::descriptor(descriptor)?.unwrap());
+    core.state().hosts.insert(
+        Profile::supported()[0],
+        Host {
+            pipe: Some(pipe),
+            descriptor: Some(descriptor.into()),
+        },
+    );
+    Ok(socket)
+}
+
+fn fixture_view(core: &Arc<Core>, sid: &str, turn: Option<u64>) -> Result<(Value, String)> {
+    let mut state = core.state();
+    core.register(
+        &mut state,
+        Profile::supported()[0],
+        &json!({"sessionId":sid,"cwd":core.home,"updatedAt":10}),
+        None,
+    )?;
+    let entry = state.entries.get_mut(sid).unwrap();
+    let mut view = View::new(&entry.catalog);
+    view.apply(&json!({"kind":"snapshot","turn":turn,"events":[],"info":{"sandbox":"read-only","approval":"ask"}}))?;
+    let stream = view.stream.clone();
+    entry.view = Some(view);
+    Ok((entry.target(), stream))
+}
+
+#[tokio::test]
+async fn discovery_only_lists_and_preserves_sessions_across_timeout_and_reconnect() -> Result<()> {
+    let (_dir, home) = temp();
+    let (sid, _) = fixture(&home, vec![json!({"type":"turn/start","turn":1})]);
+    let cache = home.join(".dsh/storages/session_projcache/sessions");
+    fs::create_dir_all(&cache)?;
+    fs::write(
+        cache.join(format!("{sid}.json")),
+        json!({"version":7,"record":{
+        "identity":{"formatVersion":4,"createdAt":1,"cwd":home,"isSeeded":false},
+        "rows":{"title":{"val":"from cache"}}}})
+        .to_string(),
+    )?;
+    // Include empty directories and detect even a same-content rewrite. Only
+    // the profile's managed Cordis files are expected to change during scans.
+    let inventory = || -> Result<_> {
+        let mut rows = std::collections::BTreeMap::new();
+        for root in [".dsh/sessions", ".dsh/storages"] {
+            for entry in walkdir::WalkDir::new(home.join(root)) {
+                let entry = entry?;
+                let path = entry.path();
+                let data = if entry.file_type().is_file() {
+                    Some((fs::read(path)?, entry.metadata()?.modified()?))
+                } else {
+                    None
+                };
+                rows.insert(path.to_owned(), data);
+            }
+        }
+        Ok(rows)
+    };
+    let before = inventory()?;
+    let patch = desktop(&home, "# original\n");
+    let core = fixture_core(&recorder(&home));
+    let adapter = Dsh(core.clone());
+    for _ in 0..2 {
+        adapter.discover().await?;
+        let rows = adapter.snapshots().await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["nativeId"], sid);
+        assert_eq!(rows[0]["title"], "from cache");
+        assert_eq!(rows[0]["capabilities"]["offline"], "catalog");
+        assert_eq!(inventory()?, before);
+    }
+
+    let descriptor = profile::prepare(&home, Profile::supported()[0], false)?.unwrap();
+    let catalog = json!([
+        {"sessionId":sid,"cwd":home,"updatedAt":10},
+        {"sessionId":format!("session-{}",uid()),"cwd":home.join("not-granted"),"updatedAt":10}
+    ]);
+    // Leave the third list unanswered to exercise the real Host deadline.
+    // A fresh connection can list again without reactivating the writer.
+    for scans in [&[true, true, false][..], &[true][..]] {
+        let (read, mut write) = tokio::io::split(fixture_host(&core, &descriptor)?);
+        let mut lines = BufReader::new(read).lines();
+        for &respond in scans {
+            let host = async {
+                let request: Value = serde_json::from_str(&lines.next_line().await?.unwrap())?;
+                assert_eq!(request["method"], "list");
+                if respond {
+                    let reply = json!({"id":request["id"],"result":catalog});
+                    write.write_all(format!("{reply}\n").as_bytes()).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let (result, reply) = timeout(Duration::from_secs(20), async {
+                tokio::join!(adapter.discover(), host)
+            })
+            .await?;
+            reply?;
+            if respond {
+                result?;
+                let rows = adapter.snapshots().await;
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0]["nativeId"], sid);
+                assert!(rows[0]["capabilities"].get("offline").is_none());
+                assert!(core.state().entries[&sid].view.is_none());
+            } else {
+                assert!(result.unwrap_err().to_string().contains("Host timeout"));
+            }
+            assert_eq!(inventory()?, before);
+        }
+        if scans.last() == Some(&true) {
+            adapter.close().await;
+        }
+        assert!(timeout(Duration::from_secs(2), lines.next_line())
+            .await??
+            .is_none());
+    }
+    uninstall(&core.ctx)?;
+    assert_eq!(fs::read_to_string(patch)?, "# original\n");
+    assert_eq!(inventory()?, before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_approval_is_rejected_without_a_native_decision() -> Result<()> {
+    let (_dir, home) = temp();
+    let core = fixture_core(&recorder(&home));
+    let adapter = Dsh(core.clone());
+    let (read, mut write) = tokio::io::split(fixture_host(&core, &home.join("connection.json"))?);
+    let mut lines = BufReader::new(read).lines();
+    let sid = format!("session-{}", uid());
+    let (target, _) = fixture_view(&core, &sid, Some(1))?;
+    let ticket = Ticket {
+        cancel: CancellationToken::new(),
+        command: json!({"commandId":uid(),"expiresAt":iso(clock()+30000),"target":target,
+            "action":{"kind":"approve","expectedTurnId":"1","requestId":"a","decision":"accept"}}),
+    };
+    let host = async {
+        let request: Value = serde_json::from_str(&lines.next_line().await?.unwrap())?;
+        assert_eq!(request["method"], "state");
+        let reply = json!({"id":request["id"],"result":{
+            "synced":true,"turn":1,"running":true,"pending":"approval"}});
+        write.write_all(format!("{reply}\n").as_bytes()).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let (receipt, ()) = timeout(Duration::from_secs(2), async {
+        tokio::try_join!(adapter.execute(ticket.clone()), host)
+    })
+    .await??;
+    assert_eq!(receipt, ticket.reject("unsupported"));
+    assert_eq!(adapter.snapshots().await[0]["phase"], "approval");
+    adapter.close().await;
+    assert!(timeout(Duration::from_secs(2), lines.next_line())
+        .await??
+        .is_none());
+    Ok(())
+}
+
 /// DSH 0.3.0-rc.4 can accept a prompt behind a paused goal and then
 /// report "blocked". Only native turn/end establishes failure. Never
 /// requeue the command, synthesize completion or infer a second user turn.
 #[tokio::test]
 async fn accepted_then_blocked_is_failed_once_and_never_retried() -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let (_dir, home) = temp();
     let recorder = recorder(&home);
-    let core = Arc::new(Core {
-        ctx: recorder.clone(),
-        home: home.clone(),
-        state: Default::default(),
-        publishing: Default::default(),
-        scanning: Default::default(),
-        stop: CancellationToken::new(),
-    });
+    let core = fixture_core(&recorder);
     let adapter = Dsh(core.clone());
-    let descriptor = home.join("connection.json");
-    fs::write(
-        &descriptor,
-        json!({"version":1,"host":uid(),"key":uid()}).to_string(),
-    )?;
-    let (pipe, mut socket) = Pipe::fixture(&core, profile::descriptor(&descriptor)?.unwrap());
+    let mut socket = fixture_host(&core, &home.join("connection.json"))?;
     let sid = format!("session-{}", uid());
-    let (target, stream) = {
-        let mut st = core.state();
-        let kind = Profile::supported()[0];
-        st.hosts.insert(
-            kind,
-            Host {
-                pipe: Some(pipe),
-                descriptor: Some(descriptor),
-            },
-        );
-        core.register(
-            &mut st,
-            kind,
-            &json!({"sessionId":sid,"cwd":home,"updatedAt":10}),
-            None,
-        )?;
-        let e = st.entries.get_mut(&sid).unwrap();
-        let mut v = View::new(&e.catalog);
-        v.apply(&json!({"kind":"snapshot","turn":null,"events":[],"info":{"sandbox":"read-only","approval":"ask"}}))?;
-        let stream = v.stream.clone();
-        e.view = Some(v);
-        (e.target(), stream)
-    };
+    let (target, stream) = fixture_view(&core, &sid, None)?;
     let ticket = Ticket {
         cancel: CancellationToken::new(),
         command: json!({"commandId":uid(),"target":target,"expiresAt":iso(clock()+30000),

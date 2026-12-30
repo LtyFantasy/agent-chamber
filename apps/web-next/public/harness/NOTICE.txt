@@ -20,3 +20,8 @@ claude-code.svg
 Claude Code product mark, Anthropic. Icon provided by LobeHub.
 Source https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0 (icons/claudecode-color.svg)
 Copyright (c) 2023 LobeHub. See Lobe-Icons-LICENSE.txt for the icon library's MIT license.
+
+antigravity.svg
+Antigravity product mark, Google. Icon provided by LobeHub.
+Source https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0 (icons/antigravity-color.svg)
+Copyright (c) 2023 LobeHub. See Lobe-Icons-LICENSE.txt for the icon library's MIT license.

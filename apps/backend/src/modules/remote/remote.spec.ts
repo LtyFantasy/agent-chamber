@@ -19,7 +19,7 @@ import {
 } from './remote-discovery';
 import { composeGateway, RemoteHumanGuard, secureTransport, validText } from './remote.controller';
 import { decodeFrame } from './remote.gateway';
-import { RemoteSignals } from './remote.signals';
+import { RemoteSignals, type Channel } from './remote.signals';
 import { RemoteTransaction, type RemoteStore } from './remote.store';
 
 const capabilities = {
@@ -152,6 +152,10 @@ describe('Remote authorization and device protocol', () => {
     expect(decode(hello)).toEqual(hello);
     expect(decode({ ...hello, version: 0 })).toBeNull();
     expect(decode({ ...hello, rpc: 'shell' })).toBeNull();
+    const offer = { installationId: 'i', workspaceId: 'w', project: 'a'.repeat(64) };
+    expect(
+      decode({ type: 'ping', antigravityProjects: [offer, { ...offer, project: 'ambiguous' }] }),
+    ).toBeNull();
     expect(decodeFrame(Buffer.alloc(MAX_FRAME_BYTES + 1))).toBeNull();
     expect(decodeFrame(Buffer.from('{'))).toBeNull();
     expect(validText({ data: ['\u0000'] })).toBe(false);
@@ -205,6 +209,7 @@ describe('Remote authorization and device protocol', () => {
       ...excluded,
       'deepseek-harness',
       'claude-code',
+      'antigravity',
     ]);
     expect(effectiveWorkspaces(legacy)).toEqual([]);
     const enabled = changePolicy(legacy, legacy.policy);
@@ -241,6 +246,45 @@ describe('Remote authorization and device protocol', () => {
     expect(effectiveWorkspaces(selected)).toEqual([]);
     expect(effectiveWorkspaces(changePolicy(selected, full.policy))).toEqual([]);
   });
+  it('only adds Antigravity to a legacy device after an explicit discovery change', () => {
+    const desktop = {
+      installationId: 'desktop',
+      workspaceId: 'ag',
+      label: 'work',
+      harness: 'antigravity',
+      create: false,
+    };
+    const full = { ...initialDiscovery([], { excludedHarnesses: [] }), catalog: [desktop] };
+    const old = { ...full, antigravityAware: undefined };
+    expect(effectiveWorkspaces(full)).toEqual([desktop]);
+    expect(effectivePolicy(old).excludedHarnesses).toEqual(['antigravity']);
+    expect(effectiveWorkspaces(changePolicy(old, old.policy, true))).toEqual([]);
+    const enabled = changePolicy(old, old.policy, true, true);
+    expect(effectiveWorkspaces(enabled)).toEqual([desktop]);
+    expect(effectiveWorkspaces(changePolicy(enabled, enabled.policy, true))).toEqual([desktop]);
+    expect(
+      effectiveWorkspaces(
+        changePolicy(
+          enabled,
+          {
+            ...enabled.policy,
+            excludedHarnesses: [
+              'codex',
+              'kimi-web',
+              'kimi-desktop',
+              'deepseek-harness',
+              'claude-code',
+            ],
+          },
+          true,
+        ),
+      ),
+    ).toEqual([]);
+    expect(
+      effectivePolicy({ ...old, policy: { ...old.policy, mode: 'selected' } }).excludedHarnesses,
+    ).toEqual([]);
+  });
+
   it('opens an offline catalog without waking it and reserves recovery for eligible history', () => {
     const catalog = {
       phase: 'unloaded',
@@ -407,6 +451,41 @@ describe('Remote authorization and device protocol', () => {
       ensureAction(capable, { ...image, attachments: [item, { ...item, kind: 'file' }] }),
     ).toThrow(ConflictException);
   });
+  it('binds native input to an idle Antigravity workspace even with known permissions elsewhere', () => {
+    const idle = {
+      ...active,
+      phase: 'idle',
+      turnId: null,
+      capabilities: { ...capabilities, access: undefined },
+    } as const;
+    const input = {
+      ...send,
+      mode: 'auto',
+      expectedTurnId: null,
+      antigravityAccess: 'native',
+    } as const;
+    expect(() => ensureAction(idle, input, 'antigravity')).not.toThrow();
+    expect(() => ensureAction(idle, input)).toThrow(ConflictException);
+    expect(() => ensureAction({ ...idle, phase: 'input' }, input, 'antigravity')).toThrow(
+      ConflictException,
+    );
+    expect(() => ensureAction(idle, { ...input, mode: 'steer' }, 'antigravity')).toThrow(
+      ConflictException,
+    );
+    expect(() =>
+      ensureAction(idle, { ...input, confirmUnknownAccess: true }, 'antigravity'),
+    ).toThrow(ConflictException);
+    for (const harness of [
+      'codex',
+      'kimi-desktop',
+      'kimi-web',
+      'claude-code',
+      'deepseek-harness',
+    ] as const)
+      expect(() => ensureAction({ ...idle, capabilities }, input, harness)).toThrow(
+        ConflictException,
+      );
+  });
   it.each([
     undefined,
     { sandbox: 'unknown', approval: 'never' } as const,
@@ -463,6 +542,53 @@ describe('Remote private SSE lifecycle', () => {
     const subscribe = () => signals.subscribe('owner', 'Bearer signed', res as unknown as Response);
     return { signals, res, subscribe, transaction, decode };
   }
+
+  it('projects only current, authorized Antigravity targets and drops missing or superseded offers', () => {
+    const { signals } = fixture();
+    const channel: Channel = {
+      ownerId: 'owner',
+      endpointId: 'device',
+      leaseId: 'first',
+      socket: { readyState: 1, close: jest.fn() } as unknown as Channel['socket'],
+      antigravityNativeInput: true,
+      antigravityProjects: new Map(),
+    };
+    const scope = { installationId: 'desktop', workspaceId: 'work' };
+    const ag = { ...scope, label: 'Project', harness: 'antigravity', create: false };
+    const offer = { ...scope, project: 'a'.repeat(64) };
+    const project = () => signals.projectWorkspace('device', 'first', ag, true);
+    signals.register(channel);
+    for (const workspace of [
+      { ...ag, installationId: 'other' },
+      { ...ag, workspaceId: 'other' },
+      { ...ag, harness: 'codex' },
+      { ...ag, create: true },
+    ]) {
+      expect(signals.replaceAntigravityProjects(channel, [workspace], [offer])).toBe(false);
+      expect(project()).toEqual(ag);
+    }
+    expect(signals.replaceAntigravityProjects(channel, [ag], [offer])).toBe(true);
+    expect(signals.replaceAntigravityProjects(channel, [ag], [{ ...offer }])).toBe(false);
+    expect(project()).toEqual({ ...ag, antigravityProject: offer.project });
+    expect(signals.projectWorkspace('device', 'first', ag)).toEqual(ag);
+    expect(signals.replaceAntigravityProjects(channel, [ag], undefined)).toBe(true);
+    expect(project()).toEqual(ag);
+    signals.replaceAntigravityProjects(channel, [ag], [offer]);
+    expect(signals.supportsAntigravityNativeInput('device', 'first')).toBe(true);
+    const replacement = {
+      ...channel,
+      leaseId: 'second',
+      antigravityProjects: undefined,
+      antigravityNativeInput: false,
+    };
+    signals.register(replacement);
+    expect(signals.supportsAntigravityNativeInput('device', 'first')).toBe(false);
+    expect(signals.supportsAntigravityNativeInput('device', 'second')).toBe(false);
+    expect(signals.replaceAntigravityProjects(channel, [ag], [offer])).toBe(false);
+    expect(signals.replaceAntigravityProjects(replacement, [ag], [offer])).toBe(false);
+    expect(project()).toEqual(ag);
+    expect(signals.projectWorkspace('device', 'second', ag, true)).toEqual(ag);
+  });
 
   it('sends owner hints and a heartbeat, then immediately detaches on revocation', async () => {
     const { signals, res, subscribe } = fixture();

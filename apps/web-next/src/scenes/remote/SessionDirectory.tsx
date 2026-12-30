@@ -35,7 +35,7 @@ const actions =
 const toggle =
   'min-w-0 min-h-11 flex flex-1 items-center gap-2 text-left cursor-pointer focus-visible:-outline-offset-2';
 
-export type DirectoryHandle = { reveal: (sessionId: string) => void };
+export type DirectoryHandle = { reveal: (sessionId: string, reason: 'created' | 'return') => void };
 type Props = {
   ref: Ref<DirectoryHandle>;
   /** 移动详情仅在抽屉打开时将同一份目录内容放入 Portal。 */
@@ -85,6 +85,7 @@ const clientIcons = new Map([
   [clientNames['kimi-web'], '/harness/kimi-code.png'],
   [clientNames['deepseek-harness'], '/harness/deepseek-harness.svg'],
   [clientNames['claude-code'], '/harness/claude-code.svg'],
+  [clientNames.antigravity, '/harness/antigravity.svg'],
 ]);
 
 function ClientMark({ name }: { name: string }) {
@@ -423,7 +424,7 @@ export function SessionDirectory({
 
   // 会话可能在详情打开期间跨页、改名或新建。按最新目录还原路径，仅在已不匹配时清除筛选。
   useImperativeHandle(ref, () => ({
-    reveal(id) {
+    reveal(id, reason) {
       const row = index.rows.find((item) => item.session.id === id);
       if (!row) return;
       const reset = !hits.has(row);
@@ -441,6 +442,8 @@ export function SessionDirectory({
         return next;
       });
       if (archived && !temporary) setArchives((prev) => new Set(prev).add(key));
+      // 新建会话将移到分区开头，只展开路径，不能按当前的末尾位置展开整组。
+      if (reason === 'created') return;
       const rank =
         rows
           .filter((x) => x.group === row.group && !!x.session.archivedWorkspace === archived)

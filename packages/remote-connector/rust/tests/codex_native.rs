@@ -224,6 +224,7 @@ struct Observer {
         tokio::io::Join<tokio::process::ChildStdout, tokio::process::ChildStdin>,
     >,
     proxy: Child,
+    sampled_steer_ids: bool,
 }
 impl Observer {
     async fn new(bin: &Path, f: &Fixture) -> Self {
@@ -232,6 +233,7 @@ impl Observer {
         let mut client = Self {
             ws: client_async("ws://localhost/", pipes).await.unwrap().0,
             proxy,
+            sampled_steer_ids: false,
         };
         let result=client.call("initialize",json!({"clientInfo":{"name":"rh24_observer","version":"1"},"capabilities":{"experimentalApi":true}})).await;
         assert_eq!(
@@ -244,6 +246,7 @@ impl Observer {
             .and_then(|v| v.split_ascii_whitespace().next())
         {
             eprintln!("Codex fixture App Server {version}");
+            client.sampled_steer_ids = matches!(version, "0.179.0" | "0.180.0-alpha.5.1");
         }
         client
             .ws
@@ -253,6 +256,23 @@ impl Observer {
             .await
             .unwrap();
         client
+    }
+    // Include untagged user messages as nulls so the count also covers
+    // connector-originated steers that intentionally have no client ID.
+    async fn user_ids(&mut self, thread: &V, turn: &V) -> Vec<V> {
+        let params = json!({"threadId":thread,"turnId":turn,"limit":16});
+        let page = self.call("thread/items/list", params).await;
+        assert!(page["nextCursor"].is_null());
+        page["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["item"]["type"] == "userMessage")
+            .map(|row| {
+                assert_eq!(&row["turnId"], turn);
+                row["item"]["clientId"].clone()
+            })
+            .collect()
     }
     async fn call(&mut self, method: &str, params: V) -> V {
         let id = uid();
@@ -348,7 +368,7 @@ trust_level = "trusted"
         .clone();
     assert!(foreign.is_string());
     let private = uid();
-    observer
+    let started = observer
         .call(
             "turn/start",
             json!({"threadId":foreign,"input":[{"type":"text","text":private}]}),
@@ -356,9 +376,27 @@ trust_level = "trusted"
         .await;
     let (input, socket) = calls.recv().await.unwrap();
     assert!(input["input"].to_string().contains(&private));
+    // RH-42: sample the native protocol on the observer's own thread. The
+    // connector's steer payload and receipt stay compatible with older servers.
+    let steer_ids = [uid(), uid()];
+    if observer.sampled_steer_ids {
+        let turn = &started["turn"]["id"];
+        for client in &steer_ids {
+            let params = json!({
+                "threadId":foreign,"expectedTurnId":turn,"clientUserMessageId":client,
+                "input":[{"type":"text","text":"same steer"}]
+            });
+            let ack = observer.call("turn/steer", params).await;
+            assert_eq!(&ack["turnId"], turn);
+        }
+    }
     respond(socket, "excluded fixture answer", None).await;
     timeout(Duration::from_secs(15), async {
         loop {
+            // Pending steers can cause another model request in this turn.
+            while let Ok((_, socket)) = calls.try_recv() {
+                respond(socket, "continued fixture answer", None).await;
+            }
             let page = observer
                 .call("thread/list", json!({"modelProviders":[],"archived":false}))
                 .await;
@@ -375,6 +413,13 @@ trust_level = "trusted"
     })
     .await
     .expect("excluded project was not materialized");
+    if observer.sampled_steer_ids {
+        let recorded = observer.user_ids(&foreign, &started["turn"]["id"]).await;
+        assert_eq!(recorded.len(), 3);
+        for client in &steer_ids {
+            assert!(recorded.contains(&json!(client)));
+        }
+    }
     let adapter = codex::new(f.clone());
     adapter.discover().await.unwrap();
     assert!(f.updates.lock().unwrap().is_empty() && adapter.snapshots().await.is_empty());
@@ -526,6 +571,8 @@ trust_level = "trusted"
     f.wait("interrupt target", |st| st["turnId"] == third["turnId"])
         .await;
     let steer=f.run(&adapter,json!({"kind":"send","expectedTurnId":third["turnId"],"text":"strict steer","mode":"steer"})).await;
+    assert_eq!(steer["state"], "applied");
+    assert_eq!(steer["turnId"], third["turnId"]);
     assert_eq!(steer["delivery"], "steer", "{steer}");
     let stop = f
         .run(
@@ -544,6 +591,13 @@ trust_level = "trusted"
             })
     })
     .await;
+    if observer.sampled_steer_ids {
+        // The fake provider is still blocked. The ACK above did not materialize
+        // a second native user message before the interrupt ended this turn.
+        let mut reader = Observer::new(bin, &f).await;
+        assert_eq!(reader.user_ids(&id, &third["turnId"]).await.len(), 1);
+        reader.proxy.kill().await.unwrap();
+    }
     drop(blocked);
     adapter.close().await;
     service.kill().await.unwrap();

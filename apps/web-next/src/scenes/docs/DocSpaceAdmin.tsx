@@ -23,7 +23,10 @@ import { uiText } from '../../i18n/format';
 import { useUiText } from '../../i18n/client';
 import type { DocSpaceDetail } from '@agent-chamber/shared';
 import { Button, Drawer, Icon, IconButton, type IconName } from '../../ui';
-import { CategoriesModal, MembersDrawer, SettingsModal } from './DocSpacePanels';
+import { ResourceMembers } from '../../components/ResourceMembers';
+import { ResourceSettings } from '../../components/ResourceSettings';
+import { spaceResource } from '../../lib/use-resource-access';
+import { CategoriesModal } from './DocSpacePanels';
 import { TransferDrawer, UploadModal } from './DocSpaceTransfer';
 
 export type SpacePanel = 'members' | 'categories' | 'settings' | 'upload' | 'export' | 'import';
@@ -61,7 +64,8 @@ function spaceActions({
     });
   actions.push({
     id: 'members',
-    label: hasMembers ? uiText('common.membersLabel') : uiText('common.inviteMember'),
+    label:
+      hasMembers || !isOwnerLike ? uiText('common.membersLabel') : uiText('common.inviteMember'),
     icon: 'users',
     description: isOwnerLike ? uiText('docs.manageMembersHint') : uiText('docs.viewMembers'),
   });
@@ -119,7 +123,6 @@ function spaceActions({
 export function SpaceToolbar({
   space,
   canWrite,
-  isOwnerLike,
   showDirectory,
   showInformation,
   onCreate,
@@ -189,7 +192,7 @@ export function SpaceToolbar({
       {space.description && (
         <IconButton name="info" aria-label={tr('docs.spaceDescription')} onClick={onLegend} />
       )}
-      {!isOwnerLike && <span className="text-caption text-mute">{tr('common.readOnly')}</span>}
+      {!canWrite && <span className="text-caption text-mute">{tr('common.readOnly')}</span>}
     </div>
   );
 }
@@ -281,7 +284,7 @@ export function SpaceActionMenu({
             </li>
           ))}
         </ul>
-        {!isOwnerLike && <p className="text-caption text-mute">{tr('docs.creatorOnly')}</p>}
+        {!canWrite && <p className="text-caption text-mute">{tr('docs.creatorOnly')}</p>}
       </div>
     </Drawer>
   );
@@ -297,6 +300,7 @@ export function SpacePanels({
   isOwnerLike,
   onSpaceChanged,
   onDocsChanged,
+  onDeleted,
 }: {
   active: SpacePanel | null;
   onClose: () => void;
@@ -306,16 +310,18 @@ export function SpacePanels({
   isOwnerLike: boolean;
   onSpaceChanged: () => void;
   onDocsChanged: () => void;
+  onDeleted?: () => void;
 }) {
   return (
     <>
-      <MembersDrawer
-        open={active === 'members'}
-        onClose={onClose}
-        space={space}
-        isOwnerLike={isOwnerLike}
-        onChanged={onSpaceChanged}
-      />
+      {active === 'members' && (
+        <ResourceMembers
+          onClose={onClose}
+          resource={spaceResource(space)}
+          canManage={isOwnerLike}
+          onChanged={onSpaceChanged}
+        />
+      )}
       {canWrite && (
         <CategoriesModal
           open={active === 'categories'}
@@ -324,14 +330,13 @@ export function SpacePanels({
           onChanged={onSpaceChanged}
         />
       )}
-      {canWrite && (
-        <SettingsModal
-          open={active === 'settings'}
+      {canWrite && active === 'settings' && (
+        <ResourceSettings
           onClose={onClose}
-          space={space}
-          canWrite={canWrite}
-          isOwnerLike={isOwnerLike}
+          resource={spaceResource(space)}
+          canManage={isOwnerLike}
           onChanged={onSpaceChanged}
+          onDeleted={onDeleted}
         />
       )}
       {canWrite && (

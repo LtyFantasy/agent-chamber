@@ -1,4 +1,4 @@
-//! AGENT-CODE-HOOK | Remote Harness §4, §6.1, §7.1, §12.29–32, §12.41.
+//! AGENT-CODE-HOOK | Remote Harness §4, §6.1, §7.1, §12.29–32, §12.41, §12.46–48.
 //! The host owns authority, lease, sequencing and persistence. Adapters own
 //! native sessions. A reconnect must never retry a possibly applied command.
 use anyhow::Result;
@@ -121,6 +121,14 @@ pub trait Host: Send + Sync {
     }
     /// Only a live, successfully scanned connection proves Desktop readiness.
     fn codex_discovered(&self, _ep: &Endpoint, _stop: CancellationToken) {}
+    /// Desktop input is independent of directory access and defaults to off on legacy peers.
+    fn antigravity_input(&self) -> Option<CancellationToken> {
+        None
+    }
+    /// RH-65. A file-only connection must never dispatch a screenshot as ordinary text.
+    fn antigravity_media(&self) -> bool {
+        false
+    }
     fn enabled(&self, harness: &str) -> bool;
     fn grants(&self, harness: &str) -> Vec<Grant>;
     fn resolve(&self, harness: &str, cwd: &Path) -> Option<Grant>;
@@ -162,6 +170,10 @@ pub trait Adapter: Send + Sync {
         Vec::new()
     }
     /// Full observations, including observedAt. Do not renew stale observations.
+    /// RH-64. Live choices only, never persisted as a workspace permission.
+    async fn antigravity_projects(&self) -> Vec<Value> {
+        Vec::new()
+    }
     fn presence(&self) -> Vec<Value>;
     fn handover_blocked(&self) -> bool;
     async fn close(&self);

@@ -43,6 +43,25 @@ function useReconcile(
   }, [revision, query, epoch]);
 }
 
+/**
+ * AGENT-CODE-HOOK | DocSpace Agent Chamber / plans/remote-harness-sessions-prototype.md §12.19
+ * 旧目录只提供顺序，内容和可见范围完全取自本次快照。首次按时间排序，之后只在末尾追加新发现的会话。
+ */
+function mergeDirectory(previous: Directory | undefined, latest: Directory) {
+  const unseen = new Map(latest.sessions.map((s) => [s.id, s]));
+  const sessions: RemoteSession[] = [];
+  for (const { id } of previous?.sessions ?? []) {
+    const current = unseen.get(id);
+    if (!current) continue;
+    sessions.push(current);
+    unseen.delete(id);
+  }
+  const added = [...unseen.values()].sort(
+    (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id),
+  );
+  return { ...latest, sessions: sessions.concat(added) };
+}
+
 export function useDirectory(api: RemoteApi) {
   const [directory, setDirectory] = useState<Directory>();
   const [error, setError] = useState('');
@@ -60,6 +79,14 @@ export function useDirectory(api: RemoteApi) {
     const requested = ++issued.current;
     setRevision(requested);
     return requested;
+  }, []);
+  // 仅本页新建并核实回执后置顶，不把已撤下的会话带回目录。
+  const promoteCreated = useCallback((id: string) => {
+    setDirectory((d) => {
+      const created = d?.sessions.find((s) => s.id === id);
+      if (!d || !created) return d;
+      return { ...d, sessions: [created, ...d.sessions.filter((s) => s.id !== id)] };
+    });
   }, []);
   // 先撤掉本地可见副本及所有未完成的旧代次读取，再发起对账。
   const remove = useCallback(
@@ -124,7 +151,7 @@ export function useDirectory(api: RemoteApi) {
       try {
         const data = await api.directory(signal);
         if (signal.aborted || generation.current !== ticket) return;
-        setDirectory(data);
+        setDirectory((previous) => mergeDirectory(previous, data));
         setPendingScopes((ids) => (ids.length ? [] : ids));
         setDirectoryRevision(requested);
         setError('');
@@ -215,6 +242,7 @@ export function useDirectory(api: RemoteApi) {
     error,
     live,
     refresh,
+    promoteCreated,
     remove,
     revision,
     directoryRevision,

@@ -4,7 +4,7 @@
  * =============================================================================
  * [功能概念] Remote Harness · Agent 状态共享
  * [代码职责] 分离人类绑定入口和 Agent 只读工具与回执查询；按 API §21 提供原文及续片。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §3.2、§3.3、§8.2、§12.14–15、§12.30、§12.39
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §3.2、§3.3、§8.2、§12.14–15、§12.30、§12.39、§12.43
  * [关键不变量] 人类入口不进入 OpenAPI。Agent 身份、会话归属和逐项授权分别校验。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
@@ -29,6 +29,7 @@ import {
 import { ApiExcludeController, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { isUUID } from 'class-validator';
 import { RemoteViewsService } from './remote-views.service';
+import { RemoteDeviceStatusService } from './remote-device-status.service';
 import { nativeSourceHint, SendSessionMessageDto } from './session-message.dto';
 import { RemotePostsService } from './remote-posts.service';
 import { ActorType } from '@agent-chamber/shared';
@@ -71,6 +72,7 @@ function reader(actor: UnifiedActor) {
 @Controller('agent-presence')
 export class AgentPresenceController {
   constructor(
+    private readonly devices: RemoteDeviceStatusService,
     private readonly presence: AgentPresenceService,
     private readonly views: RemoteViewsService,
     private readonly posts: RemotePostsService,
@@ -139,6 +141,21 @@ export class AgentPresenceController {
   })
   directory(@CurrentActor() actor: UnifiedActor, @Query() query: Record<string, unknown>) {
     return this.presence.directory(reader(actor), parseDirectoryQuery(query));
+  }
+
+  @Get('devices/:endpointId/status')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    operationId: 'get_device_status',
+    summary: 'Sample CPU, memory, system disk, uptime and latency once on a visible device.',
+    description:
+      'Use endpointId from list_remote_sessions before resource-intensive work when useful. No session wake. Only online includes readings. Usage is a percentage, capacity in bytes. Missing CPU usage or temperature means unknown.',
+  })
+  deviceStatus(
+    @CurrentActor() actor: UnifiedActor,
+    @Param('endpointId', ParseUUIDPipe) endpointId: string,
+  ) {
+    return this.devices.read({ readerId: reader(actor) }, endpointId.toLowerCase());
   }
 
   @Get('sessions/:sessionId/activity')

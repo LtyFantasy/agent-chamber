@@ -4,10 +4,11 @@
  * =============================================================================
  * [功能概念] Remote Harness 人类私有控制面
  * [代码职责] 设备独立 WS 握手、帧校验与有界顺序接收。
- * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.29、§12.31、§12.34、§12.37、§12.38、§12.41
+ * [权威文档] 线上 Agent Chamber plans/remote-harness-sessions-prototype.md §2、§5、§6、§12.4、§12.9、§12.18、§12.29、§12.31、§12.34、§12.37、§12.38、§12.41、§12.43、§12.45、§12.46、§12.47、§12.48
  * [关键不变量] 先验证设备再处理 hello；只在数据库提交后 ACK，未知回执不触发命令重放。
  *   新建权限选择随当前连接协商，不改写配对快照或旧设备的 hello 和 ready。
  *   §12.31 原生改名、Goal 和子 Agent 只随当前连接显式协商。
+ *   RH-64 新建不随历史或发送自动启用。每次心跳替换当前租约的项目列表。
  * [修改检查]
  *   □ 已读 [权威文档]，确认修改符合设计意图
  *   □ 已核对 [关键不变量] 与 [关联代码] 的影响面
@@ -46,10 +47,14 @@ export function decodeFrame(bytes: Buffer): DeviceFrame | null {
   try {
     const frame = deviceFrameSchema.safeParse(JSON.parse(bytes.toString('utf8')));
     if (!frame.success || !validText(frame.data)) return null;
-    if (frame.data.type === 'hello') {
-      const scopes = frame.data.workspaces.map((w) =>
-        JSON.stringify([w.installationId, w.workspaceId]),
-      );
+    const rows =
+      frame.data.type === 'hello'
+        ? frame.data.workspaces
+        : frame.data.type === 'ping'
+          ? frame.data.antigravityProjects
+          : undefined;
+    if (rows) {
+      const scopes = rows.map((w) => JSON.stringify([w.installationId, w.workspaceId]));
       if (scopes.length !== new Set(scopes).size) return null;
     }
     return frame.data;
@@ -94,9 +99,14 @@ export class RemoteGateway implements OnGatewayConnection {
     const discoveryEnabled = req.headers['x-chamber-discovery'] === '1';
     // Both sides must support skip on downgrade, even for fixed project grants.
     const offline = discoveryEnabled && req.headers['x-chamber-offline'] === '1';
+    const antigravity = offline && req.headers['x-chamber-antigravity'] === '1';
+    const antigravityInput = antigravity && req.headers['x-chamber-antigravity-input'] === '1';
+    const antigravityMedia = antigravityInput && req.headers['x-chamber-antigravity-media'] === '1';
     const dsh = req.headers['x-chamber-dsh'] === '1';
     const claude = req.headers['x-chamber-claude'] === '1';
     const creation = req.headers['x-chamber-creation'] === '1';
+    const antigravityCreation =
+      antigravityInput && creation && req.headers['x-chamber-antigravity-creation'] === '1';
     const updateChannel = connectorChannelSchema.safeParse(
       req.headers['x-chamber-connector-update'],
     ).data;
@@ -114,10 +124,17 @@ export class RemoteGateway implements OnGatewayConnection {
         channel = {
           ...lease,
           socket,
+          deviceStatus: req.headers['x-chamber-device-status'] === '1',
           collaboration,
           // Only server-to-device commands change. Older clients receive the original frame.
           idleWake: collaboration && req.headers['x-chamber-idle-wake'] === '1',
           creation,
+          antigravity,
+          antigravityInput,
+          antigravityNativeInput:
+            antigravityInput && req.headers['x-chamber-antigravity-native-input'] === '1',
+          antigravityMedia,
+          antigravityProjects: antigravityCreation ? new Map() : undefined,
           claude,
           sessionTools,
           updateChannel,
@@ -161,6 +178,12 @@ export class RemoteGateway implements OnGatewayConnection {
               (frame.type === 'update' && frame.update.session.capabilities.claude))
           )
             return socket.close(4400, 'Claude Code not negotiated');
+          if (
+            !antigravity &&
+            'workspaces' in frame &&
+            frame.workspaces.some((w) => w.harness === 'antigravity')
+          )
+            return socket.close(4400, 'Antigravity not negotiated');
           if (frame.type === 'hello') {
             const discovery = await this.access.hello(
               channel,
@@ -172,7 +195,10 @@ export class RemoteGateway implements OnGatewayConnection {
             // Older v1 devices reject unknown exclusions. Filter only the wire projection.
             if (discovery) {
               discovery.excludedHarnesses = discovery.excludedHarnesses.filter(
-                (h) => (dsh || h !== 'deepseek-harness') && (claude || h !== 'claude-code'),
+                (h) =>
+                  (dsh || h !== 'deepseek-harness') &&
+                  (claude || h !== 'claude-code') &&
+                  (antigravity || h !== 'antigravity'),
               );
             }
             if (
@@ -182,6 +208,10 @@ export class RemoteGateway implements OnGatewayConnection {
                 ...(discovery && { discovery }),
                 ...(dsh && { dsh: true as const }),
                 ...(claude && { claude: true as const }),
+                ...(antigravity && { antigravity: true as const }),
+                ...(antigravityInput && { antigravityInput: true as const }),
+                ...(antigravityMedia && { antigravityMedia: true as const }),
+                ...(antigravityCreation && { antigravityCreation: true as const }),
                 ...(offline && { offline: true as const }),
                 ...(presenceEnabled && { presence: true as const }),
                 ...(collaboration && { collaboration: true as const }),
@@ -194,6 +224,11 @@ export class RemoteGateway implements OnGatewayConnection {
               return;
             this.signals.register(channel);
             ready = true;
+          } else if (frame.type === 'deviceStatus') {
+            if (!channel.deviceStatus) return socket.close(4400, 'Device status not negotiated');
+            // A one-shot response is neither a heartbeat nor an acknowledgement.
+            this.signals.receiveStatus(channel, frame);
+            return;
           } else if (frame.type === 'catalog' || frame.type === 'skip') {
             if (!discoveryEnabled) return socket.close(4400, 'Discovery not negotiated');
             if (frame.type === 'catalog') {
@@ -205,6 +240,8 @@ export class RemoteGateway implements OnGatewayConnection {
               writeFrame(socket, { type: 'ack', streamId: frame.streamId, seq: frame.seq });
             }
           } else if (frame.type === 'ping') {
+            if (frame.antigravityProjects && !antigravityCreation)
+              return socket.close(4400, 'Antigravity creation not negotiated');
             const report = frame.connectorUpdate;
             if (report && !updateChannel)
               return socket.close(4400, 'Connector update not negotiated');
@@ -217,7 +254,15 @@ export class RemoteGateway implements OnGatewayConnection {
                 (await tx.reportConnector(current, updateChannel, report));
               return { state, changed };
             });
-            if (changed) this.signals.refresh(channel.ownerId, { endpointId: channel.endpointId });
+            const projectsChanged =
+              antigravityCreation &&
+              this.signals.replaceAntigravityProjects(
+                channel,
+                state.workspaces,
+                frame.antigravityProjects,
+              );
+            if (changed || projectsChanged)
+              this.signals.refresh(channel.ownerId, { endpointId: channel.endpointId });
             const proof = frame.presence;
             channel.observations =
               presenceEnabled &&
